@@ -14681,7 +14681,8 @@
    "tests": [
     "storage/job.test.ts"
    ],
-   "status": "caught",
+   "status": "retired",
+   "reason": "retired: since agent#323 LOW-3 (#360) the comparison this row removed (`asked.source!==read.source`, storage/writer.ts) cannot decide alone. A record read under another source than the pair's is refused `no-job` by the session's `cancelRefusal` before anything is asked, and an ask that answers another source than the one this writer saw of the job is refused by `agreesWithSeen`, which every job of this run has (attach and the start's answer see it). The comparison stays as a second, independent line; the case that tells it from `agreesWithSeen` (a read that disagrees with what was seen while the ask agrees) is refused by the first for source and tool, so no test can reach it.",
    "origin": "agent#303",
    "note": "#303/#310. Go twin (by hand, in run_job.go): caught at TestJobsACancelSendsNothingTheRecordReadBeforeDoesNotSay."
   },
@@ -14693,7 +14694,8 @@
    "tests": [
     "storage/job.test.ts"
    ],
-   "status": "caught",
+   "status": "retired",
+   "reason": "retired: the same as `job B13`, for the tool: `asked.tool!==read.tool` is covered by the session's `cancelRefusal` on the read (`no-job`) and by `agreesWithSeen` on the ask, and no state of a store separates them for the tool.",
    "origin": "agent#303",
    "note": "#303/#310. Go twin (by hand, in run_job.go): caught at TestJobsACancelSendsNothingTheRecordReadBeforeDoesNotSay."
   },
