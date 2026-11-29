@@ -14211,7 +14211,8 @@
    "tests": [
     "storage/job.test.ts"
    ],
-   "status": "caught",
+   "status": "retired",
+   "reason": "retired: the catch this row removed (context/session.ts, the job cancel tool's execute) is the first of two places that make a cancel's throw the fixed `jobCancelUnrecorded()` failure. The writer's own line `if(jobCancel&&(performed||jobCancel.sent===true)&&!dispatched)error=jobCancelUnrecorded()` (storage/writer.ts, agent#323 LOW-1, #360) does it for every throw after the hand-over, because `sent` is set before the host's cancel is called and a throw leaves `dispatched` false, so with the catch gone the row holds the same failure. Removing either alone changes nothing a test can see; the writer's line is held by the rows `job B16` and `job B16b`, whose throws and refusals reach the row without this catch.",
    "origin": "agent#229",
    "note": "#229. Go twin (by hand, in run_writer.go): caught at TestJobsACancelThatFailsHoldsOneFixedFailureAndIsNotSentAgain."
   },
