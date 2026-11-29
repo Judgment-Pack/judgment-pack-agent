@@ -388,6 +388,22 @@ describe('job waits: only a completion wakes one, and nothing wakes it twice (#2
   expect(third.state.requests).toBe(0);expect(held.start).toHaveBeenCalledTimes(1)
   expect(unclaimed.filter(e=>e.type==='error')).toEqual([expect.objectContaining({failure:expect.objectContaining({detail:RUN_COMPLETE})})])
  })
+ it('#330 HIGH-1: a wait the store reports woken, with a claim recorded on it, bears out no continuation',async()=>{
+  const held=await oneJob(),{store,job}=held
+  await parkJob(store,held.fence,job.job)
+  held.clock.at=T0+MINUTE
+  await completeJob(store,completion(job.job,{resultDigest:`sha256:${'d'.repeat(64)}`}))
+  const resumed=await resumeParked({store,resource:RUN,wait:'wait-j',evidence:'done-1',owner:'worker-b',durationMs:HOUR,current:await current(store)})
+  // A record that says both: the wait is not resumed, and its claim is the view's owner and epoch.
+  const exported=store.exportWaits.bind(store),woken=vi.spyOn(store,'exportWaits').mockImplementation(async(...args)=>{const waits=await exported(...args);return {...waits,waits:waits.waits.map(wait=>({...wait,state:'woken'}))} as typeof waits})
+  const view=unattendedRunStore({store,fence:resumed.fence,effectHost:held.host}),refused=provider([CALL,{say:'x'}])
+  const events=await drive(view,[held.tool,jobReadTool(view)],refused.call,{resume:true,jobContinuation:resumed.job!})
+  expect(refused.state.requests).toBe(0)
+  expect(events.filter(e=>e.type==='error')).toEqual([expect.objectContaining({failure:expect.objectContaining({detail:RUN_COMPLETE})})])
+  woken.mockRestore()
+  const next=provider([READ(job.job),READ(job.job),{say:'It succeeded.'}])
+  expect((await drive(view,[held.tool,jobReadTool(view)],next.call,{resume:true,jobContinuation:resumed.job!})).at(-1)?.type).toBe('end')
+ })
  it('the lost wake-up: a job settled before the park refuses it; an unproven or a foreign one too',async()=>{
   const held=await oneJob()
   await completeJob(held.store,completion(held.job.job))
