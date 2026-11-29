@@ -17757,7 +17757,8 @@
    "tests": [
     "storage/successor.test.ts"
    ],
-   "status": "caught",
+   "status": "retired",
+   "reason": "retired: `row.state!=='resumed'||` (storage/successor.ts, claimedQuestionWait) cannot decide alone. The wait export is read through `readWaitExport` (storage/wait.ts), which refuses a wait that holds a claim (`resumed`) in any state but `resumed` as `invalid`, and a wait in another state has no claim for `claimedThrough` to match. A test that gives the store such a record meets that refusal first (tried: a claimed wait exported as `woken`). The claimed state is held by the reader's coherence rule, and by `storage/successor.test.ts` 'only as the claimed wait's continuation'.",
    "origin": "agent#341",
    "note": "Go twin (by hand, run_successor.go row.State != resumed): caught at TestAClaimedQuestionWaitContinuesACompleteHead."
   },
