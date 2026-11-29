@@ -1097,6 +1097,26 @@ describe('the batch: a host that refuses after perform, and the cancel\'s answer
   expect(tools.sent).not.toHaveBeenCalled()
   expect(toolResultOf(events)).toMatchObject({isError:true,text:expect.stringContaining(both?refusedWith:'not sent')})
  })
+ // F-2b is independent of what the writer saw: the ask is held to the record read just before it, whatever the writer saw of the
+ // job. A store that answers its read alone with another handle, or with the marker dropped, and its ask truly (as the writer saw
+ // the job) is stopped by that comparison alone: `agreesWithSeen` takes the ask for the job's. (A read or an ask under another
+ // source or tool needs no such case: the read is refused as no job of the pair's before anything is asked, and an ask of another
+ // source or tool disagrees with what the writer saw. See the table's rows B13 and B14.)
+ for(const [what,firstHandle,alter] of [['another job\'s handle','H-ONE',(job:RunJob):RunJob=>({...job,handle:'H-TWO'})],['its digest marker dropped','L'.repeat(300),dropMarker]] as const)it(`F-2b: a store that answers its read alone with ${what}, and its ask truly, sends nothing`,async()=>{
+  const tools=await pair(),held=await leased()
+  let n=0
+  const two=jobStartTool({...START,source:tools.start.source!,approve:(()=>'allow') as never,mint:async()=>jobKeyDigest(n++===0?KEY:'job.key.0002.Hs8Pq3Lz6Wd1Rm9Tc4Vb7Nx2Ka5U'),start:(async()=>({started:true,handle:n===1?firstHandle:'H-TWO'})) as never})
+  const cancel=jobCancelTool({...CANCEL,source:tools.start.source!,start:two,approve:(()=>'allow') as never,cancel:tools.sent})
+  await drive(held.view,[two,cancel],provider([{call:{tool:'runner__start_job',arguments:{name:'one'}}},{call:{tool:'runner__start_job',arguments:{name:'two'}}},{say:'x'}]).call)
+  const first=(await listJobs(held.store,RUN)).jobs.find(job=>job.handle!=='H-TWO')
+  expect(first?.handleDigested).toBe(firstHandle==='H-ONE'?undefined:true)
+  const ask=held.store.requestJobCancel.bind(held.store),asks=vi.spyOn(held.store,'requestJobCancel').mockImplementation(async(...args)=>ask(...args))
+  const read=held.store.readJob.bind(held.store),reads=vi.spyOn(held.store,'readJob').mockImplementation(async(...args)=>{const job=await read(...args);return job?.job===first!.job?alter(job):job})
+  const events=await drive(held.view,[two,cancel],provider([cancelCall(first!.job),{say:'x'}]).call,{resume:true})
+  expect(reads).toHaveBeenCalled();expect(asks).toHaveBeenCalled()
+  expect(tools.sent).not.toHaveBeenCalled()
+  expect(toolResultOf(events)).toMatchObject({isError:true,text:expect.stringContaining('not sent')})
+ })
  // agent#323 LOW-3: the writer that started a job holds what its start's acknowledged answer said, with no attach after it: a
  // store that then answers its read and its ask of the job alike with another record sends nothing. A source or a tool
  // altered in the read is no job of this pair's, and is refused before anything is asked. R-4: so does the writer whose
