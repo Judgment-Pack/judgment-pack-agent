@@ -137,6 +137,18 @@ Each section of the [upgrade guide](upgrade/v0.15.0.md) names its own changes:
 No live comparison has passed for this release, and no answer-quality, token-saving or
 monetary-cost result is claimed. Routing remains off by default. The release notes say so.
 
+## v0.15.1 scope decision
+
+v0.15.1 is a patch release of one change, the gateway receipt verifier (#392, PR #393). It changes
+no prompt, data block, guardrail line or other model-visible text, and no record a model reads: a
+receipt that verifies yields the same result as before, and one that does not is withheld as before.
+The evaluation corpus replay therefore compares nothing this release changed, and v0.15.1 ships
+without it as a release gate, under the release owner's standing authority for routine release
+decisions. The maintainer can reverse this before the tag. Issue #169 stays on milestone v0.16.0.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.
+
 ## API runner and general release requirement
 
 Issue #169 adds a release-review tool separate from ADR-0022's deterministic offline
