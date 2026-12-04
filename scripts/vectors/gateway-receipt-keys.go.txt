@@ -1,0 +1,88 @@
+// Generator of contract/testdata/taxonomy/gateway-receipt-keys.json (#392). It runs inside a
+// checkout of the reference gateway at v0.44.1, copied to go/zz_agent_vectors_test.go there:
+//
+//	CORE=<the synthetic receipt core, as JSON> OUT=<output path> go test -run TestZZAgentVectors .
+//
+// CORE is the receipt core the agent's tests build (syntheticReceipt without its endpoint, keyId
+// and signature). Nothing here is committed to the gateway.
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+)
+
+// Vectors for the agent library: receipts and key admissions made by this gateway's own signers,
+// admission builder and record signing, each held to this gateway's own verifier before output.
+func TestZZAgentVectors(t *testing.T) {
+	core, err := os.ReadFile(os.Getenv("CORE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedAt, _ := admissionStamp("2026-10-25T00:00:10Z")
+	type out struct {
+		Name      string         `json:"name"`
+		Trust     map[string]any `json:"trust"`
+		Admission *string        `json:"admission"`
+		Receipt   json.RawMessage `json:"receipt"`
+	}
+	var cases []out
+	for _, alg := range []string{algEd25519, algES256} {
+		pinSigner, err := drawEphemeral(alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		holder := newSignerHolder(pinSigner)
+		pin := holder.key()
+		trust := map[string]any{"publicKey": hex.EncodeToString(pin.public), "authority": "gateway:test"}
+		if alg == algES256 {
+			trust["alg"] = algES256
+		}
+		var line []byte
+		ring, err := newReceiptKeyRing(300*time.Second, holder, func(l []byte, _ string) error { line = append([]byte(nil), l...); return nil }, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admitted, err := ring.admission(servedAt.Add(-10 * time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := []reachedKey{{key: pin.public, keyID: pin.keyID, alg: alg}}
+		if a, ok := loadAdmissions(line, keys).covering(admitted.key.keyID, "2026-10-25T00:00:10Z"); !ok || !a.admitted.is(admitted.key.held()) {
+			t.Fatal("the gateway's own loader refuses the admission")
+		}
+		for _, signer := range []struct {
+			name string
+			key  *signingKey
+		}{{"pin", pin}, {"admitted", admitted.key}} {
+			v, err := parseJSON(core)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj := v.(*vObject)
+			obj.set("keyId", vString(signer.key.keyID))
+			setAlg(obj, "alg", alg)
+			input := recordSigningInput(receiptContext3, obj)
+			sig, err := signer.key.signVerified(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !verifyByAlgorithm(alg, signer.key.held(), input, sig) {
+				t.Fatal("does not verify")
+			}
+			obj.set("signature", vString(hex.EncodeToString(sig)))
+			name := map[string]string{algEd25519: "ed25519", algES256: "es256"}[alg] + "-" + signer.name
+			c := out{Name: name, Trust: trust, Receipt: canon(obj)}
+			if signer.name == "admitted" {
+				s := string(line)
+				c.Admission = &s
+			}
+			cases = append(cases, c)
+		}
+	}
+	b, _ := json.MarshalIndent(map[string]any{"cases": cases}, "", "  ")
+	os.WriteFile(os.Getenv("OUT"), b, 0o600)
+}

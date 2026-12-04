@@ -1,9 +1,30 @@
 /** Gateway v3 acquisition verification. Trust pins are supplied by the host, never the response. */
 import {readDescriptorJSON,readDescriptorSnapshot,descriptorApprovalProblem,type DescriptorApproval} from './descriptorSnapshot'
 import type {McpToolResult} from './engine'
+import {es256Verifies,keyProblem,p256Point} from './principal'
 export const GATEWAY_RECEIPT_ENVELOPE_BYTES=(8<<20)+4096
-/** Omitted adapter pins leave executable identity unverified. */
-export interface GatewayReceiptTrust {publicKey:string;authority:string;adapter?:{name:string;version:string;digest:string}}
+/** The most UTF-8 bytes of the admission statement a host's lookup may return. */
+export const GATEWAY_ADMISSION_BYTES=16<<10
+/**
+ * How far a receipt an admitted key signed may be served from the verifier's clock, either way, in milliseconds. The
+ * package verifies a receipt when its call answers, so the receipt's servedAt is the moment just past; the bound keeps a
+ * short-lived key that leaked from signing receipts for later calls dated inside its old window.
+ */
+export const GATEWAY_ADMITTED_RECEIPT_SKEW_MS=5*60_000
+/**
+ * Omitted adapter pins leave executable identity unverified.
+ *
+ * `publicKey` is the gateway's key in lowercase hex, of the algorithm `alg` names: without `alg`, an Ed25519 key (32
+ * bytes); with `alg: 'ES256'`, a P-256 key as a compressed point (33 bytes), the form the gateway's `/publickey`
+ * answers. The algorithm is never inferred from the key's length (the gateway's ADR-0053).
+ *
+ * `admission`, optional, returns the key-admission statement that admits `keyId` (the gateway's ADR-0068): the text
+ * `GET /publickey/admission/{keyId}` answers at the gateway, or undefined where none does. It is called only for a
+ * receipt whose `keyId` is not the pinned key's, which a gateway with `receiptKeyWindow` signs with a short-lived key.
+ * The statement is verified against the pin on every call; its text is evidence, not trust, so the host may fetch it
+ * through the same front and cache it. Without `admission` such a receipt is refused, as before.
+ */
+export interface GatewayReceiptTrust {publicKey:string;alg?:'ES256';authority:string;adapter?:{name:string;version:string;digest:string};admission?:(keyId:string,signal:AbortSignal)=>Promise<string|undefined>}
 /**
  * `scope` is the scope identifier of the run's delegation (spec RFC 0030 §2). Under a delegation bound to one, it is that
  * identifier: the executor sends it as the request's scope, and a receipt whose `scope` is not it is withheld. Under a
@@ -39,10 +60,84 @@ function canonical(v:unknown):string{
 async function digest(v:Uint8Array):Promise<string>{return 'sha256:'+hex(new Uint8Array(await crypto.subtle.digest('SHA-256',Uint8Array.from(v))))}
 async function commitment(salt:unknown,label:string,value:unknown):Promise<string>{const a=unhex(salt,32),b=bytes(label+canonical(value)),joined=new Uint8Array(a.length+b.length);joined.set(a);joined.set(b,a.length);return digest(joined)}
 export function gatewayTrustProblem(trust:GatewayReceiptTrust|undefined):string{
- if(!object(trust)||Object.keys(trust).some(k=>!['publicKey','authority','adapter'].includes(k))||typeof trust.publicKey!=='string'||!/[0-9a-f]{64}/.test(trust.publicKey)||trust.publicKey.length!==64||typeof trust.authority!=='string'||trust.authority.length<1||trust.authority.length>256)return 'invalid pinned Gateway receipt trust'
+ if(!object(trust)||Object.keys(trust).some(k=>!['publicKey','alg','authority','adapter','admission'].includes(k))||!pinnedKey(trust)||trust.admission!==undefined&&typeof trust.admission!=='function'||typeof trust.authority!=='string'||trust.authority.length<1||trust.authority.length>256)return 'invalid pinned Gateway receipt trust'
  if(trust.adapter!==undefined&&(!object(trust.adapter)||Object.keys(trust.adapter).length!==3||Object.keys(trust.adapter).some(k=>!['name','version','digest'].includes(k))||typeof trust.adapter.name!=='string'||trust.adapter.name.length<1||trust.adapter.name.length>2048||typeof trust.adapter.version!=='string'||trust.adapter.version.length>256||typeof trust.adapter.digest!=='string'||!/^sha256:[0-9a-f]{64}$/.test(trust.adapter.digest)))return 'invalid pinned Gateway adapter identity'
  return ''
 }
+// The keys a receipt is verified under (the gateway's ADR-0053, ADR-0068). A receipt names its algorithm in its alg
+// member, "ES256", exactly when a P-256 key signed it, inside what is signed; without the member it is Ed25519. It
+// verifies only under a key given with its own algorithm: the pin's alg, or the admission's.
+type HeldKey={alg:''|'ES256';key:string}
+function heldKey(alg:unknown,key:unknown,ed25519Rule:boolean):HeldKey|undefined{
+ if(typeof key!=='string')return undefined
+ if(alg===undefined||alg==='')return /^[0-9a-f]{64}$/.test(key)&&(!ed25519Rule||keyProblem(key)===undefined)?{alg:'',key}:undefined
+ if(alg==='ES256')return /^[0-9a-f]{66}$/.test(key)&&typeof p256Point(key)!=='string'?{alg:'ES256',key}:undefined
+ return undefined
+}
+const pinnedKey=(trust:GatewayReceiptTrust)=>trust.alg!==undefined&&trust.alg!=='ES256'?undefined:heldKey(trust.alg,trust.publicKey,false)
+function recordAlg(record:Record<string,unknown>):''|'ES256'|undefined{
+ if(!Object.hasOwn(record,'alg'))return ''
+ return record.alg==='ES256'?'ES256':undefined
+}
+const keyId=async(key:HeldKey)=>(await digest(unhex(key.key,key.key.length/2))).slice(7,39)
+async function signedBy(alg:''|'ES256',key:HeldKey,signature:string,message:string):Promise<boolean>{
+ if(key.alg!==alg)return false
+ if(alg==='ES256'){const point=p256Point(key.key);return typeof point!=='string'&&es256Verifies(point,signature,message)}
+ try{
+  const imported=await crypto.subtle.importKey('raw',unhex(key.key,32),{name:'Ed25519'},false,['verify'])
+  return await crypto.subtle.verify('Ed25519',imported,unhex(signature,64),bytes(message))
+ }catch{return false}
+}
+const STAMP=/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/
+/** A YYYY-MM-DDThh:mm:ssZ stamp the calendar holds, as milliseconds, or undefined. */
+function stamp(v:unknown):number|undefined{
+ if(typeof v!=='string'||!STAMP.test(v))return undefined
+ const t=Date.parse(v)
+ return Number.isFinite(t)&&new Date(t).toISOString()===v.slice(0,19)+'.000Z'?t:undefined
+}
+const ADMISSION_MEMBERS=['admissionVersion','kind','keyId','admittedKey','admittedKeyId','instance','notBefore','notAfter','windowBound','signature']
+/**
+ * The key an admission statement admits for `keyId` at `servedAt`, where the host's lookup returns one and it loads
+ * under the pin (the gateway's ADR-0068 §3): exactly its members; version 1 and kind key-admission; signed by the pinned
+ * key, under the pin's algorithm, over its own prefix; admittedKeyId the admitted key's key id and the receipt's keyId;
+ * the window at most its bound, the bound at most 3600 seconds; and the window covering servedAt, notBefore ≤ servedAt <
+ * notAfter. The lookup's text is evidence, never trusted: a statement that does not load admits nothing. The receipt's
+ * servedAt must also be within GATEWAY_ADMITTED_RECEIPT_SKEW_MS of the verifier's clock: the statement's window alone binds
+ * the receipt only to the time the short-lived key signed into it.
+ */
+async function admittedKey(trust:GatewayReceiptTrust,pin:HeldKey,id:unknown,servedAt:unknown,signal:AbortSignal):Promise<HeldKey|undefined>{
+ const at=stamp(servedAt)
+ if(trust.admission===undefined||typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id)||at===undefined||Math.abs(at-Date.now())>GATEWAY_ADMITTED_RECEIPT_SKEW_MS)return undefined
+ let text:unknown
+ try{text=await trust.admission(id,signal)}catch{return undefined}
+ signal.throwIfAborted()
+ if(typeof text!=='string'||text.length===0||bytes(text).length>GATEWAY_ADMISSION_BYTES)return undefined
+ let statement:unknown
+ try{statement=readDescriptorJSON(text,true)}catch{return undefined}
+ if(!object(statement)||Object.keys(statement).some(k=>k!=='alg'&&!ADMISSION_MEMBERS.includes(k))||!ADMISSION_MEMBERS.every(k=>Object.hasOwn(statement as object,k)))return undefined
+ if(statement.admissionVersion!=='1'||statement.kind!=='key-admission'||statement.keyId!==await keyId(pin))return undefined
+ const alg=recordAlg(statement)
+ if(alg===undefined||alg!==pin.alg)return undefined
+ const admitted=heldKey(alg,statement.admittedKey,true)
+ if(!admitted)return undefined
+ const admittedId=statement.admittedKeyId,instance=statement.instance
+ if(typeof admittedId!=='string'||!/^[0-9a-f]{32}$/.test(admittedId)||typeof instance!=='string'||!/^[0-9a-f]{32}$/.test(instance)||admittedId!==await keyId(admitted)||admittedId!==id)return undefined
+ const notBefore=stamp(statement.notBefore),notAfter=stamp(statement.notAfter),bound=statement.windowBound
+ if(notBefore===undefined||notAfter===undefined||notBefore>=notAfter||typeof bound!=='number'||!Number.isSafeInteger(bound)||bound<1||bound>3600||notAfter-notBefore>bound*1000)return undefined
+ const signature=statement.signature
+ if(typeof signature!=='string'||!/^[0-9a-f]{128}$/.test(signature))return undefined
+ const unsigned={...statement};delete unsigned.signature
+ if(!await signedBy(alg,pin,signature,'judgment-pack-gateway/key-admission/1:'+canonical(unsigned)))return undefined
+ if(at<notBefore||at>=notAfter)return undefined
+ return admitted
+}
+
+/** A copy of the trust a source declares: its data members cloned, its admission lookup kept as the host gave it. */
+export function copyGatewayTrust(trust:GatewayReceiptTrust):GatewayReceiptTrust{
+ const {admission,...pins}=trust
+ return {...structuredClone(pins),...(admission===undefined?{}:{admission})}
+}
+
 /** Verify the actual Gateway MCP envelope, then return only its signed artifact as the tool result.
  * The receipt authenticates its fields, not the independently approved descriptor taxonomy.
  */
@@ -70,11 +165,13 @@ export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceipt
  // RFC 0030 §2: under a delegation, a receipt of another scope identifier than the chain's, of none under a bound chain,
  // or of any under an unbound chain (null), is not this call's answer.
  if(invocation.scope!==undefined&&(invocation.scope===null?Object.hasOwn(receipt,'scope'):receipt.scope!==invocation.scope))throw Error('Gateway receipt is not of the delegated scope')
- const key=unhex(trust.publicKey,32),signature=unhex(receipt.signature,64)
- if(receipt.keyId!==(await digest(key)).slice(7,39))throw Error('wrong Gateway signing key')
+ unhex(receipt.signature,64)
+ const alg=recordAlg(receipt),pin=pinnedKey(trust)!
+ if(alg===undefined)throw Error('unknown Gateway receipt algorithm')
+ const key=receipt.keyId===await keyId(pin)?pin:await admittedKey(trust,pin,receipt.keyId,receipt.servedAt,signal)
+ if(!key)throw Error('wrong Gateway signing key')
  const unsigned={...receipt};delete unsigned.signature
- const publicKey=await crypto.subtle.importKey('raw',key,{name:'Ed25519'},false,['verify'])
- if(!await crypto.subtle.verify('Ed25519',publicKey,signature,bytes('judgment-pack-gateway/receipt/3:'+canonical(unsigned))))throw Error('invalid Gateway signature')
+ if(!await signedBy(alg,key,receipt.signature as string,'judgment-pack-gateway/receipt/3:'+canonical(unsigned)))throw Error('invalid Gateway signature')
  if(receipt.argumentsCommitment!==await commitment(salts.args,'args:',{tool,arguments:args})||receipt.resultDigest!==await digest(bytes(canonical(artifact))))throw Error('Gateway receipt does not bind call/result')
  const acquisition=receipt.acquisition
  if(!object(acquisition)||acquisition.shape!=='mcp')throw Error('not an MCP acquisition')

@@ -154,7 +154,7 @@ Native membership: npm packages are not part of this Go package closure. Optiona
 | node_modules/@ai-sdk/openai-compatible | 3.0.64 | runtime graph | dependencies | {"peerDependencies":{"zod":"^3.25.76 &#124;&#124; ^4.1.8"}} | Apache-2.0 | unknown: versioned package metadata does not declare publishing owner | https://github.com/vercel/ai |
 | node_modules/@ai-sdk/provider | 4.0.23 | runtime graph | transitive | {} | Apache-2.0 | unknown: versioned package metadata does not declare publishing owner | https://github.com/vercel/ai |
 | node_modules/@ai-sdk/provider-utils | 5.0.55 | runtime graph | transitive | {"peerDependencies":{"zod":"^3.25.76 &#124;&#124; ^4.1.8"}} | Apache-2.0 | unknown: versioned package metadata does not declare publishing owner | https://github.com/vercel/ai |
-| node_modules/@ai-sdk/provider-utils/node_modules/undici | 7.30.2 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/nodejs/undici.git |
+| node_modules/@ai-sdk/provider-utils/node_modules/undici | 7.30.5 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/nodejs/undici.git |
 | node_modules/@asamuzakjp/css-color | 7.1.0 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/asamuzaK/cssColor.git |
 | node_modules/@asamuzakjp/dom-selector | 9.2.1 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/asamuzaK/domSelector.git |
 | node_modules/@babel/helper-string-parser | 7.29.7 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | https://github.com/babel/babel.git |
@@ -278,7 +278,7 @@ Native membership: npm packages are not part of this Go package closure. Optiona
 | node_modules/cookie | 0.7.2 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | jshttp/cookie |
 | node_modules/cookie-signature | 1.2.2 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | https://github.com/visionmedia/node-cookie-signature.git |
 | node_modules/cors | 2.8.6 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | expressjs/cors |
-| node_modules/cross-spawn | 7.0.6 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git@github.com:moxystudio/node-cross-spawn.git |
+| node_modules/cross-spawn | 7.1.2 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git@github.com:moxystudio/node-cross-spawn.git |
 | node_modules/css-tree | 3.2.1 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | csstree/csstree |
 | node_modules/data-urls | 7.0.0 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/jsdom/data-urls.git |
 | node_modules/data-urls/node_modules/whatwg-url | 16.0.1 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/jsdom/whatwg-url.git |
@@ -426,7 +426,7 @@ Native membership: npm packages are not part of this Go package closure. Optiona
 | node_modules/type-is | 2.1.0 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | jshttp/type-is |
 | node_modules/type-is/node_modules/content-type | 2.1.0 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | jshttp/content-type |
 | node_modules/typescript | 7.0.2 | development | devDependencies | {} | Apache-2.0 | unknown: versioned package metadata does not declare publishing owner | https://github.com/microsoft/TypeScript.git |
-| node_modules/undici | 8.12.4 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/nodejs/undici.git |
+| node_modules/undici | 8.14.1 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/nodejs/undici.git |
 | node_modules/undici-types | 8.3.0 | development | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | git+https://github.com/nodejs/undici.git |
 | node_modules/unpipe | 1.0.0 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | stream-utils/unpipe |
 | node_modules/vary | 1.1.2 | runtime graph | transitive | {} | MIT | unknown: versioned package metadata does not declare publishing owner | jshttp/vary |
@@ -451,8 +451,8 @@ Metadata records bind exact module/version/sum or npm location/version/integrity
 
 - `go/go.mod`: `24630df8e849accef8cb3afb8a7106646b9a7a9ff9f70f736d2081450465d231`
 - `go/go.sum`: `4ab4ae01b6e6ab09c2ce67d3e71edc2aef63e3bc65947ed965935495ac226548`
-- `package-lock.json`: `1261ea59520e6389bae88fb7d0d35999572720e46c6c6f3790a16f8fa2b8125c`
+- `package-lock.json`: `f1d95401c67c247be1e96b7a5abef5322d94e91c155cd860aa74c8d4e9166ee6`
 - `scripts/dependencies-config.json`: `7134c0ee0694cab3d5aa3971a8b5cd8d14faf6ccc3e4d8189bf1ddbb0ad0b4aa`
-- `scripts/dependencies-metadata.json`: `9bfe5252ea0da531a10fcc12b5b2f7a39d6b5eaf0ba857748dd876526d757837`
+- `scripts/dependencies-metadata.json`: `efd92f05d8ed46b0a4482d3858cffcc4d93cfbd5c4f4ecd4677f4bc21b4585fe`
 
 Selected third-party modules: 78. npm installation entries: 296.

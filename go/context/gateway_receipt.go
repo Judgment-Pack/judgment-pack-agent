@@ -2,7 +2,6 @@ package runcontext
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,10 +13,23 @@ import (
 const GatewayReceiptEnvelopeBytes = (8 << 20) + 4096
 
 // GatewayReceiptTrust is provisioned independently of any response or model input.
+//
+// PublicKey is the gateway's key in lowercase hex, of the algorithm Alg names: without Alg, an
+// Ed25519 key (32 bytes); with Alg "ES256", a P-256 key as a compressed point (33 bytes), the
+// form the gateway's /publickey answers. Alg is never inferred from the key's length.
+//
+// Admission, optional, returns the key-admission statement that admits keyID (the gateway's
+// ADR-0068): the bytes GET /publickey/admission/{keyID} answers at the gateway, or nil where none
+// does. It is called only for a receipt whose keyId is not the pinned key's, which a gateway with
+// receiptKeyWindow signs with a short-lived key. The statement is verified against the pin on
+// every call; its bytes are evidence, not trust, so the host may fetch them through the same
+// front and cache them. Without Admission such a receipt is refused, as before.
 type GatewayReceiptTrust struct {
-	PublicKey string                  `json:"publicKey"`
-	Authority string                  `json:"authority"`
-	Adapter   *GatewayAdapterIdentity `json:"adapter,omitempty"`
+	PublicKey string                                                  `json:"publicKey"`
+	Alg       string                                                  `json:"alg,omitempty"`
+	Authority string                                                  `json:"authority"`
+	Adapter   *GatewayAdapterIdentity                                 `json:"adapter,omitempty"`
+	Admission func(ctx context.Context, keyID string) ([]byte, error) `json:"-"`
 }
 
 // GatewayAdapterIdentity is an optional independent pin; omission leaves adapter identity unverified.
@@ -45,7 +57,10 @@ func beginGatewayInvocation(ctx context.Context) (context.Context, GatewayExecut
 	return context.WithValue(ctx, gatewayInvocationKey{}, v), v, nil
 }
 func GatewayTrustProblem(trust *GatewayReceiptTrust) string {
-	if trust == nil || trust.Adapter != nil && (trust.Adapter.Name == "" || U16Length(trust.Adapter.Name) > 2048 || U16Length(trust.Adapter.Version) > 256 || !strings.HasPrefix(trust.Adapter.Digest, "sha256:") || !gatewayHex(strings.TrimPrefix(trust.Adapter.Digest, "sha256:"), 32)) || len(trust.Authority) == 0 || U16Length(trust.Authority) > 256 || !gatewayHex(trust.PublicKey, 32) {
+	if trust == nil || trust.Adapter != nil && (trust.Adapter.Name == "" || U16Length(trust.Adapter.Name) > 2048 || U16Length(trust.Adapter.Version) > 256 || !strings.HasPrefix(trust.Adapter.Digest, "sha256:") || !gatewayHex(strings.TrimPrefix(trust.Adapter.Digest, "sha256:"), 32)) || len(trust.Authority) == 0 || U16Length(trust.Authority) > 256 {
+		return "invalid pinned Gateway receipt trust"
+	}
+	if _, ok := gatewayKeyHex(trust.Alg, trust.PublicKey, false); !ok {
 		return "invalid pinned Gateway receipt trust"
 	}
 	return ""
@@ -146,9 +161,13 @@ func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayRece
 	if !ok || !gatewayHex(signature, 64) {
 		return fail()
 	}
-	key, _ := hex.DecodeString(trust.PublicKey)
 	sig, _ := hex.DecodeString(signature)
-	if receipt["keyId"] != gatewayDigest(key)[7:39] {
+	alg, ok := gatewayRecordAlg(receipt)
+	if !ok {
+		return fail()
+	}
+	key, ok := gatewayReceiptKey(ctx, trust, receipt)
+	if !ok {
 		return fail()
 	}
 	unsigned := map[string]any{}
@@ -157,7 +176,7 @@ func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayRece
 			unsigned[k] = v
 		}
 	}
-	if !ed25519.Verify(key, []byte("judgment-pack-gateway/receipt/3:"+descriptorCanonical(unsigned)), sig) {
+	if !gatewayVerifies(alg, key, []byte("judgment-pack-gateway/receipt/3:"+descriptorCanonical(unsigned)), sig) {
 		return fail()
 	}
 	arguments, err := descriptorJSON(args, true)

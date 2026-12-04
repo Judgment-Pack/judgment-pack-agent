@@ -1,0 +1,163 @@
+{
+  "$comment": [
+    "Gateway receipts in both signature algorithms, signed by the pinned key and by a short-lived key a key-admission statement admits (gateway ADR-0053, ADR-0068).",
+    "Made by judgment-pack-gateway v0.44.1's own code (commit f10cd2c6): its ephemeral Ed25519 and P-256 signers, receiptKeyRing.admission, recordSigningInput and signVerified; each receipt verified by its verifyByAlgorithm and each admission loaded and found covering servedAt by its loadAdmissions before output.",
+    "The receipts sign the unsigned core gateway-receipt-v3.json gives the agent's synthetic receipt (no endpoint), with keyId, alg and servedAt set. The keys were drawn once and are frozen here: ECDSA signatures are randomized, so the bytes are not reproducible, only checkable.",
+    "The generator is scripts/vectors/gateway-receipt-keys.go.txt: copy it into the gateway's go/ as a _test.go file and run it with CORE (the unsigned core) and OUT."
+  ],
+  "servedAt": "2026-10-25T00:00:10Z",
+  "cases": [
+    {
+      "name": "ed25519-pin",
+      "trust": {
+        "authority": "gateway:test",
+        "publicKey": "601d087a201bb435e6e133794814289a237d986968f4e5ef5b9d279649980923"
+      },
+      "admission": null,
+      "receipt": {
+        "acquisition": {
+          "adapter": {
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "name": "adapter-mcp",
+            "version": "0"
+          },
+          "endpoint": null,
+          "observedAt": "2026-10-25T00:00:00Z",
+          "peerIdentity": null,
+          "schema": null,
+          "shape": "mcp",
+          "snapshot": null,
+          "statement": "sha256:694cfc03fb3e18060954a70d7eeab53247f06b64ddcb822682d53873556d4ecd",
+          "upstreamToken": null
+        },
+        "argumentsCommitment": "sha256:59dbc2bbe6e1503afe27c62384cdb8a3857080def4846a668a33c7544260d798",
+        "authority": "gateway:test",
+        "callIndex": 0,
+        "keyId": "aaeec7e758ae9e4462914fc9c56a4e28",
+        "kind": "acquisition",
+        "prevSignature": null,
+        "receiptVersion": "3",
+        "resultDigest": "sha256:430ff8fed4eb226b70450135e233e1f589d75f62a950420d001a24a2b8f35924",
+        "servedAt": "2026-10-25T00:00:10Z",
+        "sessionId": "agent-0000000000000000000000000000000000000000000000000000000000000000",
+        "signature": "03b5bde07336c64910a863a479763d4b93500c0d313eba748d971c9bd9b1439f4ab8b15d023a0bef28af34a090b71772ca33e60ba393bd94832d70ad8e626c03",
+        "source": "tickets/live"
+      }
+    },
+    {
+      "name": "ed25519-admitted",
+      "trust": {
+        "authority": "gateway:test",
+        "publicKey": "601d087a201bb435e6e133794814289a237d986968f4e5ef5b9d279649980923"
+      },
+      "admission": "{\"admissionVersion\":\"1\",\"admittedKey\":\"15a6cf734d487c370010b4465784bb885d0b911005ae59759001a887b7295816\",\"admittedKeyId\":\"dfc37933f753f35f2da6c2bcd3355509\",\"instance\":\"f6bb47bf234d5d02aab9f38ac6539ffc\",\"keyId\":\"aaeec7e758ae9e4462914fc9c56a4e28\",\"kind\":\"key-admission\",\"notAfter\":\"2026-10-25T00:04:30Z\",\"notBefore\":\"2026-10-24T23:59:30Z\",\"signature\":\"8c18308184d0b9e5875030f0a76948f44b6bf870f9007f9eb7533964436747b40f94b4534e101a54c8ded73f5ca220c8801200108dcb12566116243dd43cae0e\",\"windowBound\":300}",
+      "receipt": {
+        "acquisition": {
+          "adapter": {
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "name": "adapter-mcp",
+            "version": "0"
+          },
+          "endpoint": null,
+          "observedAt": "2026-10-25T00:00:00Z",
+          "peerIdentity": null,
+          "schema": null,
+          "shape": "mcp",
+          "snapshot": null,
+          "statement": "sha256:694cfc03fb3e18060954a70d7eeab53247f06b64ddcb822682d53873556d4ecd",
+          "upstreamToken": null
+        },
+        "argumentsCommitment": "sha256:59dbc2bbe6e1503afe27c62384cdb8a3857080def4846a668a33c7544260d798",
+        "authority": "gateway:test",
+        "callIndex": 0,
+        "keyId": "dfc37933f753f35f2da6c2bcd3355509",
+        "kind": "acquisition",
+        "prevSignature": null,
+        "receiptVersion": "3",
+        "resultDigest": "sha256:430ff8fed4eb226b70450135e233e1f589d75f62a950420d001a24a2b8f35924",
+        "servedAt": "2026-10-25T00:00:10Z",
+        "sessionId": "agent-0000000000000000000000000000000000000000000000000000000000000000",
+        "signature": "2fcff2cf9f718b92eaf91528d3a1a2ed06177f7614de2aa66cd1c9f31a001fe89e2c3ee173da2f599ea1b94cf068c00c5ffcdb5a616196718daffec4922e5104",
+        "source": "tickets/live"
+      }
+    },
+    {
+      "name": "es256-pin",
+      "trust": {
+        "alg": "ES256",
+        "authority": "gateway:test",
+        "publicKey": "0347d5fff815c4c183a0c6765df00bbb02f06f10f42e197edb807188c7b648d335"
+      },
+      "admission": null,
+      "receipt": {
+        "acquisition": {
+          "adapter": {
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "name": "adapter-mcp",
+            "version": "0"
+          },
+          "endpoint": null,
+          "observedAt": "2026-10-25T00:00:00Z",
+          "peerIdentity": null,
+          "schema": null,
+          "shape": "mcp",
+          "snapshot": null,
+          "statement": "sha256:694cfc03fb3e18060954a70d7eeab53247f06b64ddcb822682d53873556d4ecd",
+          "upstreamToken": null
+        },
+        "alg": "ES256",
+        "argumentsCommitment": "sha256:59dbc2bbe6e1503afe27c62384cdb8a3857080def4846a668a33c7544260d798",
+        "authority": "gateway:test",
+        "callIndex": 0,
+        "keyId": "113c42a396e327f45e53c87252839ae6",
+        "kind": "acquisition",
+        "prevSignature": null,
+        "receiptVersion": "3",
+        "resultDigest": "sha256:430ff8fed4eb226b70450135e233e1f589d75f62a950420d001a24a2b8f35924",
+        "servedAt": "2026-10-25T00:00:10Z",
+        "sessionId": "agent-0000000000000000000000000000000000000000000000000000000000000000",
+        "signature": "8c030cd8903b50815a5a6018239f0f674aa3118ffa6835459a613605a425a3631a28e7b32ff83c8abff7ef89c126728c642609480d8339a05c1bf72fa9840e6f",
+        "source": "tickets/live"
+      }
+    },
+    {
+      "name": "es256-admitted",
+      "trust": {
+        "alg": "ES256",
+        "authority": "gateway:test",
+        "publicKey": "0347d5fff815c4c183a0c6765df00bbb02f06f10f42e197edb807188c7b648d335"
+      },
+      "admission": "{\"admissionVersion\":\"1\",\"admittedKey\":\"0322df1c6073552b983599d09f27ef0be65ac2dd44680be8e4f06738bbf21952ba\",\"admittedKeyId\":\"0cdd0a5b261232d648e02c5df1a994ee\",\"alg\":\"ES256\",\"instance\":\"a533a7fd67ffe6285577d0edc608e010\",\"keyId\":\"113c42a396e327f45e53c87252839ae6\",\"kind\":\"key-admission\",\"notAfter\":\"2026-10-25T00:04:30Z\",\"notBefore\":\"2026-10-24T23:59:30Z\",\"signature\":\"e9383da87a4110de193d0c8d8aaf877cc9f7d2740966c9bb83e3e9d665e13c642220bab2f1058ec792af63744e36053a738f38d838ccb0aacd410a7ed4c49fb8\",\"windowBound\":300}",
+      "receipt": {
+        "acquisition": {
+          "adapter": {
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "name": "adapter-mcp",
+            "version": "0"
+          },
+          "endpoint": null,
+          "observedAt": "2026-10-25T00:00:00Z",
+          "peerIdentity": null,
+          "schema": null,
+          "shape": "mcp",
+          "snapshot": null,
+          "statement": "sha256:694cfc03fb3e18060954a70d7eeab53247f06b64ddcb822682d53873556d4ecd",
+          "upstreamToken": null
+        },
+        "alg": "ES256",
+        "argumentsCommitment": "sha256:59dbc2bbe6e1503afe27c62384cdb8a3857080def4846a668a33c7544260d798",
+        "authority": "gateway:test",
+        "callIndex": 0,
+        "keyId": "0cdd0a5b261232d648e02c5df1a994ee",
+        "kind": "acquisition",
+        "prevSignature": null,
+        "receiptVersion": "3",
+        "resultDigest": "sha256:430ff8fed4eb226b70450135e233e1f589d75f62a950420d001a24a2b8f35924",
+        "servedAt": "2026-10-25T00:00:10Z",
+        "sessionId": "agent-0000000000000000000000000000000000000000000000000000000000000000",
+        "signature": "d7655492df23a0747fa34fb458c992b421d1990b217ef52d87375c3530ca86de155284512b9e4d8eba6ba123c548fee55389699c7953747f2de297bc7fadfdbd",
+        "source": "tickets/live"
+      }
+    }
+  ]
+}
