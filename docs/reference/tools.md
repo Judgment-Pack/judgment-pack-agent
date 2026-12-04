@@ -51,6 +51,15 @@ The check subkind `rehearse` (ADR-0027 amendment, #241) is a non-binding dry eva
 
 External reads require a host verifier over immutable canonical source/descriptor identity, source tool, arguments captured before execution, result and receipt. The host verifies signatures and binding; Agent requires true before publishing success and does not infer verification from source/trust labels.
 
+### Gateway receipt keys
+
+The package's own gateway receipt verifier (`verifyGatewayResult` in TypeScript, `VerifyGatewayResult` in Go) checks a receipt against the gateway key the host pins in its receipt trust (`GatewayReceiptTrust`), never a key the response carries (#392):
+
+- **Algorithm.** A trust without `alg` pins an Ed25519 key (64 lowercase hex characters), as before. A trust with `alg: "ES256"` pins a P-256 key as a compressed point (66 lowercase hex characters, starting `02` or `03`), the form the gateway's `GET /publickey` answers for a P-256 signer (gateway ADR-0053). The algorithm is never inferred from the key's length. A receipt verifies only where its own `alg` member (absent for Ed25519, exactly `"ES256"` for P-256, inside what is signed) names the algorithm of the key it is checked under; any other `alg` value is refused. An ES256 signature is `r||s`, 64 bytes, with low S.
+- **Short-lived keys.** A gateway with `receiptKeyWindow` set signs receipts with short-lived keys its pinned key admits (gateway ADR-0068); such a receipt's `keyId` is not the pinned key's. The host supplies `admission` (TypeScript: `(keyId, signal) => Promise<string | undefined>`; Go: `Admission func(ctx, keyID) ([]byte, error)`), returning the statement `GET /publickey/admission/{keyId}` answers at the gateway. The package calls it only for such a receipt and verifies the statement against the pin on every call: exactly its members, version `1`, kind `key-admission`, signed by the pinned key under the pin's algorithm, `admittedKeyId` both the admitted key's and the receipt's key id, an admitted Ed25519 key held to the gateway's key rule, and a window of at most its `windowBound` (itself at most 3600 seconds) covering the receipt's `servedAt` (`notBefore` ≤ `servedAt` < `notAfter`). The statement is evidence, not trust: the host may fetch and cache it through any path, and one that does not load admits nothing. Without `admission` such a receipt is refused, as before.
+
+The vectors in `contract/testdata/taxonomy/gateway-receipt-keys.json` were made by the reference gateway's own signing code, one case per algorithm and key kind; `scripts/vectors/gateway-receipt-keys.go.txt` is their generator.
+
 ## Runtime tools
 
 ### The ceiling
