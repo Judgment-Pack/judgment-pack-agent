@@ -303,6 +303,7 @@ $pkg/dialects.test.ts
 $pkg/dialects.ts
 $pkg/gatewayReceipt.test.ts
 $pkg/gatewayReceipt.ts
+$pkg/gatewayReceiptKeys.test.ts
 $pkg/principal.ts
 $pkg/principal.test.ts
 $pkg/principalCredential.test.ts
