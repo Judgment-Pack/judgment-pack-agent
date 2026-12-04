@@ -30,7 +30,15 @@ const (
 	// GatewayAdmissionBytes bounds the admission statement a host's lookup returns.
 	GatewayAdmissionBytes = 16 << 10
 	gatewayStampLayout    = "2006-01-02T15:04:05Z"
+	// GatewayAdmittedReceiptSkew is how far a receipt an admitted key signed may be served from
+	// the verifier's clock, either way. The package verifies a receipt when its call answers, so
+	// the receipt's servedAt is the moment just past; the bound keeps a short-lived key that
+	// leaked from signing receipts for later calls dated inside its old window.
+	GatewayAdmittedReceiptSkew = 5 * time.Minute
 )
+
+// gatewayClock is the verifier's clock; tests set it.
+var gatewayClock = time.Now
 
 var (
 	gatewayP256Order     = elliptic.P256().Params().N
@@ -148,7 +156,9 @@ func gatewayStamp(v any) (time.Time, bool) {
 // over its own prefix; admittedKeyId the admitted key's key id and the receipt's keyId; the window
 // at most its bound and the bound at most 3600 seconds; and the window covering servedAt,
 // notBefore ≤ servedAt < notAfter. The lookup's bytes are evidence, never trusted: a statement
-// that does not load admits nothing, and the receipt is refused.
+// that does not load admits nothing, and the receipt is refused. The receipt's servedAt must also be
+// within GatewayAdmittedReceiptSkew of the verifier's clock: the statement's window alone binds the
+// receipt only to the time the short-lived key signed into it.
 func gatewayAdmittedKey(ctx context.Context, trust *GatewayReceiptTrust, pin gatewayKey, keyID string, servedAt any) (gatewayKey, bool) {
 	none := gatewayKey{}
 	if trust.Admission == nil || !gatewayHex(keyID, 16) {
@@ -156,6 +166,9 @@ func gatewayAdmittedKey(ctx context.Context, trust *GatewayReceiptTrust, pin gat
 	}
 	at, ok := gatewayStamp(servedAt)
 	if !ok {
+		return none, false
+	}
+	if now := gatewayClock(); at.Before(now.Add(-GatewayAdmittedReceiptSkew)) || at.After(now.Add(GatewayAdmittedReceiptSkew)) {
 		return none, false
 	}
 	line, err := trust.Admission(ctx, keyID)

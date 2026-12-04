@@ -6,6 +6,12 @@ export const GATEWAY_RECEIPT_ENVELOPE_BYTES=(8<<20)+4096
 /** The most UTF-8 bytes of the admission statement a host's lookup may return. */
 export const GATEWAY_ADMISSION_BYTES=16<<10
 /**
+ * How far a receipt an admitted key signed may be served from the verifier's clock, either way, in milliseconds. The
+ * package verifies a receipt when its call answers, so the receipt's servedAt is the moment just past; the bound keeps a
+ * short-lived key that leaked from signing receipts for later calls dated inside its old window.
+ */
+export const GATEWAY_ADMITTED_RECEIPT_SKEW_MS=5*60_000
+/**
  * Omitted adapter pins leave executable identity unverified.
  *
  * `publicKey` is the gateway's key in lowercase hex, of the algorithm `alg` names: without `alg`, an Ed25519 key (32
@@ -95,11 +101,13 @@ const ADMISSION_MEMBERS=['admissionVersion','kind','keyId','admittedKey','admitt
  * under the pin (the gateway's ADR-0068 §3): exactly its members; version 1 and kind key-admission; signed by the pinned
  * key, under the pin's algorithm, over its own prefix; admittedKeyId the admitted key's key id and the receipt's keyId;
  * the window at most its bound, the bound at most 3600 seconds; and the window covering servedAt, notBefore ≤ servedAt <
- * notAfter. The lookup's text is evidence, never trusted: a statement that does not load admits nothing.
+ * notAfter. The lookup's text is evidence, never trusted: a statement that does not load admits nothing. The receipt's
+ * servedAt must also be within GATEWAY_ADMITTED_RECEIPT_SKEW_MS of the verifier's clock: the statement's window alone binds
+ * the receipt only to the time the short-lived key signed into it.
  */
 async function admittedKey(trust:GatewayReceiptTrust,pin:HeldKey,id:unknown,servedAt:unknown,signal:AbortSignal):Promise<HeldKey|undefined>{
  const at=stamp(servedAt)
- if(trust.admission===undefined||typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id)||at===undefined)return undefined
+ if(trust.admission===undefined||typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id)||at===undefined||Math.abs(at-Date.now())>GATEWAY_ADMITTED_RECEIPT_SKEW_MS)return undefined
  let text:unknown
  try{text=await trust.admission(id,signal)}catch{return undefined}
  signal.throwIfAborted()

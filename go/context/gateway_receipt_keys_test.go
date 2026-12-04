@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The vectors gateway v0.44.1's own code made (contract/testdata/taxonomy/gateway-receipt-keys.json).
@@ -43,12 +44,32 @@ func receiptKeyCases(t *testing.T) []receiptKeyCase {
 
 // keyedVerify runs VerifyGatewayResult on the synthetic envelope (no endpoint) carrying receipt,
 // under trust, and reports whether it verified.
+// clockAt sets the verifier's clock to stamp for the rest of the test: the vectors and the rigs are
+// served at 2026-10-25T00:00:10Z.
+func clockAt(t *testing.T, stamp string) {
+	t.Helper()
+	at, ok := gatewayStamp(stamp)
+	if !ok {
+		t.Fatalf("stamp %q", stamp)
+	}
+	before := gatewayClock
+	gatewayClock = func() time.Time { return at }
+	t.Cleanup(func() { gatewayClock = before })
+}
+
+const receiptServedAt = "2026-10-25T00:00:10Z"
+
 func keyedVerify(t *testing.T, receipt map[string]any, trust *GatewayReceiptTrust) bool {
+	t.Helper()
+	return keyedVerifyIn(t, context.Background(), receipt, trust)
+}
+
+func keyedVerifyIn(t *testing.T, ctx context.Context, receipt map[string]any, trust *GatewayReceiptTrust) bool {
 	t.Helper()
 	v := receiptVectors(t)
 	envelope, _, _ := syntheticReceipt(t, v, nil)
 	envelope["receipt"] = receipt
-	_, _, err := VerifyGatewayResult(context.Background(), receiptOuter(t, envelope), trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
+	_, _, err := VerifyGatewayResult(ctx, receiptOuter(t, envelope), trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
 	return err == nil
 }
 
@@ -68,6 +89,7 @@ func lookupOf(line *string, asked *[]string) func(context.Context, string) ([]by
 }
 
 func TestGatewayReceiptKeyVectorsVerify(t *testing.T) {
+	clockAt(t, receiptServedAt)
 	v := receiptVectors(t)
 	envelope, _, _ := syntheticReceipt(t, v, nil)
 	core := maps.Clone(envelope["receipt"].(map[string]any))
@@ -103,6 +125,7 @@ func TestGatewayReceiptKeyVectorsVerify(t *testing.T) {
 }
 
 func TestGatewayReceiptKeyVectorsRefuseChanges(t *testing.T) {
+	clockAt(t, receiptServedAt)
 	n := elliptic.P256().Params().N
 	for _, c := range receiptKeyCases(t) {
 		es256 := c.Trust["alg"] == GatewayAlgES256
@@ -297,6 +320,7 @@ func (rig *admissionRig) verify(t *testing.T, admissionSigner *testSigner, recei
 }
 
 func TestGatewayReceiptAdmissionRules(t *testing.T) {
+	clockAt(t, receiptServedAt)
 	for _, alg := range []string{"", GatewayAlgES256} {
 		name := map[string]string{"": "ed25519", GatewayAlgES256: "es256"}[alg]
 		other := map[string]string{"": GatewayAlgES256, GatewayAlgES256: ""}[alg]
@@ -314,6 +338,10 @@ func TestGatewayReceiptAdmissionRules(t *testing.T) {
 				rig.receipt["servedAt"] = "2026-10-25T00:04:59Z"
 				return
 			}, true},
+			{"servedAt at hour 24, the next day's midnight to a lax reader", func(_ *testing.T, rig *admissionRig) (a, r *testSigner) {
+				rig.receipt["servedAt"] = "2026-10-24T24:00:00Z"
+				return
+			}, false},
 			{"servedAt at notAfter", func(_ *testing.T, rig *admissionRig) (a, r *testSigner) {
 				rig.receipt["servedAt"] = "2026-10-25T00:05:00Z"
 				return
@@ -466,6 +494,7 @@ func TestGatewayReceiptPinnedKeySignsItsOwnAlgorithm(t *testing.T) {
 // R = identity, S = 0 verifies under that key for any input: the admitted key is held to the §8.4
 // key rule.
 func TestGatewayReceiptAdmissionRefusesAWeakKey(t *testing.T) {
+	clockAt(t, receiptServedAt)
 	rig := newAdmissionRig(t, "")
 	weak := append([]byte{1}, make([]byte, 31)...)
 	weakID := gatewayDigest(weak)[7:39]
@@ -488,6 +517,7 @@ func TestGatewayReceiptAdmissionRefusesAWeakKey(t *testing.T) {
 }
 
 func TestGatewayReceiptAdmissionBounds(t *testing.T) {
+	clockAt(t, receiptServedAt)
 	rig := newAdmissionRig(t, GatewayAlgES256)
 	signRecord(t, rig.pin, "judgment-pack-gateway/key-admission/1:", rig.admission)
 	signRecord(t, rig.admitted, "judgment-pack-gateway/receipt/3:", rig.receipt)
@@ -506,5 +536,74 @@ func TestGatewayReceiptAdmissionBounds(t *testing.T) {
 		if keyedVerify(t, rig.receipt, trust(b)) {
 			t.Fatalf("%s: verified", name)
 		}
+	}
+}
+
+// An admitted key's receipt is served within GatewayAdmittedReceiptSkew of the verifier's clock:
+// later, a short-lived key that leaked could sign receipts dated inside its old window. A receipt the
+// pinned key signs is held to no clock.
+func TestGatewayReceiptAdmittedKeyIsFresh(t *testing.T) {
+	for _, alg := range []string{"", GatewayAlgES256} {
+		for _, c := range []struct {
+			clock string
+			ok    bool
+		}{
+			{"2026-10-25T00:00:10Z", true},
+			{"2026-10-25T00:05:10Z", true},  // served exactly the skew ago
+			{"2026-10-25T00:05:11Z", false}, // a second more
+			{"2026-10-24T23:55:10Z", true},  // served exactly the skew ahead
+			{"2026-10-24T23:55:09Z", false},
+			{"2026-12-04T00:00:00Z", false},
+		} {
+			clockAt(t, c.clock)
+			rig := newAdmissionRig(t, alg)
+			if got := rig.verify(t, nil, nil); got != c.ok {
+				t.Fatalf("alg %q, clock %s: verified=%v", alg, c.clock, got)
+			}
+			pin := newTestSigner(t, alg)
+			envelope, _, _ := syntheticReceipt(t, receiptVectors(t), nil)
+			receipt := envelope["receipt"].(map[string]any)
+			receipt["keyId"] = pin.keyID()
+			if alg != "" {
+				receipt["alg"] = alg
+			}
+			signRecord(t, pin, "judgment-pack-gateway/receipt/3:", receipt)
+			if !keyedVerify(t, receipt, &GatewayReceiptTrust{PublicKey: hex.EncodeToString(pin.public()), Alg: alg, Authority: "gateway:test"}) {
+				t.Fatalf("alg %q, clock %s: a pinned receipt was refused", alg, c.clock)
+			}
+		}
+	}
+}
+
+// The lookup is asked only for a key id of 32 lowercase hex characters, and an answer it gives after
+// the call was cancelled admits nothing.
+func TestGatewayReceiptAdmissionLookupGuards(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	for _, id := range []any{"../../x", strings.Repeat("A", 32), strings.Repeat("a", 31), 5, nil} {
+		rig := newAdmissionRig(t, "")
+		signRecord(t, rig.pin, "judgment-pack-gateway/key-admission/1:", rig.admission)
+		rig.receipt["keyId"] = id
+		signRecord(t, rig.admitted, "judgment-pack-gateway/receipt/3:", rig.receipt)
+		asked := false
+		trust := &GatewayReceiptTrust{PublicKey: hex.EncodeToString(rig.pin.public()), Authority: "gateway:test", Admission: func(context.Context, string) ([]byte, error) {
+			asked = true
+			return receiptJSON(rig.admission), nil
+		}}
+		if keyedVerify(t, rig.receipt, trust) || asked {
+			t.Fatalf("key id %v: the lookup was asked=%v", id, asked)
+		}
+	}
+	rig := newAdmissionRig(t, GatewayAlgES256)
+	signRecord(t, rig.pin, "judgment-pack-gateway/key-admission/1:", rig.admission)
+	signRecord(t, rig.admitted, "judgment-pack-gateway/receipt/3:", rig.receipt)
+	line := receiptJSON(rig.admission)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	trust := &GatewayReceiptTrust{PublicKey: hex.EncodeToString(rig.pin.public()), Alg: GatewayAlgES256, Authority: "gateway:test", Admission: func(context.Context, string) ([]byte, error) {
+		cancel()
+		return line, nil
+	}}
+	if keyedVerifyIn(t, ctx, rig.receipt, trust) {
+		t.Fatal("an admission answered after the call was cancelled admitted its key")
 	}
 }

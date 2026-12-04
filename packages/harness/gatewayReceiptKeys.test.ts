@@ -1,11 +1,11 @@
 // @vitest-environment node
 // Receipts in both algorithms, by the pinned key and by an admitted short-lived key (the gateway's ADR-0053, ADR-0068);
 // the Go library's go/context/gateway_receipt_keys_test.go holds the same cases.
-import {describe,it,expect} from 'vitest'
+import {describe,it,expect,beforeEach,afterEach,vi} from 'vitest'
 import {createHash,generateKeyPairSync,sign,type KeyObject} from 'node:crypto'
 import vector from '../../contract/testdata/taxonomy/gateway-receipt-v3.json'
 import keyed from '../../contract/testdata/taxonomy/gateway-receipt-keys.json'
-import {verifyGatewayResult,gatewayTrustProblem,gatewayExecutionContext,GATEWAY_RECEIPT_ENVELOPE_BYTES,GATEWAY_ADMISSION_BYTES,type GatewayReceiptTrust} from './gatewayReceipt'
+import {verifyGatewayResult,gatewayTrustProblem,gatewayExecutionContext,GATEWAY_RECEIPT_ENVELOPE_BYTES,GATEWAY_ADMISSION_BYTES,GATEWAY_ADMITTED_RECEIPT_SKEW_MS,type GatewayReceiptTrust} from './gatewayReceipt'
 import type {DescriptorApproval} from './descriptorSnapshot'
 import type {HostTool,McpToolResult} from './engine'
 import {declareSources,SourceGate} from './toolSources'
@@ -26,10 +26,14 @@ function core():Record<string,unknown>{
  return {receiptVersion:'3',sessionId:vector.session,callIndex:0,prevSignature:null,kind:'acquisition',authority:vector.authority,source:'tickets/live',argumentsCommitment:commit('args:',call),resultDigest:digest(canon(vector.artifact)),acquisition}
 }
 const outer=(receipt:Record<string,unknown>):McpToolResult=>{const envelope={session:vector.session,result:structuredClone(vector.artifact),receipt,salts:{args:'0'.repeat(64),statement:'0'.repeat(64)}};return {content:[{type:'text',text:canon(envelope)}],structuredContent:structuredClone(envelope) as McpToolResult['structuredContent']}}
-const verifies=async(receipt:Record<string,unknown>,trust:GatewayReceiptTrust)=>{try{await verifyGatewayResult(outer(receipt),trust,approval(),snapshot(),vector.tool,vector.args,{receiptSession:vector.session},GATEWAY_RECEIPT_ENVELOPE_BYTES,new AbortController().signal);return true}catch{return false}}
+const verifies=async(receipt:Record<string,unknown>,trust:GatewayReceiptTrust,signal=new AbortController().signal)=>{try{await verifyGatewayResult(outer(receipt),trust,approval(),snapshot(),vector.tool,vector.args,{receiptSession:vector.session},GATEWAY_RECEIPT_ENVELOPE_BYTES,signal);return true}catch{return false}}
 type Case=(typeof keyed.cases)[number]
 const caseTrust=(c:Case,admission?:GatewayReceiptTrust['admission']):GatewayReceiptTrust=>({publicKey:c.trust.publicKey,authority:c.trust.authority,...('alg' in c.trust?{alg:'ES256' as const}:{}),...(admission?{admission}:{})})
 const lookupOf=(line:string|null,asked:string[]=[])=>async(keyId:string)=>{asked.push(keyId);return line??undefined}
+// The vectors and the rigs are served at 2026-10-25T00:00:10Z: the verifier's clock is set there (Date only).
+const SERVED_AT=Date.parse('2026-10-25T00:00:10Z')
+beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(SERVED_AT)})
+afterEach(()=>{vi.useRealTimers()})
 const N=0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n
 
 describe('Gateway receipts by key algorithm and admitted key: the gateway-made vectors',()=>{
@@ -134,6 +138,8 @@ describe('Gateway receipt admissions, rule by rule',()=>{
    ['as made',()=>{},true],
    ['servedAt at notBefore',r=>{r.receipt.servedAt='2026-10-25T00:00:00Z'},true],
    ['servedAt a second before notAfter',r=>{r.receipt.servedAt='2026-10-25T00:04:59Z'},true],
+   ['servedAt at hour 24, the next day\'s midnight to a lax reader',r=>{r.receipt.servedAt='2026-10-24T24:00:00Z'},false],
+   ['servedAt on a calendar day that is not one',r=>{r.receipt.servedAt='2026-02-30T00:00:00Z'},false],
    ['servedAt at notAfter',r=>{r.receipt.servedAt='2026-10-25T00:05:00Z'},false],
    ['servedAt before notBefore',r=>{r.receipt.servedAt='2026-10-24T23:59:59Z'},false],
    ['servedAt not a stamp',r=>{r.receipt.servedAt='2026-10-25T00:00:10.000Z'},false],
@@ -192,7 +198,7 @@ describe('a declared source whose trust carries an admission lookup',()=>{
    const r=rig(alg)
    signRecord(r.pin,'judgment-pack-gateway/key-admission/1:',r.admission)
    const line=canon(r.admission),asked:string[]=[]
-   const trust:GatewayReceiptTrust={publicKey:r.pin.pub,authority:vector.authority,...(alg?{alg}:{}),admission:async keyId=>{asked.push(keyId);return line}}
+   const trust:GatewayReceiptTrust={publicKey:r.pin.pub,authority:vector.authority,...(alg?{alg}:{}),adapter:structuredClone(vector.adapter),admission:async keyId=>{asked.push(keyId);return line}}
    const execute:HostTool['execute']=async(_args,bounded)=>{
     const session=gatewayExecutionContext(bounded!)!.receiptSession
     const receipt:Record<string,unknown>={...r.receipt,sessionId:session}
@@ -202,11 +208,40 @@ describe('a declared source whose trust carries an admission lookup',()=>{
    }
    const t:HostTool={name:vector.tool,taxonomy:owners()[vector.tool as 'query'],description:'approved',inputSchema:{type:'object'},execute,source:{kind:'mcp',id:'tickets',trust:'connected',toolListDigest:digest(snapshot()),descriptorSnapshot:snapshot(),descriptorApproval:approval(),currentDescriptorSnapshot:()=>snapshot(),gatewayReceipt:trust}}
    const admitted=await declareSources([t],[]),rows:SourceFigures[]=[]
+   // the declared trust is the package's copy: the host's later edit of its own object changes nothing
+   trust.adapter!.digest='sha256:'+'f'.repeat(64)
    const gate=new SourceGate(admitted.entries,admitted.sources,CONTEXT_DEFAULTS,'marker',(name,detail)=>new GateViolation(name,detail),()=>rows)
    const offered=admitted.hostTools[0]!
    const out=await gate.call(offered,structuredClone(vector.args),new AbortController().signal,offered.execute)
    expect((out as McpToolResult).content).toEqual(vector.artifact.content)
    expect(asked).toEqual([r.receipt.keyId])
   }
+ })
+})
+
+describe('an admitted key\'s receipt is fresh, and the lookup is guarded',()=>{
+ it('is served within the skew of the verifier\'s clock; a pinned receipt is held to no clock',async()=>{
+  expect(GATEWAY_ADMITTED_RECEIPT_SKEW_MS).toBe(300_000)
+  for(const alg of ['','ES256'] as const)for(const [clock,ok] of [[0,true],[300_000,true],[301_000,false],[-300_000,true],[-301_000,false],[40*86_400_000,false]] as const){
+   vi.setSystemTime(SERVED_AT+clock)
+   expect(await rig(alg).verify(),`${alg} ${clock}`).toBe(ok)
+   const pin=signer(alg),receipt:Record<string,unknown>={...core(),keyId:idOf(pin.pub),...(alg?{alg}:{})}
+   signRecord(pin,'judgment-pack-gateway/receipt/3:',receipt)
+   expect(await verifies(receipt,{publicKey:pin.pub,authority:'gateway:test',...(alg?{alg}:{})})).toBe(true)
+  }
+ })
+ it('asks the lookup only for a key id of 32 lowercase hex characters',async()=>{
+  for(const id of ['../../x','A'.repeat(32),'a'.repeat(31),5,null]){
+   const r=rig('');signRecord(r.pin,'judgment-pack-gateway/key-admission/1:',r.admission)
+   r.receipt.keyId=id;signRecord(r.admitted,'judgment-pack-gateway/receipt/3:',r.receipt)
+   let asked=false
+   expect(await verifies(r.receipt,{publicKey:r.pin.pub,authority:'gateway:test',admission:async()=>{asked=true;return canon(r.admission)}})).toBe(false)
+   expect(asked,String(id)).toBe(false)
+  }
+ })
+ it('admits nothing from an answer given after the call was cancelled',async()=>{
+  const r=rig('ES256');signRecord(r.pin,'judgment-pack-gateway/key-admission/1:',r.admission);signRecord(r.admitted,'judgment-pack-gateway/receipt/3:',r.receipt)
+  const controller=new AbortController(),line=canon(r.admission)
+  expect(await verifies(r.receipt,{publicKey:r.pin.pub,alg:'ES256',authority:'gateway:test',admission:async()=>{controller.abort();return line}},controller.signal)).toBe(false)
  })
 })
