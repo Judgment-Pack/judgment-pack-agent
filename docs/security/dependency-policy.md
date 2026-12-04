@@ -119,6 +119,24 @@ release review records the withdrawal separately. A future advisory or changed e
 fresh assessment. [#161](https://github.com/Judgment-Pack/judgment-pack-agent/issues/161) remains in
 undated Upstream follow-up, unscheduled and outside v0.9.1. No reachability exception is granted here.
 
+## 2026-12-04: Undici 7.30.5 and 8.14.1
+
+On 2026-12-04 Undici published 7.30.4 and 8.14.1, which fix thirteen vulnerabilities (seven high,
+four medium, two low), among them
+[GHSA-fgj4-8x8v-fqhm](https://github.com/nodejs/undici/security/advisories/GHSA-fgj4-8x8v-fqhm)
+(high): the redirect interceptor verified a cross-origin redirect target's certificate against the
+first request's host name. The previously approved 7.30.2 and 8.12.4 are affected. 7.30.5 followed
+the same day and is 7.30.4 with a RISC-V build fix; a fresh install of the `^7.29.0` range resolves
+it, which is how the packed-tarball smoke found the change.
+
+Remedy 1 (upstream fix): the Undici control (`packages/harness/scripts/undici-controls.mjs`) now
+approves exactly 7.30.5 and 8.14.1 and refuses 7.30.2 and 8.12.4 (and, as before, 7.30.1 and
+8.12.2). The lock moves only its two Undici records, as on 2026-11-09:
+`@ai-sdk/provider-utils/node_modules/undici` (runtime, `^7.29.0`) to 7.30.5 and the
+development-only root `undici` (jsdom, `^8.10.2`) to 8.14.1. No manifest, range or override
+changes. The reachability recorded on 2026-11-09 is unchanged: no harness module outside the
+Undici test controls imports Undici.
+
 ## 2026-11-09: Undici 7.30.2 and 8.12.4
 
 On 2026-11-05 Undici published 7.30.2 and 8.12.4, which patch six advisories. The previously

@@ -237,7 +237,7 @@ export function p256Point(key: string): Uint8Array | 'key-malformed' | 'key-not-
   return point
 }
 /** ES256 over a message: r||s with 1 ≤ r ≤ n − 1 and 1 ≤ s ≤ (n − 1)/2 (low S, which plain ECDSA does not hold), and ECDSA with SHA-256 under the point. */
-async function es256Verifies(point: Uint8Array, signature: string, message: string): Promise<boolean> {
+export async function es256Verifies(point: Uint8Array, signature: string, message: string): Promise<boolean> {
   const bytes = unhex(signature)
   const r = bigEndian(bytes.subarray(0, 32)), s = bigEndian(bytes.subarray(32))
   if (r < 1n || r > P256_N - 1n || s < 1n || s > P256_HALF_N) return false

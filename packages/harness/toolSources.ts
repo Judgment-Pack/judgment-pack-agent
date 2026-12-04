@@ -1,4 +1,4 @@
-import {gatewayTrustProblem,beginGatewayInvocation,verifyGatewayResult,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust,type GatewayExecutionContext} from './gatewayReceipt'
+import {gatewayTrustProblem,copyGatewayTrust,beginGatewayInvocation,verifyGatewayResult,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust,type GatewayExecutionContext} from './gatewayReceipt'
 import {taxonomyProblem, taxonomyLimitProblem, taxonomyFits, taxonomyAnnotations, defaultApproval, REHEARSAL_DESCRIPTION, rehearsalDescribed, type ToolTaxonomy} from './toolTaxonomy'
 import outputPatterns from './contract/output-patterns.json'
 import { descriptorSnapshotDigest, readDescriptorJSON, readDescriptorSnapshot, type DescriptorSnapshot, type DescriptorApproval, descriptorApprovalProblem } from './descriptorSnapshot'
@@ -402,7 +402,7 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
         const schema = candidate?.inputSchemaText === undefined ? { type: 'object' } : readDescriptorJSON(candidate.inputSchemaText)
         if (!object(schema)) throw Error('schema is not an object')
         tool = { ...tool, description: candidate?.description ?? '', inputSchema: schema, approve,
-          source: Object.freeze({ ...source, descriptorSnapshot: bytes, descriptorApproval: structuredClone(source.descriptorApproval!), gatewayReceipt: source.gatewayReceipt === undefined ? undefined : structuredClone(source.gatewayReceipt), identity: source.identity === undefined ? undefined : { ...source.identity }, currentDigest: async () => {
+          source: Object.freeze({ ...source, descriptorSnapshot: bytes, descriptorApproval: structuredClone(source.descriptorApproval!), gatewayReceipt: source.gatewayReceipt === undefined ? undefined : copyGatewayTrust(source.gatewayReceipt), identity: source.identity === undefined ? undefined : { ...source.identity }, currentDigest: async () => {
             if (admitted.changed) return ''
             try {
               const now = await descriptorSnapshotDigest(await observe())
