@@ -2778,6 +2778,7 @@ func descriptorHostTool(tool HostTool, data []byte, snapshot DescriptorSnapshot,
 			adapter := *trust.Adapter
 			trust.Adapter = &adapter
 		}
+		trust.Descriptors = cloneGatewayDescriptors(trust.Descriptors)
 		source.GatewayReceipt = &trust
 	}
 	if source.DescriptorApproval != nil {

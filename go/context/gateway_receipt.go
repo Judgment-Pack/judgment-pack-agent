@@ -24,12 +24,21 @@ const GatewayReceiptEnvelopeBytes = (8 << 20) + 4096
 // receiptKeyWindow signs with a short-lived key. The statement is verified against the pin on
 // every call; its bytes are evidence, not trust, so the host may fetch them through the same
 // front and cache them. Without Admission such a receipt is refused, as before.
+//
+// Descriptors, optional, pins descriptor provenance (#396; the gateway's SPEC §9): per binding
+// name, the descriptor captures the host approved and the one the run started under. A receipt of
+// a call whose source is approved under a pinned binding verifies only where its acquisition's
+// descriptorProvenance is that run capture, all three members; a binding with no entry is refused
+// while the pin holds entries for others. A failing receipt is refused with a
+// GatewayDescriptorRefusal, after its signature and key verified. A nil Descriptors reads no
+// provenance, as before; an empty non-nil one is malformed.
 type GatewayReceiptTrust struct {
-	PublicKey string                                                  `json:"publicKey"`
-	Alg       string                                                  `json:"alg,omitempty"`
-	Authority string                                                  `json:"authority"`
-	Adapter   *GatewayAdapterIdentity                                 `json:"adapter,omitempty"`
-	Admission func(ctx context.Context, keyID string) ([]byte, error) `json:"-"`
+	PublicKey   string                                                  `json:"publicKey"`
+	Alg         string                                                  `json:"alg,omitempty"`
+	Authority   string                                                  `json:"authority"`
+	Adapter     *GatewayAdapterIdentity                                 `json:"adapter,omitempty"`
+	Descriptors map[string]GatewayDescriptorPin                         `json:"descriptors,omitempty"`
+	Admission   func(ctx context.Context, keyID string) ([]byte, error) `json:"-"`
 }
 
 // GatewayAdapterIdentity is an optional independent pin; omission leaves adapter identity unverified.
@@ -63,7 +72,7 @@ func GatewayTrustProblem(trust *GatewayReceiptTrust) string {
 	if _, ok := gatewayKeyHex(trust.Alg, trust.PublicKey, false); !ok {
 		return "invalid pinned Gateway receipt trust"
 	}
-	return ""
+	return gatewayDescriptorPinProblem(trust.Descriptors)
 }
 func gatewayHex(s string, n int) bool {
 	if len(s) != n*2 {
@@ -93,7 +102,11 @@ func gatewayReceiptError() error { return errors.New("Gateway receipt verificati
 // VerifyGatewayResult verifies signed receipt fields and exact artifact/call; descriptor taxonomy is separately approved.
 func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayReceiptTrust, approval *DescriptorApproval, snapshotBytes []byte, tool string, args json.RawMessage, invocation GatewayExecutionContext, maxBytes int) (ToolResult, string, error) {
 	fail := func() (ToolResult, string, error) { return ToolResult{}, "", gatewayReceiptError() }
-	if ctx == nil || ctx.Err() != nil || GatewayTrustProblem(trust) != "" || approval == nil || invocation.ReceiptSession == "" || len(invocation.ReceiptSession) != 70 || !strings.HasPrefix(invocation.ReceiptSession, "agent-") || !gatewayHex(strings.TrimPrefix(invocation.ReceiptSession, "agent-"), 32) || maxBytes <= 0 || maxBytes > GatewayReceiptEnvelopeBytes || tool == "" || U16Length(tool) > 128 || len(args) > 1<<20 {
+	trustProblem := GatewayTrustProblem(trust)
+	if trustProblem == GatewayDescriptorRunNotApproved {
+		return ToolResult{}, "", &GatewayDescriptorRefusal{Reason: trustProblem}
+	}
+	if ctx == nil || ctx.Err() != nil || trustProblem != "" || approval == nil || invocation.ReceiptSession == "" || len(invocation.ReceiptSession) != 70 || !strings.HasPrefix(invocation.ReceiptSession, "agent-") || !gatewayHex(strings.TrimPrefix(invocation.ReceiptSession, "agent-"), 32) || maxBytes <= 0 || maxBytes > GatewayReceiptEnvelopeBytes || tool == "" || U16Length(tool) > 128 || len(args) > 1<<20 {
 		return fail()
 	}
 	snapshot, err := ReadDescriptorSnapshot(snapshotBytes)
@@ -222,6 +235,11 @@ func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayRece
 		if _, present := acquisition["server"]; present {
 			return fail()
 		}
+	}
+	// The descriptor pin is read last of the receipt's checks: a receipt refused for anything
+	// else, its signature and key first, is never given a provenance reason.
+	if reason := gatewayDescriptorRefusal(trust.Descriptors, approval.Binding, acquisition); reason != "" {
+		return ToolResult{}, "", &GatewayDescriptorRefusal{Reason: reason}
 	}
 	// Parse original signed artifact bytes, without replacing numeric lexemes through float64.
 	artifactValue, err := ParseJSON([]byte(descriptorCanonical(artifact)))
