@@ -41,9 +41,11 @@ export interface GatewayDescriptorPair {snapshot:string;statement:string;binding
 /**
  * One binding's pin: `approved`, the captures the host approved (1 to GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING, distinct),
  * and `run`, the one the run started under, which must be among them. Every capture's binding reference names the
- * binding the pin is held under.
+ * binding the pin is held under. `customer` says the binding's source is a customer binding with a pinned descriptor
+ * snapshot (#401): its receipts carry the customer statement, over the call, `approval.binding` and the run capture's
+ * snapshot, and only that one verifies; any other binding's verify only with the statement over the call alone.
  */
-export interface GatewayDescriptorPin {approved:readonly GatewayDescriptorPair[];run:GatewayDescriptorPair}
+export interface GatewayDescriptorPin {approved:readonly GatewayDescriptorPair[];run:GatewayDescriptorPair;customer?:boolean}
 /** A binding's approved captures are at most this many: typically the current and the previous, held together while the gateway is repinned. */
 export const GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING=4
 /**
@@ -55,9 +57,13 @@ export const GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING=4
  * - `descriptor-pair-not-approved`: the receipt names a capture the binding's pin does not approve;
  * - `descriptor-pair-not-run`: the receipt names an approved capture that is not the one the run started under;
  * - `descriptor-run-not-approved`: the run's own capture is not among its binding's approved ones. This is the host's
- *   error: `gatewayTrustProblem` gives it, and `verifyGatewayResult` refuses with it before it reads the response.
+ *   error: `gatewayTrustProblem` gives it, and `verifyGatewayResult` refuses with it before it reads the response;
+ * - `descriptor-statement-differs`: the binding's pin is marked `customer` and the receipt's statement is not the
+ *   customer statement of this call: the call, the approved binding reference and the run capture's snapshot;
+ * - `descriptor-statement-customer`: the receipt's statement is the customer statement of this call, and the binding's
+ *   pin is not marked `customer`. This is the host's error: the pin must say so before such a receipt verifies.
  */
-export type GatewayDescriptorReason='descriptor-binding-not-pinned'|'descriptor-provenance-absent'|'descriptor-pair-not-approved'|'descriptor-pair-not-run'|'descriptor-run-not-approved'
+export type GatewayDescriptorReason='descriptor-binding-not-pinned'|'descriptor-provenance-absent'|'descriptor-pair-not-approved'|'descriptor-pair-not-run'|'descriptor-run-not-approved'|'descriptor-statement-differs'|'descriptor-statement-customer'
 /** `verifyGatewayResult`'s refusal where the trust's descriptor pin refuses; `reason` says which rule. */
 export class GatewayDescriptorRefusal extends Error {
  readonly reason:GatewayDescriptorReason
@@ -130,7 +136,7 @@ function descriptorPinProblem(pin:unknown):string{
  const malformed='invalid pinned Gateway descriptor provenance'
  if(!object(pin)||Object.keys(pin).length===0)return malformed
  for(const [name,entry] of Object.entries(pin)){
-  if(!bindingName(name)||!object(entry)||Object.keys(entry).length!==2||!Object.hasOwn(entry,'approved')||!Object.hasOwn(entry,'run'))return malformed
+  if(!bindingName(name)||!object(entry)||Object.keys(entry).some(k=>!['approved','run','customer'].includes(k))||!Object.hasOwn(entry,'approved')||!Object.hasOwn(entry,'run')||Object.hasOwn(entry,'customer')&&typeof entry.customer!=='boolean')return malformed
   const run=descriptorPair(entry.run),approved=entry.approved
   if(run===undefined||bindingRefName(run.binding)!==name||!Array.isArray(approved)||approved.length<1||approved.length>GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING)return malformed
   const seen:GatewayDescriptorPair[]=[]
@@ -274,7 +280,24 @@ export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceipt
  const adapter=acquisition.adapter
  if(!object(adapter)||Object.keys(adapter).length!==3||typeof adapter.name!=='string'||adapter.name.length<1||adapter.name.length>2048||typeof adapter.version!=='string'||adapter.version.length>256||typeof adapter.digest!=='string'||!/^sha256:[0-9a-f]{64}$/.test(adapter.digest)||Object.keys(adapter).some(k=>!['name','version','digest'].includes(k)))throw Error('invalid signed adapter identity')
  if(trust.adapter!==undefined&&canonical(adapter)!==canonical(trust.adapter))throw Error('Gateway adapter differs from independent pin')
- if(acquisition.statement!==await commitment(salts.statement,'statement:',canonical({tool,arguments:args})))throw Error('Gateway statement differs from call')
+ // The statement's form is chosen by the trust, never by the receipt: the customer form where the approved binding's
+ // pin is marked `customer`, the call alone otherwise. The other form is computed only for a pinned binding and only to
+ // name a refusal, never to accept, and that reason is given last, with the pin's others.
+ const pinName=approval.binding.slice(0,approval.binding.indexOf('@'))
+ const pinEntry=trust.descriptors!==undefined&&Object.hasOwn(trust.descriptors,pinName)?trust.descriptors[pinName]!:undefined
+ const plainStatement=await commitment(salts.statement,'statement:',canonical({tool,arguments:args}))
+ let statementReason:GatewayDescriptorReason|undefined
+ if(pinEntry===undefined){
+  if(acquisition.statement!==plainStatement)throw Error('Gateway statement differs from call')
+ }else{
+  const customerStatement=await commitment(salts.statement,'statement:',canonical({tool,arguments:args,binding:approval.binding,descriptorSnapshot:pinEntry.run.snapshot}))
+  const customer=pinEntry.customer===true
+  if(acquisition.statement!==(customer?customerStatement:plainStatement)){
+   if(customer)statementReason='descriptor-statement-differs'
+   else if(acquisition.statement===customerStatement)statementReason='descriptor-statement-customer'
+   else throw Error('Gateway statement differs from call')
+  }
+ }
  if(approval.endpoint!==undefined){
   if(acquisition.transport!=='http'||acquisition.endpoint!==approval.endpoint||canonical(acquisition.server)!==canonical(snapshot.server))throw Error('Gateway endpoint/server differs from approval')
  }else if(Object.hasOwn(acquisition,'transport')||Object.hasOwn(acquisition,'server'))throw Error('unexpected remote acquisition')
@@ -282,6 +305,7 @@ export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceipt
  // first, is never given a provenance reason.
  const descriptorReason=descriptorRefusal(trust.descriptors,approval.binding,acquisition)
  if(descriptorReason!==undefined)throw new GatewayDescriptorRefusal(descriptorReason)
+ if(statementReason!==undefined)throw new GatewayDescriptorRefusal(statementReason)
  if(artifact.content!==undefined&&!Array.isArray(artifact.content)||artifact.isError!==undefined&&typeof artifact.isError!=='boolean')throw Error('invalid signed MCP artifact')
  signal.throwIfAborted()
  return {result:structuredClone(artifact) as unknown as McpToolResult,receipt:receipt.signature as string}

@@ -244,3 +244,16 @@ release notes, with the model, slice digest and rate assumptions. Tooling tests 
 `provenance: offline-test` reports do not meet this release prerequisite. If provider
 configuration/spend approval is absent, record the missing prerequisite and leave #169
 acceptance incomplete. No per-run live cost has been established by the proposal itself.
+
+## v0.16.1 scope decision
+
+v0.16.1 is a release of one fix, the customer statement in the gateway receipt verifier (#401).
+It changes no prompt, data block, guardrail line or other model-visible text, and no record a
+model reads: a receipt that verified under v0.16.0 verifies the same way, and a customer
+binding's receipt, which never verified, verifies under a pin marked for it. The evaluation corpus
+replay therefore compares nothing this release changed, and v0.16.1 ships without it as a release
+gate, under the release owner's standing authority for routine release decisions. The maintainer
+can reverse this before the tag. Issue #169 stays on milestone v0.17.0.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.

@@ -48,9 +48,31 @@ var descriptorPaths = []descriptorPath{{"ed25519 pinned", "", false}, {"es256 pi
 // signed along path, and the trust it verifies under, without a descriptor pin.
 func (path descriptorPath) signedWith(t *testing.T, provenance any) (map[string]any, *GatewayReceiptTrust) {
 	t.Helper()
+	return path.signedAs(t, provenance, nil)
+}
+
+// customerStatement is the statement commitment the gateway makes for a customer binding with a
+// pinned descriptor snapshot: the vectors' call, with the binding reference and the snapshot.
+func customerStatement(t *testing.T, binding, snapshot string) string {
+	t.Helper()
+	v := receiptVectors(t)
+	var args any
+	if err := json.Unmarshal(v.Args, &args); err != nil {
+		t.Fatal(err)
+	}
+	return testCommit("statement:", string(receiptJSON(map[string]any{"tool": v.Tool, "arguments": args, "binding": binding, "descriptorSnapshot": snapshot})))
+}
+
+// signedAs is signedWith for a receipt whose acquisition states statement, where it is not nil, in
+// place of the statement over the call alone.
+func (path descriptorPath) signedAs(t *testing.T, provenance any, statement any) (map[string]any, *GatewayReceiptTrust) {
+	t.Helper()
 	set := func(receipt map[string]any) {
 		if provenance != nil {
 			receipt["acquisition"].(map[string]any)["descriptorProvenance"] = provenance
+		}
+		if statement != nil {
+			receipt["acquisition"].(map[string]any)["statement"] = statement
 		}
 	}
 	if path.admitted {
@@ -304,5 +326,78 @@ func TestGatewayReceiptDescriptorPinRefusedAtDeclaration(t *testing.T) {
 		if _, err := DeclareSources([]HostTool{tool}, nil); err == nil || !strings.Contains(err.Error(), "Gateway receipt trust requires valid pins") {
 			t.Fatalf("pin %v: %v", pin, err)
 		}
+	}
+}
+
+// The customer statement (#401). The form is the pin's choice: a binding marked Customer verifies
+// only with the statement over the call, the approved binding reference and the run capture's
+// snapshot; any other only with the statement over the call alone. Neither is accepted in the
+// other's place, and a receipt is never read under both.
+func TestGatewayReceiptCustomerStatement(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	approved := receiptApproval(nil).Binding
+	customerPin := func(run GatewayDescriptorPair, approved ...GatewayDescriptorPair) map[string]GatewayDescriptorPin {
+		pin := ticketsPin(run, approved...)
+		entry := pin["tickets"]
+		entry.Customer = true
+		pin["tickets"] = entry
+		return pin
+	}
+	onRun := customerStatement(t, approved, currentCapture.Snapshot)
+	cases := []struct {
+		name       string
+		statement  any
+		provenance any
+		pin        map[string]GatewayDescriptorPin
+		want       string
+	}{
+		{"customer pin, the customer statement", onRun, provenanceOf(currentCapture), customerPin(currentCapture, previousCapture, currentCapture), ""},
+		{"customer pin, the statement over the call alone", nil, provenanceOf(currentCapture), customerPin(currentCapture, currentCapture), GatewayDescriptorStatementDiffers},
+		{"customer pin, another snapshot stated", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(currentCapture), customerPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorStatementDiffers},
+		{"customer pin, another binding digest stated", customerStatement(t, currentCapture.Binding, currentCapture.Snapshot), provenanceOf(currentCapture), customerPin(currentCapture, currentCapture), GatewayDescriptorStatementDiffers},
+		{"customer pin, another binding name stated", customerStatement(t, "notes@sha256:"+strings.Repeat("a", 64), currentCapture.Snapshot), provenanceOf(currentCapture), customerPin(currentCapture, currentCapture), GatewayDescriptorStatementDiffers},
+		{"customer pin, a statement of no form", "x", provenanceOf(currentCapture), customerPin(currentCapture, currentCapture), GatewayDescriptorStatementDiffers},
+		{"customer pin, the customer statement, no provenance: the pin's reason first", onRun, nil, customerPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"customer pin, the earlier capture's receipt: the pin's reason first", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(previousCapture), customerPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotRun},
+		{"customer pin, a run on the earlier capture", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(previousCapture), customerPin(previousCapture, previousCapture, currentCapture), ""},
+		{"plain pin, the customer statement", onRun, provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), GatewayDescriptorStatementCustomer},
+		{"plain pin, a customer statement over another snapshot", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(currentCapture), ticketsPin(currentCapture, previousCapture, currentCapture), "refused"},
+		{"plain pin, a statement of no form", "x", provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), "refused"},
+		{"plain pin, the statement over the call alone", nil, provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), ""},
+		{"no pin, the customer statement", onRun, provenanceOf(currentCapture), nil, "refused"},
+		{"no pin, the statement over the call alone", nil, nil, nil, ""},
+		{"a pin for another binding marked customer, the customer statement", onRun, provenanceOf(currentCapture), map[string]GatewayDescriptorPin{"notes": {Approved: []GatewayDescriptorPair{{Snapshot: currentCapture.Snapshot, Statement: currentCapture.Statement, Binding: "notes@sha256:" + strings.Repeat("b3", 32)}}, Run: GatewayDescriptorPair{Snapshot: currentCapture.Snapshot, Statement: currentCapture.Statement, Binding: "notes@sha256:" + strings.Repeat("b3", 32)}, Customer: true}}, "refused"},
+	}
+	for _, path := range descriptorPaths {
+		for _, c := range cases {
+			t.Run(path.name+"/"+c.name, func(t *testing.T) {
+				receipt, trust := path.signedAs(t, c.provenance, c.statement)
+				trust.Descriptors = c.pin
+				if got := verdict(t, receipt, trust); got != c.want {
+					t.Fatalf("verdict %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A customer statement's refusal is the last of the receipt's: a receipt whose endpoint fails is
+// never given it.
+func TestGatewayReceiptCustomerStatementOrder(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	receipt, trust := descriptorPaths[0].signedAs(t, provenanceOf(currentCapture), nil)
+	pin := ticketsPin(currentCapture, currentCapture)
+	entry := pin["tickets"]
+	entry.Customer = true
+	pin["tickets"] = entry
+	trust.Descriptors = pin
+	v := receiptVectors(t)
+	envelope, _, _ := syntheticReceipt(t, v, nil)
+	envelope["receipt"] = receipt
+	endpoint := "https://example.invalid/mcp"
+	_, _, err := VerifyGatewayResult(context.Background(), receiptOuter(t, envelope), trust, receiptApproval(&endpoint), receiptSnapshot(&endpoint), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
+	var refusal *GatewayDescriptorRefusal
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("a receipt whose endpoint differs: %v", err)
 	}
 }
