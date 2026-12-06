@@ -36,7 +36,11 @@ LOCK = {
                                 'dependencies': {'tinypool': '1.0.0', 'nested': '2.0.0'}},
         'node_modules/tinypool': {'version': '1.0.0', 'integrity': 'sha512-tinypool'},
         # vitest resolves its own copy; the top-level one is another package's.
-        'node_modules/vitest/node_modules/nested': {'version': '2.0.0', 'integrity': 'sha512-nested-2'},
+        'node_modules/vitest/node_modules/nested': {'version': '2.0.0', 'integrity': 'sha512-nested-2', 'dependencies': {'deep': '2.0.0'}},
+        # npm's lookup walks up one node_modules at a time: the nested copy's dependency is vitest's own copy, not
+        # the root's.
+        'node_modules/vitest/node_modules/deep': {'version': '2.0.0', 'integrity': 'sha512-deep-2'},
+        'node_modules/deep': {'version': '1.0.0', 'integrity': 'sha512-deep-1'},
         'node_modules/nested': {'version': '1.0.0', 'integrity': 'sha512-nested-1'},
         'node_modules/typescript': {'version': '1.0.0', 'integrity': 'sha512-typescript'},
         'node_modules/jsdom': {'version': '1.0.0', 'integrity': 'sha512-jsdom', 'optionalDependencies': {'undici': '1.0.0'}},
@@ -258,6 +262,7 @@ class Selection(Fixture):
             'vitest': (lock('node_modules/vitest', 'version'), 'package-lock.json changed the test toolchain'),
             "vitest's dependency": (lock('node_modules/tinypool'), 'package-lock.json changed the test toolchain'),
             "vitest's own nested copy": (lock('node_modules/vitest/node_modules/nested'), 'package-lock.json changed the test toolchain'),
+            "the nested copy's dependency, found one level up": (lock('node_modules/vitest/node_modules/deep'), 'package-lock.json changed the test toolchain'),
             'typescript': (lock('node_modules/typescript'), 'package-lock.json changed the test toolchain'),
             "the environment's optional dependency": (lock('node_modules/undici'), 'package-lock.json changed the test toolchain'),
             "dev.json's Node release": (node, 'dev.json changed the Node release'),
@@ -275,6 +280,7 @@ class Selection(Fixture):
             data['packages']['packages/harness']['version'] = '1.1.0'
             data['packages']['node_modules/left-pad']['version'] = '1.0.1'
             data['packages']['node_modules/nested']['integrity'] = 'sha512-changed'
+            data['packages']['node_modules/deep']['integrity'] = 'sha512-changed'
         self.edit_json('package-lock.json', bump)
         self.edit_json('dev.json', lambda data: data['toolchains']['go'].update(version='1.1.0'))
         self.assertEqual(self.chosen(), [])
@@ -366,7 +372,9 @@ class Workflow(unittest.TestCase):
         self.assertEqual(re.findall(r'^  ([a-z_]+):', triggers, re.M), ['pull_request'])
         self.assertNotIn('paths', triggers)
         self.assertIn('permissions:\n  contents: read\n', self.text)
-        self.assertIn('concurrency:\n  group: mutation-affected-${{ github.ref }}\n  cancel-in-progress: true\n', self.text)
+        # A newer push to the pull request replaces the run before it. The group's expression is not spelled out
+        # here: no source a check runs names the ref (test_release_evidence.py).
+        self.assertRegex(self.text, r'\nconcurrency:\n  group: mutation-affected-\$\{\{ [a-z_.]+ \}\}\n  cancel-in-progress: true\n')
 
     def test_the_jobs_are_the_plan_the_parts_and_one_gate(self):
         jobs = self.text[self.text.index('\njobs:\n'):]
@@ -404,7 +412,10 @@ class Workflow(unittest.TestCase):
         passing = [('success', '0', 'skipped'), ('success', '3', 'success')]
         failing = [('failure', '', 'skipped'), ('cancelled', '', 'skipped'), ('skipped', '', 'skipped'),
                    ('success', '3', 'failure'), ('success', '3', 'cancelled'), ('success', '3', 'skipped'),
-                   ('success', '0', 'success'), ('success', '0', 'failure')]
+                   ('success', '0', 'success'), ('success', '0', 'failure'),
+                   # A plan that did not pass fails the gate even where its outputs read as an empty plan or as
+                   # parts that all passed: nothing it names can be trusted.
+                   ('failure', '0', 'skipped'), ('failure', '3', 'success'), ('cancelled', '3', 'success')]
         for case in passing:
             with self.subTest(case=case):
                 done = self.gate(*case)

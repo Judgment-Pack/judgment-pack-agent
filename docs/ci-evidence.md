@@ -291,8 +291,8 @@ Not reusable, run on every branch push:
 | `advisory-exceptions` | a live vulnerability database query, holding the standing advisory exceptions ([policy](security/dependency-policy.md)) |
 
 The four `contract` steps run in their own job on every event and plan no reuse. The mutation
-table plans none: a pull request's mutation sample is not shard coverage, and the full shards
-run by dispatch for a release.
+table plans none: a pull request's affected rows (`mutation-affected.yml`) are not yet release
+evidence (#400), and the full shards run by dispatch for a release.
 
 `tests/test_release_evidence.py` holds every check of the two jobs to one of the two lists, so a
 new `dev.json` check must be classified before CI passes. It also scans every tracked source under
@@ -372,7 +372,7 @@ How 28 was chosen (#322), from the seconds each row printed in those two runs, 1
   minutes from start to end).
 
 **A row's time is bounded by its runs, not capped.** `--timeout` bounds one vitest run: 900 seconds by default,
-which the pull request's own rows and sample keep, and 1500 seconds in the full table's shards. The full table
+which the pull request's affected rows keep, and 1500 seconds in the full table's shards. The full table
 raised it for v0.13.0: under the table's load, the 93 rows that select the whole of `storage/job.test.ts` took
 up to 795 seconds (run 41734248527), and one of them timed out at 900 on a slower shard. Splitting that file,
 so that its rows select less, is the follow-up for v0.14.0. A row
@@ -403,7 +403,7 @@ what it ran.
 Ten shards on every push to `main` held most of the plan's runners for about an hour, so pull request
 runs and main's CI queued behind them. On 2026-11-02 main's CI waited 30 minutes until two superseded
 tables were cancelled by hand. So a push to `main` no longer runs the table. It runs nightly, at whatever
-commit `main` names, and by dispatch. A pull request still runs its own rows and its sample, and every
+commit `main` names, and by dispatch. A pull request runs every row its change can affect (`mutation-affected.yml`), and every
 push still checks that every row applies (`mutation-rows`).
 
 **The trade-off.** A row that stops being caught and that no pull request's selection named is found that
