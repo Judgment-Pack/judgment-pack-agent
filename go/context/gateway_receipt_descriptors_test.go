@@ -1,0 +1,308 @@
+package runcontext
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
+)
+
+// The descriptor pin (#396); packages/harness/gatewayReceiptDescriptors.test.ts holds the same
+// cases. Every digest and name is made up: the synthetic approval's binding is tickets@sha256:aa…,
+// and a capture here is three digests of one repeated hex pair.
+
+func testCapture(c string) GatewayDescriptorPair {
+	return GatewayDescriptorPair{Snapshot: "sha256:" + strings.Repeat(c+"1", 32), Statement: "sha256:" + strings.Repeat(c+"2", 32), Binding: "tickets@sha256:" + strings.Repeat(c+"3", 32)}
+}
+
+var (
+	previousCapture = testCapture("a")
+	currentCapture  = testCapture("b")
+)
+
+func provenanceOf(p GatewayDescriptorPair) map[string]any {
+	return map[string]any{"snapshot": p.Snapshot, "statement": p.Statement, "binding": p.Binding}
+}
+
+func ticketsPin(run GatewayDescriptorPair, approved ...GatewayDescriptorPair) map[string]GatewayDescriptorPin {
+	return map[string]GatewayDescriptorPin{"tickets": {Approved: approved, Run: run}}
+}
+
+// descriptorPath is a way a receipt is signed: by the pinned key, or by a short-lived key the pinned
+// key admits, in either algorithm.
+type descriptorPath struct {
+	name     string
+	alg      string
+	admitted bool
+}
+
+var descriptorPaths = []descriptorPath{{"ed25519 pinned", "", false}, {"es256 pinned", GatewayAlgES256, false}, {"ed25519 admitted", "", true}, {"es256 admitted", GatewayAlgES256, true}}
+
+// signedWith is the synthetic receipt carrying provenance (none where nil) in its acquisition,
+// signed along path, and the trust it verifies under, without a descriptor pin.
+func (path descriptorPath) signedWith(t *testing.T, provenance any) (map[string]any, *GatewayReceiptTrust) {
+	t.Helper()
+	set := func(receipt map[string]any) {
+		if provenance != nil {
+			receipt["acquisition"].(map[string]any)["descriptorProvenance"] = provenance
+		}
+	}
+	if path.admitted {
+		rig := newAdmissionRig(t, path.alg)
+		set(rig.receipt)
+		signRecord(t, rig.pin, "judgment-pack-gateway/key-admission/1:", rig.admission)
+		signRecord(t, rig.admitted, "judgment-pack-gateway/receipt/3:", rig.receipt)
+		line := receiptJSON(rig.admission)
+		return rig.receipt, &GatewayReceiptTrust{PublicKey: hex.EncodeToString(rig.pin.public()), Alg: path.alg, Authority: "gateway:test", Admission: func(context.Context, string) ([]byte, error) { return line, nil }}
+	}
+	pin := newTestSigner(t, path.alg)
+	envelope, _, _ := syntheticReceipt(t, receiptVectors(t), nil)
+	receipt := envelope["receipt"].(map[string]any)
+	receipt["keyId"] = pin.keyID()
+	if path.alg != "" {
+		receipt["alg"] = path.alg
+	}
+	set(receipt)
+	signRecord(t, pin, "judgment-pack-gateway/receipt/3:", receipt)
+	return receipt, &GatewayReceiptTrust{PublicKey: hex.EncodeToString(pin.public()), Alg: path.alg, Authority: "gateway:test"}
+}
+
+// verdict is "" where the receipt verified, the reason of a descriptor refusal, or "refused" for
+// any other refusal.
+func verdict(t *testing.T, receipt map[string]any, trust *GatewayReceiptTrust) string {
+	t.Helper()
+	v := receiptVectors(t)
+	envelope, _, _ := syntheticReceipt(t, v, nil)
+	envelope["receipt"] = receipt
+	_, _, err := VerifyGatewayResult(context.Background(), receiptOuter(t, envelope), trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
+	var refusal *GatewayDescriptorRefusal
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &refusal):
+		return refusal.Reason
+	}
+	return "refused"
+}
+
+func TestGatewayReceiptDescriptorPin(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	with := func(p GatewayDescriptorPair, change func(*GatewayDescriptorPair)) GatewayDescriptorPair {
+		change(&p)
+		return p
+	}
+	cases := []struct {
+		name       string
+		provenance any
+		pin        map[string]GatewayDescriptorPin
+		want       string
+	}{
+		{"the run's capture", provenanceOf(currentCapture), ticketsPin(currentCapture, previousCapture, currentCapture), ""},
+		{"the run's capture, the only one approved", provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), ""},
+		{"no provenance", nil, ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance null", json.RawMessage("null"), ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance a string", currentCapture.Snapshot, ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance a member short", map[string]any{"snapshot": currentCapture.Snapshot, "statement": currentCapture.Statement}, ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance a member more", map[string]any{"snapshot": currentCapture.Snapshot, "statement": currentCapture.Statement, "binding": currentCapture.Binding, "note": "x"}, ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance in upper case", provenanceOf(with(currentCapture, func(p *GatewayDescriptorPair) { p.Snapshot = strings.ToUpper(p.Snapshot) })), ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance a binding without its digest", provenanceOf(with(currentCapture, func(p *GatewayDescriptorPair) { p.Binding = "tickets" })), ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"provenance a number", map[string]any{"snapshot": 1, "statement": currentCapture.Statement, "binding": currentCapture.Binding}, ticketsPin(currentCapture, currentCapture), GatewayDescriptorProvenanceAbsent},
+		{"another snapshot", provenanceOf(with(currentCapture, func(p *GatewayDescriptorPair) { p.Snapshot = "sha256:" + strings.Repeat("c1", 32) })), ticketsPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotApproved},
+		{"another statement", provenanceOf(with(currentCapture, func(p *GatewayDescriptorPair) { p.Statement = "sha256:" + strings.Repeat("c2", 32) })), ticketsPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotApproved},
+		{"another binding digest", provenanceOf(with(currentCapture, func(p *GatewayDescriptorPair) { p.Binding = "tickets@sha256:" + strings.Repeat("c3", 32) })), ticketsPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotApproved},
+		{"another binding name", provenanceOf(with(currentCapture, func(p *GatewayDescriptorPair) { p.Binding = "notes@sha256:" + strings.Repeat("b3", 32) })), ticketsPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotApproved},
+		{"the previous capture, approved, under a run on the current", provenanceOf(previousCapture), ticketsPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotRun},
+		{"the previous capture under a run on it", provenanceOf(previousCapture), ticketsPin(previousCapture, previousCapture, currentCapture), ""},
+		{"the current capture under a run on the previous", provenanceOf(currentCapture), ticketsPin(previousCapture, previousCapture, currentCapture), GatewayDescriptorPairNotRun},
+		{"a binding the pin holds no entry for", provenanceOf(currentCapture), map[string]GatewayDescriptorPin{"notes": {Approved: []GatewayDescriptorPair{{Snapshot: currentCapture.Snapshot, Statement: currentCapture.Statement, Binding: "notes@sha256:" + strings.Repeat("b3", 32)}}, Run: GatewayDescriptorPair{Snapshot: currentCapture.Snapshot, Statement: currentCapture.Statement, Binding: "notes@sha256:" + strings.Repeat("b3", 32)}}}, GatewayDescriptorBindingNotPinned},
+		{"the run's capture not approved", provenanceOf(currentCapture), ticketsPin(previousCapture, currentCapture), GatewayDescriptorRunNotApproved},
+		{"no pin: the capture is ignored", provenanceOf(currentCapture), nil, ""},
+		{"no pin: no provenance", nil, nil, ""},
+		{"no pin: provenance of no form", "x", nil, ""},
+		{"no pin: an unapproved capture", provenanceOf(testCapture("c")), nil, ""},
+	}
+	for _, path := range descriptorPaths {
+		for _, c := range cases {
+			t.Run(path.name+"/"+c.name, func(t *testing.T) {
+				receipt, trust := path.signedWith(t, c.provenance)
+				trust.Descriptors = c.pin
+				if got := verdict(t, receipt, trust); got != c.want {
+					t.Fatalf("verdict %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A receipt whose signature or key fails is never given a provenance reason, and a pin whose run
+// capture it does not approve is refused before the response is read.
+func TestGatewayReceiptDescriptorPinOrder(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	for _, path := range descriptorPaths {
+		t.Run(path.name, func(t *testing.T) {
+			receipt, trust := path.signedWith(t, provenanceOf(currentCapture))
+			trust.Descriptors = ticketsPin(previousCapture, previousCapture, currentCapture)
+			if got := verdict(t, receipt, trust); got != GatewayDescriptorPairNotRun {
+				t.Fatalf("as signed: %q", got)
+			}
+			changed := maps.Clone(receipt)
+			acquisition := maps.Clone(receipt["acquisition"].(map[string]any))
+			acquisition["descriptorProvenance"] = provenanceOf(testCapture("c"))
+			changed["acquisition"] = acquisition
+			if got := verdict(t, changed, trust); got != "refused" {
+				t.Fatalf("provenance changed after signing: %q", got)
+			}
+			delete(acquisition, "descriptorProvenance")
+			if got := verdict(t, changed, trust); got != "refused" {
+				t.Fatalf("provenance dropped after signing: %q", got)
+			}
+			other := &GatewayReceiptTrust{PublicKey: hex.EncodeToString(newTestSigner(t, path.alg).public()), Alg: path.alg, Authority: "gateway:test", Admission: trust.Admission, Descriptors: trust.Descriptors}
+			if got := verdict(t, receipt, other); got != "refused" {
+				t.Fatalf("under another pinned key: %q", got)
+			}
+			// the run's capture not approved: refused so, though the response is not even a receipt
+			trust.Descriptors = ticketsPin(previousCapture, currentCapture)
+			if got := verdict(t, map[string]any{}, trust); got != GatewayDescriptorRunNotApproved {
+				t.Fatalf("an unapproved run capture: %q", got)
+			}
+			if GatewayTrustProblem(trust) != GatewayDescriptorRunNotApproved {
+				t.Fatal("trust problem")
+			}
+		})
+	}
+}
+
+func TestGatewayReceiptDescriptorPinForm(t *testing.T) {
+	pinOf := func(change func(map[string]GatewayDescriptorPin)) map[string]GatewayDescriptorPin {
+		pin := ticketsPin(currentCapture, previousCapture, currentCapture)
+		change(pin)
+		return pin
+	}
+	entry := func(change func(*GatewayDescriptorPin)) func(map[string]GatewayDescriptorPin) {
+		return func(pin map[string]GatewayDescriptorPin) {
+			e := pin["tickets"]
+			e.Approved = append([]GatewayDescriptorPair{}, e.Approved...)
+			change(&e)
+			pin["tickets"] = e
+		}
+	}
+	rename := func(name string) func(map[string]GatewayDescriptorPin) {
+		return func(pin map[string]GatewayDescriptorPin) {
+			pin[name] = pin["tickets"]
+			delete(pin, "tickets")
+		}
+	}
+	four := []GatewayDescriptorPair{testCapture("a"), testCapture("b"), testCapture("c"), testCapture("d")}
+	notes := GatewayDescriptorPair{Snapshot: currentCapture.Snapshot, Statement: currentCapture.Statement, Binding: "notes@sha256:" + strings.Repeat("b3", 32)}
+	const malformed = "invalid pinned Gateway descriptor provenance"
+	for _, c := range []struct {
+		name string
+		pin  map[string]GatewayDescriptorPin
+		want string
+	}{
+		{"as made", pinOf(func(map[string]GatewayDescriptorPin) {}), ""},
+		{"none", nil, ""},
+		{"empty", map[string]GatewayDescriptorPin{}, malformed},
+		{"four approved", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved = four })), ""},
+		{"five approved", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved = append(four, testCapture("e")) })), malformed},
+		{"none approved", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved = nil })), malformed},
+		{"one approved twice", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved = []GatewayDescriptorPair{currentCapture, currentCapture} })), malformed},
+		{"no run", pinOf(entry(func(e *GatewayDescriptorPin) { e.Run = GatewayDescriptorPair{} })), malformed},
+		{"a run of another binding", pinOf(entry(func(e *GatewayDescriptorPin) { e.Run = notes })), malformed},
+		{"an approved capture of another binding", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved[0] = notes })), malformed},
+		{"a snapshot in upper case", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved[0].Snapshot = strings.ToUpper(e.Approved[0].Snapshot) })), malformed},
+		{"a statement without its prefix", pinOf(entry(func(e *GatewayDescriptorPin) {
+			e.Approved[0].Statement = strings.TrimPrefix(e.Approved[0].Statement, "sha256:")
+		})), malformed},
+		{"a binding without its digest", pinOf(entry(func(e *GatewayDescriptorPin) { e.Approved[0].Binding = "tickets" })), malformed},
+		{"a run statement short", pinOf(entry(func(e *GatewayDescriptorPin) { e.Run.Statement = e.Run.Statement[:70] })), malformed},
+		{"a binding name empty", pinOf(rename("")), malformed},
+		{"a binding name of a dot", pinOf(rename(".")), malformed},
+		{"a binding name with a slash", pinOf(rename("a/b")), malformed},
+		{"a binding name with an at", pinOf(rename("tickets@x")), malformed},
+		{"a binding name not its captures'", pinOf(rename("notes")), malformed},
+		{"the run not approved", pinOf(entry(func(e *GatewayDescriptorPin) { e.Run = testCapture("c") })), GatewayDescriptorRunNotApproved},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := GatewayTrustProblem(&GatewayReceiptTrust{PublicKey: strings.Repeat("ab", 32), Authority: "gateway:test", Descriptors: c.pin}); got != c.want {
+				t.Fatalf("problem %q, want %q", got, c.want)
+			}
+		})
+	}
+	// A pin malformed in one binding and with an unapproved run in another is malformed, whatever
+	// order the map is walked in.
+	both := ticketsPin(previousCapture, currentCapture)
+	both["notes"] = GatewayDescriptorPin{Approved: []GatewayDescriptorPair{notes}, Run: GatewayDescriptorPair{}}
+	for range 32 {
+		if got := GatewayTrustProblem(&GatewayReceiptTrust{PublicKey: strings.Repeat("ab", 32), Authority: "gateway:test", Descriptors: both}); got != malformed {
+			t.Fatalf("problem %q", got)
+		}
+	}
+}
+
+// The declared trust holds the package's own copy of the pin: the host's later edit of its map or
+// of a capture in it changes nothing the gate verifies under.
+func TestGatewayReceiptDescriptorPinIsDeclaredByCopy(t *testing.T) {
+	v := receiptVectors(t)
+	pin := newTestSigner(t, "")
+	host := ticketsPin(currentCapture, previousCapture, currentCapture)
+	trust := &GatewayReceiptTrust{PublicKey: hex.EncodeToString(pin.public()), Authority: v.Authority, Descriptors: host}
+	served := currentCapture
+	execute := func(ctx context.Context, _ json.RawMessage) (ToolResult, error) {
+		invocation, ok := GatewayInvocation(ctx)
+		if !ok {
+			return ToolResult{}, errors.New("invocation context missing")
+		}
+		envelope, _, _ := syntheticReceipt(t, v, nil)
+		envelope["session"] = invocation.ReceiptSession
+		receipt := envelope["receipt"].(map[string]any)
+		receipt["sessionId"] = invocation.ReceiptSession
+		receipt["keyId"] = pin.keyID()
+		receipt["acquisition"].(map[string]any)["descriptorProvenance"] = provenanceOf(served)
+		signRecord(t, pin, "judgment-pack-gateway/receipt/3:", receipt)
+		return receiptOuter(t, envelope), nil
+	}
+	tool := HostTool{Name: v.Tool, Taxonomy: &ToolTaxonomy{Operation: "read", Effect: "read-external"}, Description: "approved", InputSchema: json.RawMessage(`{"type":"object"}`), Execute: execute, Source: &ToolSource{Kind: "mcp", ID: "tickets", Trust: "connected", ToolListDigest: receiptHash(receiptSnapshot(nil)), DescriptorSnapshot: receiptSnapshot(nil), DescriptorApproval: receiptApproval(nil), GatewayReceipt: trust, CurrentDescriptorSnapshot: func(context.Context) ([]byte, error) { return receiptSnapshot(nil), nil }}}
+	declared, err := DeclareSources([]HostTool{tool}, nil)
+	if err != nil || len(declared.HostTools) != 1 {
+		t.Fatalf("declaration: %v", err)
+	}
+	want := cloneGatewayDescriptors(host)
+	// the host moves its own run to the previous capture and replaces a capture in place
+	entry := host["tickets"]
+	entry.Run = previousCapture
+	entry.Approved[1] = testCapture("c")
+	host["tickets"] = entry
+	host["notes"] = GatewayDescriptorPin{}
+	if got := declared.HostTools[0].Source.GatewayReceipt.Descriptors; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the declared pin changed with the host's: %v", got)
+	}
+	rows := []contract.ProvenanceSourceFigures{}
+	policy := Defaults
+	gate := NewSourceGate(declared, &policy, "marker", "json-schema", func() *[]contract.ProvenanceSourceFigures { return &rows }, nil)
+	offered := declared.HostTools[0]
+	if _, err := gate.Call(context.Background(), offered.Name, v.Args, offered.Execute); err != nil {
+		t.Fatalf("the run's capture was refused: %v", err)
+	}
+	served = previousCapture
+	if _, err := gate.Call(context.Background(), offered.Name, v.Args, offered.Execute); err == nil {
+		t.Fatal("a receipt of the previous capture was kept under a run on the current")
+	}
+}
+
+// A source whose pin is malformed, or whose run capture its pin does not approve, is not declared.
+func TestGatewayReceiptDescriptorPinRefusedAtDeclaration(t *testing.T) {
+	v := receiptVectors(t)
+	for _, pin := range []map[string]GatewayDescriptorPin{{}, ticketsPin(previousCapture, currentCapture)} {
+		tool := HostTool{Name: v.Tool, Taxonomy: &ToolTaxonomy{Operation: "read", Effect: "read-external"}, Description: "approved", InputSchema: json.RawMessage(`{"type":"object"}`), Execute: func(context.Context, json.RawMessage) (ToolResult, error) { return ToolResult{}, nil }, Source: &ToolSource{Kind: "mcp", ID: "tickets", Trust: "connected", ToolListDigest: receiptHash(receiptSnapshot(nil)), DescriptorSnapshot: receiptSnapshot(nil), DescriptorApproval: receiptApproval(nil), GatewayReceipt: &GatewayReceiptTrust{PublicKey: strings.Repeat("ab", 32), Authority: v.Authority, Descriptors: pin}, CurrentDescriptorSnapshot: func(context.Context) ([]byte, error) { return receiptSnapshot(nil), nil }}}
+		if _, err := DeclareSources([]HostTool{tool}, nil); err == nil || !strings.Contains(err.Error(), "Gateway receipt trust requires valid pins") {
+			t.Fatalf("pin %v: %v", pin, err)
+		}
+	}
+}
