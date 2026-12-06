@@ -23,8 +23,46 @@ export const GATEWAY_ADMITTED_RECEIPT_SKEW_MS=5*60_000
  * receipt whose `keyId` is not the pinned key's, which a gateway with `receiptKeyWindow` signs with a short-lived key.
  * The statement is verified against the pin on every call; its text is evidence, not trust, so the host may fetch it
  * through the same front and cache it. Without `admission` such a receipt is refused, as before.
+ *
+ * `descriptors`, optional, pins descriptor provenance (#396; the gateway's SPEC §9): per binding name, the descriptor
+ * captures the host approved and the one the run started under. A receipt of a call whose source is approved under a
+ * pinned binding verifies only where its acquisition's `descriptorProvenance` is that run capture, all three members; a
+ * binding with no entry is refused while the pin holds entries for others. A failing receipt is refused with a
+ * `GatewayDescriptorRefusal`, after its signature and key verified. Without `descriptors` no provenance is read, as before.
  */
-export interface GatewayReceiptTrust {publicKey:string;alg?:'ES256';authority:string;adapter?:{name:string;version:string;digest:string};admission?:(keyId:string,signal:AbortSignal)=>Promise<string|undefined>}
+export interface GatewayReceiptTrust {publicKey:string;alg?:'ES256';authority:string;adapter?:{name:string;version:string;digest:string};descriptors?:Record<string,GatewayDescriptorPin>;admission?:(keyId:string,signal:AbortSignal)=>Promise<string|undefined>}
+/**
+ * A descriptor capture as a receipt's `acquisition.descriptorProvenance` names it: `snapshot`, the digest of the
+ * descriptor snapshot, and `statement`, the digest of the signed capture statement, each `sha256:` and 64 lowercase hex
+ * characters; and `binding`, the binding reference the snapshot was captured under, `name@sha256:<64 lowercase hex>`.
+ * The gateway's `connect` prints the three.
+ */
+export interface GatewayDescriptorPair {snapshot:string;statement:string;binding:string}
+/**
+ * One binding's pin: `approved`, the captures the host approved (1 to GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING, distinct),
+ * and `run`, the one the run started under, which must be among them. Every capture's binding reference names the
+ * binding the pin is held under.
+ */
+export interface GatewayDescriptorPin {approved:readonly GatewayDescriptorPair[];run:GatewayDescriptorPair}
+/** A binding's approved captures are at most this many: typically the current and the previous, held together while the gateway is repinned. */
+export const GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING=4
+/**
+ * The reasons a descriptor pin refuses, the `reason` of a `GatewayDescriptorRefusal`; the Go verifier gives the same:
+ * - `descriptor-binding-not-pinned`: the pin holds no entry for the binding the call's source is approved under (the
+ *   name of `approval.binding`), though it holds entries for others;
+ * - `descriptor-provenance-absent`: the receipt's acquisition carries no `descriptorProvenance`, or one that is not
+ *   exactly `{snapshot, statement, binding}` of their forms;
+ * - `descriptor-pair-not-approved`: the receipt names a capture the binding's pin does not approve;
+ * - `descriptor-pair-not-run`: the receipt names an approved capture that is not the one the run started under;
+ * - `descriptor-run-not-approved`: the run's own capture is not among its binding's approved ones. This is the host's
+ *   error: `gatewayTrustProblem` gives it, and `verifyGatewayResult` refuses with it before it reads the response.
+ */
+export type GatewayDescriptorReason='descriptor-binding-not-pinned'|'descriptor-provenance-absent'|'descriptor-pair-not-approved'|'descriptor-pair-not-run'|'descriptor-run-not-approved'
+/** `verifyGatewayResult`'s refusal where the trust's descriptor pin refuses; `reason` says which rule. */
+export class GatewayDescriptorRefusal extends Error {
+ readonly reason:GatewayDescriptorReason
+ constructor(reason:GatewayDescriptorReason){super('Gateway receipt verification failed: '+reason);this.name='GatewayDescriptorRefusal';this.reason=reason}
+}
 /**
  * `scope` is the scope identifier of the run's delegation (spec RFC 0030 §2). Under a delegation bound to one, it is that
  * identifier: the executor sends it as the request's scope, and a receipt whose `scope` is not it is withheld. Under a
@@ -60,9 +98,65 @@ function canonical(v:unknown):string{
 async function digest(v:Uint8Array):Promise<string>{return 'sha256:'+hex(new Uint8Array(await crypto.subtle.digest('SHA-256',Uint8Array.from(v))))}
 async function commitment(salt:unknown,label:string,value:unknown):Promise<string>{const a=unhex(salt,32),b=bytes(label+canonical(value)),joined=new Uint8Array(a.length+b.length);joined.set(a);joined.set(b,a.length);return digest(joined)}
 export function gatewayTrustProblem(trust:GatewayReceiptTrust|undefined):string{
- if(!object(trust)||Object.keys(trust).some(k=>!['publicKey','alg','authority','adapter','admission'].includes(k))||!pinnedKey(trust)||trust.admission!==undefined&&typeof trust.admission!=='function'||typeof trust.authority!=='string'||trust.authority.length<1||trust.authority.length>256)return 'invalid pinned Gateway receipt trust'
+ if(!object(trust)||Object.keys(trust).some(k=>!['publicKey','alg','authority','adapter','descriptors','admission'].includes(k))||!pinnedKey(trust)||trust.admission!==undefined&&typeof trust.admission!=='function'||typeof trust.authority!=='string'||trust.authority.length<1||trust.authority.length>256)return 'invalid pinned Gateway receipt trust'
  if(trust.adapter!==undefined&&(!object(trust.adapter)||Object.keys(trust.adapter).length!==3||Object.keys(trust.adapter).some(k=>!['name','version','digest'].includes(k))||typeof trust.adapter.name!=='string'||trust.adapter.name.length<1||trust.adapter.name.length>2048||typeof trust.adapter.version!=='string'||trust.adapter.version.length>256||typeof trust.adapter.digest!=='string'||!/^sha256:[0-9a-f]{64}$/.test(trust.adapter.digest)))return 'invalid pinned Gateway adapter identity'
+ return trust.descriptors===undefined?'':descriptorPinProblem(trust.descriptors)
+}
+// The descriptor pin (#396): which descriptor capture a receipt may name. From gateway v0.45.0 a receipt's acquisition
+// carries descriptorProvenance {snapshot, statement, binding} where the platform was captured under a signed statement
+// (the gateway's SPEC §9), inside what is signed.
+const DIGEST=/^sha256:[0-9a-f]{64}$/
+const bindingName=(name:unknown):name is string=>typeof name==='string'&&name!==''&&name!=='.'&&name!=='..'&&!/[/\\@]/.test(name)
+/** A binding reference's name, where `ref` is name@sha256:<64 lowercase hex>. */
+function bindingRefName(ref:unknown):string|undefined{
+ if(typeof ref!=='string')return undefined
+ const at=ref.indexOf('@'),name=ref.slice(0,at)
+ return at>=0&&bindingName(name)&&DIGEST.test(ref.slice(at+1))?name:undefined
+}
+/** `v` as a capture: exactly snapshot, statement and binding, each a string of its form. */
+function descriptorPair(v:unknown):GatewayDescriptorPair|undefined{
+ if(!object(v)||Object.keys(v).length!==3||!['snapshot','statement','binding'].every(k=>Object.hasOwn(v,k)))return undefined
+ const {snapshot,statement,binding}=v
+ return typeof snapshot==='string'&&DIGEST.test(snapshot)&&typeof statement==='string'&&DIGEST.test(statement)&&bindingRefName(binding)!==undefined?{snapshot,statement,binding:binding as string}:undefined
+}
+const samePair=(a:GatewayDescriptorPair,b:GatewayDescriptorPair)=>a.snapshot===b.snapshot&&a.statement===b.statement&&a.binding===b.binding
+/**
+ * Why `pin` is no descriptor pin, or '': a pin that names no binding, a binding name not of its form, a binding with no
+ * approved capture, more than GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING or the same one twice, or a capture not of its form or
+ * of another binding, is malformed. A pin whose only fault is a run capture its binding does not approve gives
+ * `descriptor-run-not-approved`. Every binding is read for form first.
+ */
+function descriptorPinProblem(pin:unknown):string{
+ const malformed='invalid pinned Gateway descriptor provenance'
+ if(!object(pin)||Object.keys(pin).length===0)return malformed
+ for(const [name,entry] of Object.entries(pin)){
+  if(!bindingName(name)||!object(entry)||Object.keys(entry).length!==2||!Object.hasOwn(entry,'approved')||!Object.hasOwn(entry,'run'))return malformed
+  const run=descriptorPair(entry.run),approved=entry.approved
+  if(run===undefined||bindingRefName(run.binding)!==name||!Array.isArray(approved)||approved.length<1||approved.length>GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING)return malformed
+  const seen:GatewayDescriptorPair[]=[]
+  for(const item of approved){
+   const p=descriptorPair(item)
+   if(p===undefined||bindingRefName(p.binding)!==name||seen.some(q=>samePair(p,q)))return malformed
+   seen.push(p)
+  }
+ }
+ for(const entry of Object.values(pin as Record<string,GatewayDescriptorPin>))if(!entry.approved.some(p=>samePair(p,entry.run)))return 'descriptor-run-not-approved'
  return ''
+}
+/**
+ * The reason `pin` refuses a receipt's acquisition, for a call whose source is approved under the binding reference
+ * `approvedBinding`, or undefined where it accepts it. The pin's entry is chosen by the approved binding's name, never by
+ * the response. Without a pin nothing is read.
+ */
+function descriptorRefusal(pin:GatewayReceiptTrust['descriptors'],approvedBinding:string,acquisition:Record<string,unknown>):GatewayDescriptorReason|undefined{
+ if(pin===undefined)return undefined
+ const name=approvedBinding.slice(0,approvedBinding.indexOf('@'))
+ if(!Object.hasOwn(pin,name))return 'descriptor-binding-not-pinned'
+ const entry=pin[name]!,p=descriptorPair(acquisition.descriptorProvenance)
+ if(p===undefined)return 'descriptor-provenance-absent'
+ if(!entry.approved.some(q=>samePair(p,q)))return 'descriptor-pair-not-approved'
+ if(!samePair(p,entry.run))return 'descriptor-pair-not-run'
+ return undefined
 }
 // The keys a receipt is verified under (the gateway's ADR-0053, ADR-0068). A receipt names its algorithm in its alg
 // member, "ES256", exactly when a P-256 key signed it, inside what is signed; without the member it is Ed25519. It
@@ -144,7 +238,9 @@ export function copyGatewayTrust(trust:GatewayReceiptTrust):GatewayReceiptTrust{
 export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceiptTrust,approval:DescriptorApproval,snapshotBytes:Uint8Array,tool:string,args:Record<string,unknown>,invocation:Readonly<GatewayExecutionContext>,maxBytes:number,signal:AbortSignal):Promise<{result:McpToolResult;receipt:string}>{
  signal.throwIfAborted()
  if(!Number.isSafeInteger(maxBytes)||maxBytes<=0||maxBytes>GATEWAY_RECEIPT_ENVELOPE_BYTES||!object(invocation)||typeof invocation.receiptSession!=='string'||!/^agent-[0-9a-f]{64}$/.test(invocation.receiptSession)||invocation.scope!==undefined&&invocation.scope!==null&&typeof invocation.scope!=='string'||!object(approval)||!object(args)||typeof tool!=='string'||tool.length<1||tool.length>128)throw Error('invalid Gateway verification input')
- if(gatewayTrustProblem(trust))throw Error('invalid Gateway trust')
+ const trustProblem=gatewayTrustProblem(trust)
+ if(trustProblem==='descriptor-run-not-approved')throw new GatewayDescriptorRefusal(trustProblem)
+ if(trustProblem)throw Error('invalid Gateway trust')
  const snapshot=readDescriptorSnapshot(snapshotBytes)
  if(descriptorApprovalProblem(snapshot,approval)||descriptorApprovalProblem(snapshot,approval,tool,approval.toolTaxonomies[tool]))throw Error('unapproved Gateway source')
  if(!object(raw)||Object.keys(raw).some(k=>!['content','structuredContent','isError'].includes(k))||raw.isError===true||!Array.isArray(raw.content)||raw.content.length!==1)throw Error('invalid Gateway envelope')
@@ -182,6 +278,10 @@ export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceipt
  if(approval.endpoint!==undefined){
   if(acquisition.transport!=='http'||acquisition.endpoint!==approval.endpoint||canonical(acquisition.server)!==canonical(snapshot.server))throw Error('Gateway endpoint/server differs from approval')
  }else if(Object.hasOwn(acquisition,'transport')||Object.hasOwn(acquisition,'server'))throw Error('unexpected remote acquisition')
+ // The descriptor pin is read last of the receipt's checks: a receipt refused for anything else, its signature and key
+ // first, is never given a provenance reason.
+ const descriptorReason=descriptorRefusal(trust.descriptors,approval.binding,acquisition)
+ if(descriptorReason!==undefined)throw new GatewayDescriptorRefusal(descriptorReason)
  if(artifact.content!==undefined&&!Array.isArray(artifact.content)||artifact.isError!==undefined&&typeof artifact.isError!=='boolean')throw Error('invalid signed MCP artifact')
  signal.throwIfAborted()
  return {result:structuredClone(artifact) as unknown as McpToolResult,receipt:receipt.signature as string}
