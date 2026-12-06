@@ -451,7 +451,7 @@ Metadata records bind exact module/version/sum or npm location/version/integrity
 
 - `go/go.mod`: `24630df8e849accef8cb3afb8a7106646b9a7a9ff9f70f736d2081450465d231`
 - `go/go.sum`: `4ab4ae01b6e6ab09c2ce67d3e71edc2aef63e3bc65947ed965935495ac226548`
-- `package-lock.json`: `0206917573468ad3ad1bc12c63c006f3f1971e620a2f5573c72af3e6308a9d6f`
+- `package-lock.json`: `0e88d312dbbb2c1ccd6be5dfa98884976b47c8425d4920d5996c3b550605818f`
 - `scripts/dependencies-config.json`: `7134c0ee0694cab3d5aa3971a8b5cd8d14faf6ccc3e4d8189bf1ddbb0ad0b4aa`
 - `scripts/dependencies-metadata.json`: `efd92f05d8ed46b0a4482d3858cffcc4d93cfbd5c4f4ecd4677f4bc21b4585fe`
 
