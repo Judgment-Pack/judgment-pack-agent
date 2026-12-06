@@ -17,10 +17,19 @@
  *                        file, which is what a row needs to apply, and that the file still parses
  *                        with the row applied, as vitest's loader parses it; no test is run
  *   --row <text>         only the rows whose name contains the text (repeatable)
- *   --changed <git-ref>  only the rows whose file differs from the ref (`git diff --name-only`)
+ *   --changed <git-ref>  only the rows whose file under the package differs from the ref (`git diff
+ *                        --name-only`); kept as it was, the pull request check uses --affected
+ *   --affected <git-ref> only the rows a change from the ref can affect, by the rule below (agent#400)
  *   --sample <n>         of the rows chosen, n of them, picked by --seed (default 0); the
  *                        same seed picks the same rows
  *   --shard <k>/<n>     every n-th row from the k-th (the full table's shards)
+ *   --part <k>/<n>       the k-th of n parts of the rows chosen, balanced by each row's measured seconds
+ *                        (`scripts/mutation-costs.json`); the parts of any n together are the rows chosen,
+ *                        each once. The pull request check runs its rows in parts; --plan names n
+ *   --plan               print why each row is chosen, the rows, their estimated time and the number of
+ *                        parts of about ten minutes (`parts=<n>`, the last line), and stop
+ *   --record-costs <log> take each row's seconds from the `mutation-row` lines of a run's log into
+ *                        `scripts/mutation-costs.json` (rows the log does not time keep theirs), and stop
  *   --names              print the names of the rows chosen, one a line, and stop
  *   --no-mutant          run the whole suite in the scratch copy with no mutant, name what fails, and stop
  *   --whole              run the whole suite for every row instead of the row's tests
@@ -51,27 +60,68 @@
  * does not load again in a run of its own under the mutant, the row is BROKEN and names the load
  * error. A failure the mutant caused still makes the row caught.
  *
+ * **What --affected chooses (agent#400).** The change is every tracked file that differs between the ref
+ * and the working tree, anywhere in the repository (a new file counts once it is added to the index); a
+ * renamed file counts as both of its paths, a deleted one as its old path. It chooses, with no cap and
+ * no sample:
+ *
+ * - every row whose `file` changed;
+ * - every row added to `scripts/mutation-rows.json`, or changed in it (a row is known by its name);
+ * - every row that names, in `tests`, a test file that **reaches** a changed file. A test file reaches
+ *   itself and every file it imports, directly or through other files it reaches, that the build does
+ *   not ship (`tsconfig.build.json`'s `include` less its `exclude`; a file outside the package is never
+ *   shipped): the shared helpers under `testing/`, the scenario servers and fixtures, and the JSON
+ *   vectors and test data. A changed helper is a change to each test file that loads it, so it chooses
+ *   the rows of those files, as a changed test file chooses its own. The import graph stops at a
+ *   shipped module: a change to one is a change to its own rows, not to every test that imports it.
+ *
+ * and the **whole table** when one of these changed, because it can change any row's verdict without
+ * being the row's file or a test file the row names:
+ *
+ * - `scripts/mutation-check.mjs`, which applies every row and decides every verdict;
+ * - `scripts/mutation-rows.json` in anything but whole rows added, removed or changed (its other keys,
+ *   or a file that does not parse at the ref);
+ * - `vitest.config.ts`, the configuration of every run, and `tsconfig.json`, which the build and the
+ *   test transform read for every file; `tsconfig.build.json`, which also decides what is shipped above;
+ * - each file the vitest configuration's `setupFiles` or `globalSetup` names, and every file it reaches:
+ *   it loads before every test file;
+ * - `package-lock.json` where an entry the test toolchain resolves to changed: `vitest`, `typescript`
+ *   (the build of `dist/`, which some tests read), the environment the vitest configuration names
+ *   (`jsdom`), and everything they depend on. A package.json change that changes the toolchain changes
+ *   these entries; a version, script or other dependency change does not choose the table;
+ * - `dev.json`'s Node release (`toolchains.node`), which every job installs.
+ *
+ * What it does not choose: a row weakened through a shipped module that is not its file, a dependency
+ * outside the toolchain, a file a test reads at run time rather than imports, or a test file the row
+ * does not name (the whole suite's fallback can catch a row with one) is found by the nightly table,
+ * not by the pull request. The maintainers accepted that trade with agent#400.
+ *
  * Exit 0 when every row chosen is caught (retired rows are listed, not run); 1 on a row
  * nothing caught, one that is broken, one that did not apply, or one that could not be decided.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKAGE = resolve(HERE, '..')
 const REPOSITORY = resolve(PACKAGE, '..', '..')
 const TABLE = join(HERE, 'mutation-rows.json')
+const COSTS = join(HERE, 'mutation-costs.json')
+/** A part's share of the estimated row time: about ten minutes, so that no part of a pull request's rows runs much longer. */
+const PART_SECONDS = 600
+/** The most parts a plan names: a GitHub Actions matrix makes at most 256 jobs. */
+const MAX_PARTS = 256
 
 function usage(message) {
   if (message) console.error(message)
-  console.error('usage: mutation-check.mjs [--list] [--check] [--names] [--no-mutant] [--row <text>]... [--changed <git-ref>] [--sample <n>] [--seed <k>] [--shard <k>/<n>] [--whole] [--timeout <seconds>] [--verbose]')
+  console.error('usage: mutation-check.mjs [--list] [--check] [--names] [--plan] [--no-mutant] [--row <text>]... [--changed <git-ref>] [--affected <git-ref>] [--sample <n>] [--seed <k>] [--shard <k>/<n> | --part <k>/<n>] [--record-costs <log>] [--whole] [--timeout <seconds>] [--verbose]')
   process.exit(2)
 }
 
-const options = { verbose: false, list: false, check: false, names: false, noMutant: false, rows: [], changed: null, sample: null, seed: 0, shard: [1, 1], whole: false, timeout: 900 }
+const options = { verbose: false, list: false, check: false, names: false, plan: false, noMutant: false, rows: [], changed: null, affected: null, sample: null, seed: 0, shard: [1, 1], sharded: false, part: null, recordCosts: null, whole: false, timeout: 900 }
 const argv = process.argv.slice(2)
 for (let at = 0; at < argv.length; at++) {
   const flag = argv[at]
@@ -87,18 +137,27 @@ for (let at = 0; at < argv.length; at++) {
   else if (flag === '--whole') options.whole = true
   else if (flag === '--verbose') options.verbose = true
   else if (flag === '--row') options.rows.push(value())
+  else if (flag === '--plan') options.plan = true
   else if (flag === '--changed') options.changed = value()
+  else if (flag === '--affected') options.affected = value()
+  else if (flag === '--record-costs') options.recordCosts = value()
   else if (flag === '--sample') options.sample = Number(value())
   else if (flag === '--seed') options.seed = Number(value())
   else if (flag === '--timeout') options.timeout = Number(value())
-  else if (flag === '--shard') {
-    const [k, n] = value().split('/').map(Number)
-    if (!Number.isInteger(k) || !Number.isInteger(n) || k < 1 || k > n) usage('--shard takes k/n with 1 <= k <= n')
-    options.shard = [k, n]
+  else if (flag === '--shard' || flag === '--part') {
+    const [k, n, ...rest] = value().split('/').map(Number)
+    if (rest.length > 0 || !Number.isInteger(k) || !Number.isInteger(n) || k < 1 || k > n) usage(`${flag} takes k/n with 1 <= k <= n`)
+    if (flag === '--shard') {
+      options.shard = [k, n]
+      options.sharded = true
+    } else options.part = [k, n]
   } else usage(`unknown option ${flag}`)
 }
 if (options.sample !== null && !(Number.isInteger(options.sample) && options.sample > 0)) usage('--sample takes a positive integer')
 if (!Number.isInteger(options.seed) || !(options.timeout > 0)) usage('--seed and --timeout take numbers')
+if (options.sharded && options.part !== null) usage('--shard and --part are two ways to split the rows: give one')
+if (options.changed !== null && options.affected !== null) usage('--changed and --affected are two selections: give one')
+if (options.affected !== null && options.affected.startsWith('-')) usage('--affected takes a git ref')
 
 const table = JSON.parse(readFileSync(TABLE, 'utf8'))
 /** @type {{ name: string, file: string, find: string, replace: string, tests: string[], status: 'caught' | 'retired', reason?: string, origin: string, note?: string }[]} */
@@ -129,12 +188,283 @@ function generator(seed) {
   }
 }
 
+/** Each row's seconds as a full table measured them, by name; {} where the file is absent (every row then costs the default). */
+function readCosts() {
+  if (!existsSync(COSTS)) return {}
+  const seconds = JSON.parse(readFileSync(COSTS, 'utf8')).seconds
+  if (seconds === null || typeof seconds !== 'object' || Object.values(seconds).some((value) => !(typeof value === 'number' && value >= 0))) {
+    usage(`${COSTS} holds no { seconds: { <row name>: <number> } }`)
+  }
+  return seconds
+}
+
+if (options.recordCosts !== null) {
+  const measured = new Map()
+  for (const line of readFileSync(options.recordCosts, 'utf8').split('\n')) {
+    const found = line.match(/mutation-row (\d+(?:\.\d+)?) \S+ (.+?)\s*$/)
+    if (found && names.has(found[2])) measured.set(found[2], Math.max(1, Math.round(Number(found[1]))))
+  }
+  const before = readCosts()
+  const seconds = {}
+  for (const row of all) {
+    const value = measured.get(row.name) ?? before[row.name]
+    if (value !== undefined) seconds[row.name] = value
+  }
+  const description =
+    "Each row's seconds in a full table run, from its `mutation-row` lines (mutation-check.mjs --record-costs <log>). " +
+    'Only the pull request parts read it, to balance them: a row it does not name costs the mean of its file\'s rows, or of all. ' +
+    'It never decides which rows run.'
+  writeFileSync(COSTS, `${JSON.stringify({ description, seconds }, null, 1)}\n`)
+  console.log(`${measured.size} rows timed by the log; ${Object.keys(seconds).length} of ${all.length} rows have a cost`)
+  process.exit(0)
+}
+
+/** A path as the table names files: relative to the package, with forward slashes. */
+const inPackage = (repositoryPath) => relative(PACKAGE, join(REPOSITORY, repositoryPath)).split(sep).join('/')
+const inRepository = (packagePath) => relative(REPOSITORY, join(PACKAGE, packagePath)).split(sep).join('/')
+
+function git(args, what) {
+  const done = spawnSync('git', args, { cwd: REPOSITORY, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  if (done.status !== 0) usage(`${what} failed: ${done.stderr}`)
+  return done.stdout
+}
+
+/** The file's text at the ref, or null where the ref has no such file. */
+function atRef(ref, packagePath) {
+  const done = spawnSync('git', ['show', `${ref}:${inRepository(packagePath)}`], { cwd: REPOSITORY, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  return done.status === 0 ? done.stdout : null
+}
+
+const parsedOrNull = (text) => {
+  try {
+    return text === null ? null : JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+/** A tsconfig `include` or `exclude` pattern as TypeScript reads it: a name with no wildcard also covers everything under it. */
+function patternOf(glob) {
+  const body = glob
+    .replace(/^\.\//, '')
+    .split(/(\*\*\/|\*|\?)/)
+    .map((part) => (part === '**/' ? '(?:[^/]+/)*' : part === '*' ? '[^/]*' : part === '?' ? '[^/]' : part.replace(/[.+^${}()|[\]\\]/g, '\\$&')))
+    .join('')
+  return new RegExp(`^${body}(?:/.*)?$`)
+}
+
+/** Whether the build ships the file: inside the package, under an `include` of tsconfig.build.json and no `exclude`. */
+function shipping() {
+  const text = existsSync(join(PACKAGE, 'tsconfig.build.json')) ? readFileSync(join(PACKAGE, 'tsconfig.build.json'), 'utf8') : null
+  const config = parsedOrNull(text)
+  if (config === null) usage('tsconfig.build.json does not parse as JSON, so what the build ships is not known')
+  const include = (config.include ?? ['**/*']).map(patternOf)
+  const exclude = (config.exclude ?? []).map(patternOf)
+  return (file) => !file.startsWith('../') && include.some((pattern) => pattern.test(file)) && !exclude.some((pattern) => pattern.test(file))
+}
+
+/** The files a vitest configuration loads before every test file (`setupFiles`, `globalSetup`) and the environment it names. */
+function vitestConfiguration() {
+  const path = join(PACKAGE, 'vitest.config.ts')
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const setup = []
+  for (const key of ['setupFiles', 'globalSetup']) {
+    if (!new RegExp(`\\b${key}\\b`).test(text)) continue
+    const value = text.match(new RegExp(`\\b${key}\\s*:\\s*(\\[[^\\]]*\\]|'[^']*'|"[^"]*")`))
+    const named = value ? [...value[1].matchAll(/'([^']*)'|"([^"]*)"/g)].map((found) => found[1] ?? found[2]) : []
+    // Refused rather than read as none: a setup file this cannot name would leave every row's change unchosen.
+    if (named.length === 0) usage(`vitest.config.ts names ${key}, but not as string literals this script can read`)
+    setup.push(...named.map((file) => file.replace(/^\.\//, '')))
+  }
+  const environment = text.match(/\benvironment\s*:\s*['"]([^'"]+)['"]/)?.[1]
+  return { setup, environment: environment === undefined || environment === 'node' ? null : environment }
+}
+
+/** The relative modules a file imports or re-exports, statically or dynamically, as written. */
+function importsOf(text) {
+  const found = []
+  for (const pattern of [/\bfrom\s*['"](\.{1,2}\/[^'"]+)['"]/g, /\bimport\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g, /\bimport\s+['"](\.{1,2}\/[^'"]+)['"]/g]) {
+    for (const match of text.matchAll(pattern)) found.push(match[1])
+  }
+  return found
+}
+
+/**
+ * For each start (a test file or a setup file), the files it reaches: itself and what it imports through files
+ * the build does not ship. `gone` holds the package paths of files the change deleted, which still resolve.
+ */
+function reach(starts, shipped, gone) {
+  const isFile = (file) => {
+    if (gone.has(file)) return true
+    const path = join(PACKAGE, file)
+    if (relative(REPOSITORY, path).startsWith('..')) return false
+    try {
+      return statSync(path).isFile()
+    } catch {
+      return false
+    }
+  }
+  const resolveFrom = (from, specifier) => {
+    const base = join(dirname(from), specifier).split(sep).join('/')
+    const candidates = [base, ...['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'].map((extension) => base + extension), `${base}/index.ts`, `${base}/index.js`]
+    if (/\.[cm]?js$/.test(base)) candidates.unshift(base.replace(/js$/, 'ts'))
+    return candidates.find(isFile)
+  }
+  const edges = new Map()
+  const importsFrom = (file) => {
+    if (!edges.has(file)) {
+      const path = join(PACKAGE, file)
+      let text = ''
+      try {
+        text = readFileSync(path, 'utf8')
+      } catch {
+        /* a deleted file imports nothing now */
+      }
+      edges.set(file, [...new Set(importsOf(text).map((specifier) => resolveFrom(file, specifier)).filter(Boolean))])
+    }
+    return edges.get(file)
+  }
+  const reached = new Map()
+  for (const start of starts) {
+    const seen = new Set([start])
+    const pending = [start]
+    while (pending.length > 0) {
+      for (const next of importsFrom(pending.pop())) {
+        if (seen.has(next) || shipped(next)) continue
+        seen.add(next)
+        pending.push(next)
+      }
+    }
+    reached.set(start, seen)
+  }
+  return reached
+}
+
+/**
+ * The lockfile entries the test toolchain resolves to, as `path version integrity` lines: the roots and
+ * everything they depend on (`dependencies`, `optionalDependencies`), by npm's nested lookup. Null when the
+ * text is not a lockfile with `packages`.
+ */
+function toolchainEntries(text, roots) {
+  const lock = parsedOrNull(text)
+  if (lock === null || typeof lock.packages !== 'object' || lock.packages === null) return null
+  const packages = lock.packages
+  const find = (from, name) => {
+    for (let at = from; ; ) {
+      const candidate = `${at === '' ? '' : `${at}/`}node_modules/${name}`
+      if (packages[candidate]) return packages[candidate].link ? packages[candidate].resolved : candidate
+      if (at === '') return null
+      const parent = at.lastIndexOf('/node_modules/')
+      at = parent >= 0 ? at.slice(0, parent) : ''
+    }
+  }
+  const seen = new Set()
+  const pending = roots.map((name) => find(inRepository('.'), name)).filter((path) => path !== null)
+  if (pending.length === 0) return null
+  while (pending.length > 0) {
+    const path = pending.pop()
+    if (seen.has(path)) continue
+    seen.add(path)
+    const entry = packages[path] ?? {}
+    for (const name of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+      const found = find(path, name)
+      if (found !== null && !seen.has(found)) pending.push(found)
+    }
+  }
+  return [...seen].sort().map((path) => `${path} ${packages[path]?.version} ${packages[path]?.integrity ?? packages[path]?.resolved}`)
+}
+
+/**
+ * The --affected selection: { whole: [reasons], why: Map(row name -> reason) }. A row is chosen when `whole`
+ * is not empty or `why` has it.
+ */
+function affected(ref) {
+  git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], `resolving ${ref}`)
+  // Tracked files only: a file the build or an install leaves untracked must not make a part's rows differ from the plan's.
+  const listed = git(['diff', '--name-only', '--no-renames', ref, '--'], `git diff against ${ref}`)
+  const changed = new Set(listed.split('\n').filter(Boolean).map(inPackage))
+  const gone = new Set([...changed].filter((file) => !existsSync(join(PACKAGE, file))))
+  const whole = []
+  const why = new Map()
+  const choose = (row, reason) => {
+    if (!why.has(row.name)) why.set(row.name, reason)
+  }
+
+  for (const [file, what] of [
+    ['scripts/mutation-check.mjs', 'the runner, which applies every row and decides every verdict'],
+    ['vitest.config.ts', 'the configuration of every run'],
+    ['tsconfig.json', 'read by the build and by the test transform for every file'],
+    ['tsconfig.build.json', 'what the build ships, which decides what a test file reaches'],
+  ]) {
+    if (changed.has(file)) whole.push(`${file} changed: ${what}`)
+  }
+
+  if (changed.has('scripts/mutation-rows.json')) {
+    const before = parsedOrNull(atRef(ref, 'scripts/mutation-rows.json'))
+    const { rows: _now, ...nowRest } = table
+    if (before === null || !Array.isArray(before.rows)) whole.push('scripts/mutation-rows.json changed, and does not parse as a table at the ref')
+    else {
+      const { rows: _then, ...thenRest } = before
+      if (JSON.stringify(nowRest) !== JSON.stringify(thenRest)) whole.push('scripts/mutation-rows.json changed in more than its rows')
+      const then = new Map(before.rows.map((row) => [row.name, JSON.stringify(row)]))
+      for (const row of all) {
+        if (!then.has(row.name)) choose(row, 'added to the table')
+        else if (then.get(row.name) !== JSON.stringify(row)) choose(row, 'changed in the table')
+      }
+    }
+  }
+
+  /** A file at the repository's root, as the change names it. */
+  const repositoryFile = (path) => inPackage(path)
+  if (changed.has(repositoryFile('dev.json'))) {
+    const node = (text) => JSON.stringify(parsedOrNull(text)?.toolchains?.node ?? null)
+    const now = node(existsSync(join(REPOSITORY, 'dev.json')) ? readFileSync(join(REPOSITORY, 'dev.json'), 'utf8') : null)
+    const then = node(atRef(ref, repositoryFile('dev.json')))
+    if (now === 'null' || now !== then) whole.push("dev.json changed the Node release every job installs (toolchains.node)")
+  }
+
+  const vitest = vitestConfiguration()
+  if (changed.has(repositoryFile('package-lock.json'))) {
+    const roots = ['vitest', 'typescript', ...(vitest.environment ? [vitest.environment] : [])]
+    const now = toolchainEntries(existsSync(join(REPOSITORY, 'package-lock.json')) ? readFileSync(join(REPOSITORY, 'package-lock.json'), 'utf8') : null, roots)
+    const then = toolchainEntries(atRef(ref, repositoryFile('package-lock.json')), roots)
+    if (now === null || then === null || now.join('\n') !== then.join('\n')) whole.push(`package-lock.json changed the test toolchain (${roots.join(', ')} or what they depend on)`)
+  }
+
+  const shipped = shipping()
+  const tests = [...new Set(all.flatMap((row) => row.tests))]
+  const reached = reach([...vitest.setup, ...tests], shipped, gone)
+  for (const setup of vitest.setup) {
+    const hit = [...reached.get(setup)].filter((file) => changed.has(file))
+    if (hit.length > 0) whole.push(`${hit.join(', ')} changed: loaded before every test file (vitest setup ${setup})`)
+  }
+
+  const reaching = new Map()
+  for (const test of tests) {
+    const hit = [...reached.get(test)].filter((file) => changed.has(file))
+    if (hit.length > 0) reaching.set(test, hit)
+  }
+  for (const row of all) {
+    if (changed.has(row.file)) choose(row, `its file ${row.file} changed`)
+    for (const test of row.tests) {
+      const hit = reaching.get(test)
+      if (hit) choose(row, hit[0] === test ? `its test ${test} changed` : `its test ${test} imports ${hit.join(', ')}, which changed`)
+    }
+  }
+  return { whole, why }
+}
+
 let chosen = all.filter((row) => options.rows.length === 0 || options.rows.some((text) => row.name.includes(text)))
 if (options.changed !== null) {
   const diff = spawnSync('git', ['diff', '--name-only', options.changed, '--', 'packages/harness'], { cwd: REPOSITORY, encoding: 'utf8' })
   if (diff.status !== 0) usage(`git diff against ${options.changed} failed: ${diff.stderr}`)
   const changed = new Set(diff.stdout.split('\n').filter(Boolean).map((path) => path.replace(/^packages\/harness\//, '')))
   chosen = chosen.filter((row) => changed.has(row.file))
+}
+let selection = null
+if (options.affected !== null) {
+  selection = affected(options.affected)
+  if (selection.whole.length === 0) chosen = chosen.filter((row) => selection.why.has(row.name))
 }
 if (options.sample !== null && chosen.length > options.sample) {
   const next = generator(options.seed)
@@ -144,6 +474,71 @@ if (options.sample !== null && chosen.length > options.sample) {
   chosen = chosen.filter((row) => kept.has(row.name))
 }
 chosen = chosen.filter((_, at) => at % options.shard[1] === options.shard[0] - 1)
+
+/** Each chosen row's estimated seconds: its measured cost, else the mean of its file's measured rows, else of all. Retired rows cost nothing. */
+function estimates(rows) {
+  const costs = readCosts()
+  const measured = all.filter((row) => costs[row.name] !== undefined)
+  const mean = (list) => list.reduce((sum, row) => sum + costs[row.name], 0) / list.length
+  const overall = measured.length > 0 ? mean(measured) : 60
+  const byFile = new Map()
+  for (const row of measured) byFile.set(row.file, [...(byFile.get(row.file) ?? []), row])
+  return new Map(rows.map((row) => [row.name, row.status === 'retired' ? 0 : costs[row.name] ?? (byFile.has(row.file) ? mean(byFile.get(row.file)) : overall)]))
+}
+
+/**
+ * The rows in n parts: the costliest first, each to the part with the least estimated time so far (the lowest
+ * number on a tie), each part's rows then in the table's order. The same rows and costs make the same parts.
+ */
+function partition(rows, n) {
+  const cost = estimates(rows)
+  const order = rows.map((row, at) => ({ row, at })).sort((a, b) => cost.get(b.row.name) - cost.get(a.row.name) || a.at - b.at)
+  const loads = Array.from({ length: n }, () => 0)
+  const parts = Array.from({ length: n }, () => [])
+  for (const { row, at } of order) {
+    let least = 0
+    for (let part = 1; part < n; part++) if (loads[part] < loads[least]) least = part
+    loads[least] += cost.get(row.name)
+    parts[least].push({ row, at })
+  }
+  return parts.map((part) => part.sort((a, b) => a.at - b.at).map((entry) => entry.row))
+}
+
+/** How many parts of about PART_SECONDS the rows take: none for no row to run, at most one a row and MAX_PARTS. */
+function partsFor(rows) {
+  const runnable = rows.filter((row) => row.status === 'caught')
+  if (runnable.length === 0) return 0
+  const total = [...estimates(runnable).values()].reduce((sum, seconds) => sum + seconds, 0)
+  return Math.min(MAX_PARTS, runnable.length, Math.max(1, Math.ceil(total / PART_SECONDS)))
+}
+
+if (options.plan) {
+  if (selection !== null) {
+    for (const reason of selection.whole) console.log(`whole table: ${reason}`)
+    if (selection.whole.length === 0) {
+      const counts = new Map()
+      for (const row of chosen) counts.set(selection.why.get(row.name), (counts.get(selection.why.get(row.name)) ?? 0) + 1)
+      for (const [reason, count] of counts) console.log(`chosen: ${count} row${count === 1 ? '' : 's'}, ${reason}`)
+    }
+  }
+  for (const row of chosen) console.log(`row: ${row.name}${row.status === 'retired' ? ' (retired: listed, not run)' : ''}`)
+  const runnable = chosen.filter((row) => row.status === 'caught')
+  const seconds = [...estimates(runnable).values()].reduce((sum, value) => sum + value, 0)
+  const parts = partsFor(chosen)
+  const cost = estimates(runnable)
+  const longest = parts === 0 ? 0 : Math.max(...partition(runnable, parts).map((part) => part.reduce((sum, row) => sum + cost.get(row.name), 0)))
+  console.log(`${chosen.length} rows chosen: ${runnable.length} to run, ${chosen.length - runnable.length} retired; about ${Math.round(seconds / 60)} minutes of rows in ${parts} part${parts === 1 ? '' : 's'}, the longest about ${Math.round(longest / 60)}`)
+  console.log(`parts=${parts}`)
+  process.exit(0)
+}
+
+if (options.part !== null) {
+  const [k, n] = options.part
+  const runnable = chosen.filter((row) => row.status === 'caught')
+  const mine = new Set(partition(runnable, n)[k - 1].map((row) => row.name))
+  // A retired row runs in no part; the first lists it.
+  chosen = chosen.filter((row) => mine.has(row.name) || (row.status === 'retired' && k === 1))
+}
 
 if (options.names) {
   for (const row of chosen) console.log(row.name)

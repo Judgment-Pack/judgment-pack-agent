@@ -2,9 +2,9 @@ name: Mutation check
 
 # Each row of packages/harness/scripts/mutation-rows.json breaks one safeguard on purpose, in a scratch
 # copy, and a test must fail (agent#37). A row costs a few test files, and the table has more than a
-# hundred, so CI time is bounded two ways: a pull request runs the rows whose file it changes, capped,
-# and a sample; the full table runs in shards, nightly and by dispatch, and not on a push to main, where
-# it held most of the plan's runners and main's CI queued behind it (#299).
+# thousand rows, so CI time is bounded two ways: a pull request runs every row its change can affect, in
+# mutation-affected.yml (agent#400); the full table runs here in shards, nightly and by dispatch, and not on
+# a push to main, where it held most of the plan's runners and main's CI queued behind it (#299).
 # release.yml takes the evidence of every full shard of a dispatch run on main at the tagged commit
 # (docs/releasing.md, docs/ci-evidence.md): a nightly run is not evidence. .github/ci-evidence.json lists
 # the shards too, and a change to their number changes both. Their number is measured against the slowest
@@ -15,10 +15,6 @@ name: Mutation check
 # job runs (on a push to main it may instead reuse the merged pull request's passed result, which
 # the release admits again): this workflow does not run it a second time.
 on:
-  pull_request:
-    paths:
-      - 'packages/harness/**'
-      - '.github/workflows/mutation.yml'
   # Every night, at whatever commit main names when the run starts. A row that stops being caught and
   # that no pull request's selection named is found here, not at the merge.
   schedule:
@@ -29,45 +25,16 @@ on:
 permissions:
   contents: read
 
-# A newer pull request push replaces the one before it. Nothing else is cancelled: a run at another
-# commit is in another group, so it cannot touch a candidate's table. Each trigger has its own group,
-# because a group holds one pending run and a newcomer replaces it: in one group, a nightly run could
-# cancel a dispatch waiting at the same commit.
+# No pull request runs this workflow since agent#400 (mutation-affected.yml does), so nothing here is
+# cancelled; the pull_request terms of the group and of the full job's condition are inert, left as the
+# release gate's tests hold them. A run at another commit is in another group, so it cannot touch a
+# candidate's table. Each trigger has its own group, because a group holds one pending run and a newcomer
+# replaces it: in one group, a nightly run could cancel a dispatch waiting at the same commit.
 concurrency:
   group: mutation-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  sample:
-    name: rows of the files this pull request changes, and a sample
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Read the Node version from dev.json
-        id: dev
-        run: python3 -I -c 'import json, os; open(os.environ["GITHUB_OUTPUT"], "a").write("node=" + json.load(open("dev.json"))["toolchains"]["node"]["version"] + "\n")'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ steps.dev.outputs.node }}
-      - name: Install the locked dependencies
-        run: npm ci
-      - name: Build the harness (rows whose tests read dist/)
-        run: npm run build
-      - name: Rows over the files changed (at most fifteen)
-        env:
-          BASE: origin/${{ github.base_ref }}
-          SEED: ${{ github.event.pull_request.number }}
-        run: node packages/harness/scripts/mutation-check.mjs --changed "$BASE" --sample 15 --seed "$SEED"
-      - name: Five rows chosen by the pull request's number
-        env:
-          SEED: ${{ github.event.pull_request.number }}
-        run: node packages/harness/scripts/mutation-check.mjs --sample 5 --seed "$SEED"
-
   full:
     name: every row (shard ${{ matrix.shard }} of 28)
     if: github.event_name != 'pull_request'
