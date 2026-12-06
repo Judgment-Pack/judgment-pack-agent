@@ -59,9 +59,10 @@ const notes={...current,binding:'notes@sha256:'+'b3'.repeat(32)}
 /** A way a receipt is signed: by the pinned key, or by a short-lived key the pinned key admits, in either algorithm. */
 const paths=[['ed25519 pinned','',false],['es256 pinned','ES256',false],['ed25519 admitted','',true],['es256 admitted','ES256',true]] as const
 /** The synthetic receipt carrying provenance (none where undefined), signed along the path, and its trust without a pin. */
-function signedWith(alg:Alg,admitted:boolean,provenance?:unknown):{receipt:Record<string,unknown>;trust:GatewayReceiptTrust}{
+function signedWith(alg:Alg,admitted:boolean,provenance?:unknown,statement?:unknown):{receipt:Record<string,unknown>;trust:GatewayReceiptTrust}{
  const pin=signer(alg),receipt=core()
  if(provenance!==undefined)(receipt.acquisition as Record<string,unknown>).descriptorProvenance=provenance
+ if(statement!==undefined)(receipt.acquisition as Record<string,unknown>).statement=statement
  if(alg)receipt.alg=alg
  const trust:GatewayReceiptTrust={publicKey:pin.pub,authority:'gateway:test',...(alg?{alg}:{})}
  if(!admitted){receipt.keyId=idOf(pin.pub);signRecord(pin,'judgment-pack-gateway/receipt/3:',receipt);return {receipt,trust}}
@@ -195,5 +196,49 @@ describe('a declared source whose trust carries a descriptor pin',()=>{
    const t:HostTool={name:vector.tool,taxonomy:owners()[vector.tool as 'query'],description:'approved',inputSchema:{type:'object'},execute:async()=>({content:[]}),source:{kind:'mcp',id:'tickets',trust:'connected',toolListDigest:digest(snapshot()),descriptorSnapshot:snapshot(),descriptorApproval:approval(),currentDescriptorSnapshot:()=>snapshot(),gatewayReceipt:{publicKey:'ab'.repeat(32),authority:vector.authority,descriptors}}}
    await expect(declareSources([t],[])).rejects.toThrow('Gateway receipt trust requires valid pins')
   }
+ })
+})
+
+// The customer statement (#401). The form is the pin's choice: a binding marked `customer` verifies only with the
+// statement over the call, the approved binding reference and the run capture's snapshot; any other only with the
+// statement over the call alone. Neither is accepted in the other's place.
+describe('the customer statement, on every signing path',()=>{
+ const customerStatement=(binding:string,snapshot:string)=>commit('statement:',canon({tool:vector.tool,arguments:vector.args,binding,descriptorSnapshot:snapshot}))
+ const customerPin=(run:GatewayDescriptorPair,...approved:GatewayDescriptorPair[]):Record<string,GatewayDescriptorPin>=>({tickets:{approved,run,customer:true}})
+ const onRun=customerStatement(TICKETS,current.snapshot)
+ const cases:[string,unknown,unknown,Record<string,GatewayDescriptorPin>|undefined,string][]=[
+  ['customer pin, the customer statement',onRun,current,customerPin(current,previous,current),''],
+  ['customer pin, the statement over the call alone',undefined,current,customerPin(current,current),'descriptor-statement-differs'],
+  ['customer pin, another snapshot stated',customerStatement(TICKETS,previous.snapshot),current,customerPin(current,previous,current),'descriptor-statement-differs'],
+  ['customer pin, another binding digest stated',customerStatement(current.binding,current.snapshot),current,customerPin(current,current),'descriptor-statement-differs'],
+  ['customer pin, another binding name stated',customerStatement('notes@sha256:'+'a'.repeat(64),current.snapshot),current,customerPin(current,current),'descriptor-statement-differs'],
+  ['customer pin, a statement of no form','x',current,customerPin(current,current),'descriptor-statement-differs'],
+  ['customer pin, the customer statement, no provenance: the pin\'s reason first',onRun,undefined,customerPin(current,current),'descriptor-provenance-absent'],
+  ['customer pin, the earlier capture\'s receipt: the pin\'s reason first',customerStatement(TICKETS,previous.snapshot),previous,customerPin(current,previous,current),'descriptor-pair-not-run'],
+  ['customer pin, a run on the earlier capture',customerStatement(TICKETS,previous.snapshot),previous,customerPin(previous,previous,current),''],
+  ['plain pin, the customer statement',onRun,current,ticketsPin(current,current),'descriptor-statement-customer'],
+  ['plain pin, customer false, the customer statement',onRun,current,{tickets:{approved:[current],run:current,customer:false}},'descriptor-statement-customer'],
+  ['plain pin, a customer statement over another snapshot',customerStatement(TICKETS,previous.snapshot),current,ticketsPin(current,previous,current),'refused'],
+  ['plain pin, a statement of no form','x',current,ticketsPin(current,current),'refused'],
+  ['plain pin, the statement over the call alone',undefined,current,ticketsPin(current,current),''],
+  ['no pin, the customer statement',onRun,current,undefined,'refused'],
+  ['no pin, the statement over the call alone',undefined,undefined,undefined,''],
+  ['a pin for another binding marked customer, the customer statement',onRun,current,{notes:{approved:[notes],run:notes,customer:true}},'refused'],
+ ]
+ for(const [path,alg,admitted] of paths)for(const [name,statement,provenance,pin,want] of cases){
+  it(`${path}: ${name}`,async()=>{
+   const {receipt,trust}=signedWith(alg,admitted,provenance,statement)
+   expect(await verdict(receipt,pin===undefined?trust:{...trust,descriptors:pin})).toBe(want)
+  })
+ }
+ it('gives the statement\'s reason last: a receipt whose endpoint differs is never given it',async()=>{
+  const {receipt,trust}=signedWith('',false,current)
+  const endpoint='https://example.invalid/mcp'
+  await expect(verifyGatewayResult(outer(receipt),{...trust,descriptors:customerPin(current,current)},{...approval(),endpoint},snapshot(),vector.tool,vector.args,{receiptSession:vector.session},GATEWAY_RECEIPT_ENVELOPE_BYTES,new AbortController().signal)).rejects.not.toBeInstanceOf(GatewayDescriptorRefusal)
+ })
+ it('refuses a pin whose customer mark is not a boolean, or that holds another member',()=>{
+  const trust=signedWith('',false).trust
+  for(const entry of [{approved:[current],run:current,customer:'yes'},{approved:[current],run:current,customer:1},{approved:[current],run:current,note:true}])expect(gatewayTrustProblem({...trust,descriptors:{tickets:entry as unknown as GatewayDescriptorPin}})).toBe('invalid pinned Gateway descriptor provenance')
+  expect(gatewayTrustProblem({...trust,descriptors:{tickets:{approved:[current],run:current,customer:true}}})).toBe('')
  })
 })
