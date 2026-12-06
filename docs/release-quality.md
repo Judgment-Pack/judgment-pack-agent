@@ -149,6 +149,20 @@ decisions. The maintainer can reverse this before the tag. Issue #169 stays on m
 No live comparison has passed for this release, and no answer-quality, token-saving or
 monetary-cost result is claimed. Routing remains off by default.
 
+## v0.16.0 scope decision
+
+v0.16.0 is a release of one change, the descriptor provenance pin in the gateway receipt verifier
+(#396, PR #397). It changes no prompt, data block, guardrail line or other model-visible text, and
+no record a model reads: with no pin a receipt is read as in v0.15.1, and with one a receipt that
+does not name the run's approved pair is withheld as any receipt that fails to verify is. The
+evaluation corpus replay therefore compares nothing this release changed, and v0.16.0 ships
+without it as a release gate, under the release owner's standing authority for routine release
+decisions. The maintainer can reverse this before the tag. Issue #169 and the other open issues
+of the milestone move to milestone v0.17.0.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.
+
 ## API runner and general release requirement
 
 Issue #169 adds a release-review tool separate from ADR-0022's deterministic offline
