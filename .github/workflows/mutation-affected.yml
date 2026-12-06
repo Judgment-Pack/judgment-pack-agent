@@ -3,21 +3,27 @@ name: Mutation check, affected rows
 # A pull request runs every row of packages/harness/scripts/mutation-rows.json that its change can affect
 # (agent#400), with no cap and no sample. mutation-check.mjs --affected states the rule in its header:
 # - every row whose file changed, and every row the change adds to the table or changes in it;
-# - every row that names a test file reaching a changed file: the test file itself, or a file it imports,
-#   directly or through other such files, that the build does not ship (the testing/ helpers, scenario
-#   servers and fixtures, the JSON vectors and test data);
+# - every row that names a test file reaching a changed file: the test file itself, a file it imports, or
+#   a file or directory it names in a string literal that resolves to one (against the test file's own
+#   directory, as import.meta.url does, or the package directory, vitest's working directory), directly or
+#   through other such files, that the build does not ship: the testing/ helpers, scenario servers and
+#   fixtures, and the JSON vectors and test data it imports or reads at run time. A named directory reaches
+#   every unshipped file under it;
 # - the whole table when the runner script, the table's keys other than its rows, the vitest or TypeScript
-#   configuration, a vitest setup file or what it reaches, the test toolchain's entries in
-#   package-lock.json (vitest, typescript, the vitest environment, and their dependencies) or dev.json's
-#   Node release changed.
+#   configuration, a vitest setup file or what it loads at run time (through shipped modules too: host.ts,
+#   images.ts), the test toolchain's entries in package-lock.json (vitest, typescript, the vitest
+#   environment, and their dependencies) or dev.json's Node release changed.
 # A row weakened through anything else (a shipped module that is not its file, another dependency, a file
-# a test reads rather than imports) is found by the nightly full table in mutation.yml, not here.
+# a test reads through a path no literal names) is found by the nightly full table in mutation.yml, not here.
 #
 # The rows run in parts balanced by each row's measured seconds (scripts/mutation-costs.json, recorded from
 # a full table's log), about ten minutes of rows a part: the full table's 1,418 rows took 1,579 minutes,
 # from 10 seconds a row (the median) to 14 minutes (the slowest). At most 14 parts run at a time, as the full
-# table's shards: the plan's 20 jobs at a time are the organization's. `every affected row` is the one job
-# a required check names: it passes when the plan chose nothing, or when every part passed.
+# table's shards: the plan's 20 jobs at a time are the organization's. A whole-table plan is the full
+# table's 28 shards instead, at most 6 at a time: ten-minute parts would be about 160 jobs, each paying an
+# install and a build, holding the organization's jobs for hours beside the release's table and other CI.
+# The plan names both numbers (`parts=`, `parallel=`). `every affected row` is the one job a required check
+# names: it passes when the plan chose nothing, or when every part passed.
 #
 # This is not release evidence yet: release.yml takes only the full table's dispatch run at the release
 # commit (docs/releasing.md). Admitting these runs is the second part of agent#400.
@@ -45,6 +51,7 @@ jobs:
       base: ${{ steps.plan.outputs.base }}
       digest: ${{ steps.plan.outputs.digest }}
       parts: ${{ steps.plan.outputs.parts }}
+      parallel: ${{ steps.plan.outputs.parallel }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       # The pull request merged into its base, and that merge's parents: the first is the base.
@@ -75,9 +82,14 @@ jobs:
             echo "::error::the plan names no number of parts"
             exit 1
           fi
+          parallel="$(sed -n 's/^parallel=\([1-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/plan.txt")"
+          if [ -z "$parallel" ]; then
+            echo "::error::the plan names no number of parts to run at a time"
+            exit 1
+          fi
           matrix="$(python3 -I -c 'import json, sys; print(json.dumps(list(range(1, int(sys.argv[1]) + 1))))' "$parts")"
           digest="$(sha256sum "$RUNNER_TEMP/plan.txt" | cut -d' ' -f1)"
-          { echo "base=$base"; echo "digest=$digest"; echo "parts=$parts"; echo "matrix=$matrix"; } >> "$GITHUB_OUTPUT"
+          { echo "base=$base"; echo "digest=$digest"; echo "parts=$parts"; echo "parallel=$parallel"; echo "matrix=$matrix"; } >> "$GITHUB_OUTPUT"
           { echo '```'; grep -v '^row: ' "$RUNNER_TEMP/plan.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   rows:
@@ -88,8 +100,9 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # The plan runs 20 jobs at a time for the whole organization: 14 parts leave the rest for CI.
-      max-parallel: 14
+      # The plan runs 20 jobs at a time for the whole organization: 14 parts of the affected rows leave the
+      # rest for CI, and a whole-table plan's 28 parts run 6 at a time. The plan says which (`parallel=`).
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
         part: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:

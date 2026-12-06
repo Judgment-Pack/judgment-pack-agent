@@ -26,8 +26,10 @@
  *   --part <k>/<n>       the k-th of n parts of the rows chosen, balanced by each row's measured seconds
  *                        (`scripts/mutation-costs.json`); the parts of any n together are the rows chosen,
  *                        each once. The pull request check runs its rows in parts; --plan names n
- *   --plan               print why each row is chosen, the rows, their estimated time and the number of
- *                        parts of about ten minutes (`parts=<n>`, the last line), and stop
+ *   --plan               print why each row is chosen, the rows, their estimated time, how many parts may
+ *                        run at a time (`parallel=<n>`) and the number of parts (`parts=<n>`, the last line):
+ *                        parts of about ten minutes, 14 at a time, or, when the whole table is chosen, the
+ *                        full table's 28 shards, 6 at a time; and stop
  *   --record-costs <log> take each row's seconds from the `mutation-row` lines of a run's log into
  *                        `scripts/mutation-costs.json` (rows the log does not time keep theirs), and stop
  *   --names              print the names of the rows chosen, one a line, and stop
@@ -68,12 +70,23 @@
  * - every row whose `file` changed;
  * - every row added to `scripts/mutation-rows.json`, or changed in it (a row is known by its name);
  * - every row that names, in `tests`, a test file that **reaches** a changed file. A test file reaches
- *   itself and every file it imports, directly or through other files it reaches, that the build does
- *   not ship (`tsconfig.build.json`'s `include` less its `exclude`; a file outside the package is never
- *   shipped): the shared helpers under `testing/`, the scenario servers and fixtures, and the JSON
- *   vectors and test data. A changed helper is a change to each test file that loads it, so it chooses
- *   the rows of those files, as a changed test file chooses its own. The import graph stops at a
- *   shipped module: a change to one is a change to its own rows, not to every test that imports it.
+ *   itself, every file it imports, and every file or directory it names in a string, directly or through
+ *   other files it reaches, that the build does not ship (`tsconfig.build.json`'s `include` less its
+ *   `exclude`; a file outside the package is never shipped): the shared helpers under `testing/`, the
+ *   scenario servers and fixtures, the JSON vectors and test data it imports, and those it reads at run time
+ *   (`readFileSync`, `readdirSync`, `existsSync`, `new URL(path, import.meta.url)`). A string names a path
+ *   when it resolves to an existing file or directory of the repository, or a file the change deleted,
+ *   against the file's own directory (`import.meta.url`, `import.meta.dirname`) or the package directory
+ *   (vitest's working directory, which a bare relative path is read from). The strings are each quoted
+ *   literal; each run of literals separated by commas, joined with `/` (`join(here, '..', 'scripts',
+ *   'x.mjs')`); and the directory part of a literal followed by `+`, or of a template literal before its
+ *   first `${`, which name a directory the test finishes the path in at run time. A named directory
+ *   reaches every file under it that the build does not ship. A string that resolves to nothing names
+ *   nothing; a path computed with no literal (an environment variable, `process.cwd()` alone) is not seen.
+ *   A changed helper or vector is a change to each test file that reaches it, so it chooses the rows of
+ *   those files, as a changed test file chooses its own. The graph stops at a shipped module, and the
+ *   strings of a shipped module are not read: a change to one is a change to its own rows, not to every
+ *   test that imports or reads it.
  *
  * and the **whole table** when one of these changed, because it can change any row's verdict without
  * being the row's file or a test file the row names:
@@ -83,8 +96,11 @@
  *   or a file that does not parse at the ref);
  * - `vitest.config.ts`, the configuration of every run, and `tsconfig.json`, which the build and the
  *   test transform read for every file; `tsconfig.build.json`, which also decides what is shipped above;
- * - each file the vitest configuration's `setupFiles` or `globalSetup` names, and every file it reaches:
- *   it loads before every test file;
+ * - each file the vitest configuration's `setupFiles` or `globalSetup` names, and every file it reaches,
+ *   here through shipped modules too, by the imports that load at run time (not `import type`, `export
+ *   type` or an `import('…')` used as a type, which the test transform erases): `testing/setup.ts`
+ *   configures every test's host from `host.ts`, and `testing/host.ts` loads `images.ts`. It loads before
+ *   every test file, so what it reaches is every test's environment;
  * - `package-lock.json` where an entry the test toolchain resolves to changed: `vitest`, `typescript`
  *   (the build of `dist/`, which some tests read), the environment the vitest configuration names
  *   (`jsdom`), and everything they depend on. A package.json change that changes the toolchain changes
@@ -92,7 +108,7 @@
  * - `dev.json`'s Node release (`toolchains.node`), which every job installs.
  *
  * What it does not choose: a row weakened through a shipped module that is not its file, a dependency
- * outside the toolchain, a file a test reads at run time rather than imports, or a test file the row
+ * outside the toolchain, a file a test reads through a path no literal of it names, or a test file the row
  * does not name (the whole suite's fallback can catch a row with one) is found by the nightly table,
  * not by the pull request. The maintainers accepted that trade with agent#400.
  *
@@ -114,6 +130,15 @@ const COSTS = join(HERE, 'mutation-costs.json')
 const PART_SECONDS = 600
 /** The most parts a plan names: a GitHub Actions matrix makes at most 256 jobs. */
 const MAX_PARTS = 256
+/** How many parts of the affected rows run at a time: as the full table's shards, under the organization's 20 jobs. */
+const PARALLEL = 14
+/**
+ * A whole-table plan's parts, and how many run at a time: the full table's 28 shards, 6 at a time. Each part pays
+ * an install and a build, and parts of ten minutes would make about 160 of them, which at 14 at a time hold the
+ * organization's 20 jobs for hours, beside the release's table and other repositories' CI.
+ */
+const WHOLE_PARTS = 28
+const WHOLE_PARALLEL = 6
 
 function usage(message) {
   if (message) console.error(message)
@@ -289,55 +314,277 @@ function importsOf(text) {
   return found
 }
 
+/** A file whose text runs: its imports are followed, and, where the build does not ship it, the paths it names. */
+const CODE = /\.[cm]?[jt]sx?$/
+
 /**
- * For each start (a test file or a setup file), the files it reaches: itself and what it imports through files
- * the build does not ship. `gone` holds the package paths of files the change deleted, which still resolve.
+ * A script's string literals, and its text with them and its comments blanked out: a small lexer of comments,
+ * quoted and template literals and regular expression literals, so that a quote or a backtick in a comment or
+ * a pattern does not pair with a real one. Each literal is { value, start, end, template }, where `template`
+ * marks a template literal's text before its first `${`; the text after a substitution is not kept.
  */
-function reach(starts, shipped, gone) {
-  const isFile = (file) => {
-    if (gone.has(file)) return true
-    const path = join(PACKAGE, file)
-    if (relative(REPOSITORY, path).startsWith('..')) return false
-    try {
-      return statSync(path).isFile()
-    } catch {
-      return false
+function lex(text) {
+  const literals = []
+  const out = text.split('')
+  const mask = (from, to) => {
+    for (let at = from; at < to; at++) if (out[at] !== '\n') out[at] = ' '
+  }
+  /** Where a `/` starts a regular expression rather than a division: after an operator, an opening, or a keyword. */
+  const startsPattern = (at) => {
+    let back = at - 1
+    while (back >= 0 && /\s/.test(out[back])) back--
+    if (back < 0) return true
+    if (/[\w$]/.test(out[back])) {
+      const word = out.slice(Math.max(0, back - 12), back + 1).join('').match(/[\w$]+$/)[0]
+      return ['return', 'typeof', 'case', 'in', 'of', 'void', 'throw', 'delete', 'new', 'else', 'do', 'yield', 'await'].includes(word)
+    }
+    return !/[)\]]/.test(out[back])
+  }
+  /** The text of a quoted or template literal from `from`, up to a closing character `close` (and `${` in a template). */
+  const read = (from, close, template) => {
+    let at = from
+    let value = ''
+    while (at < text.length && text[at] !== close && !(template && text[at] === '$' && text[at + 1] === '{') && (template || text[at] !== '\n')) {
+      if (text[at] === '\\') {
+        value += text[at + 1] ?? ''
+        at += 2
+      } else value += text[at++]
+    }
+    return { value, at }
+  }
+  const substitutions = []
+  let braces = 0
+  for (let at = 0; at < text.length; ) {
+    const char = text[at]
+    const next = text[at + 1]
+    if (char === '/' && next === '/') {
+      const end = text.indexOf('\n', at)
+      const stop = end < 0 ? text.length : end
+      mask(at, stop)
+      at = stop
+    } else if (char === '/' && next === '*') {
+      const end = text.indexOf('*/', at + 2)
+      const stop = end < 0 ? text.length : end + 2
+      mask(at, stop)
+      at = stop
+    } else if (char === "'" || char === '"') {
+      const { value, at: close } = read(at + 1, char, false)
+      const end = Math.min(close + 1, text.length)
+      literals.push({ value, start: at, end, template: false })
+      mask(at, end)
+      at = end
+    } else if (char === '`' || (char === '}' && substitutions.length > 0 && substitutions[substitutions.length - 1] === braces)) {
+      const head = char === '`'
+      if (!head) substitutions.pop()
+      const { value, at: close } = read(at + 1, '`', true)
+      const opens = text[close] === '$'
+      const end = Math.min(close + (opens ? 2 : 1), text.length)
+      if (head) literals.push({ value, start: at, end, template: opens })
+      mask(at, end)
+      if (opens) substitutions.push(braces)
+      at = end
+    } else if (char === '/' && startsPattern(at)) {
+      let close = at + 1
+      for (let inClass = false; close < text.length && text[close] !== '\n'; close++) {
+        if (text[close] === '\\') close++
+        else if (text[close] === '[') inClass = true
+        else if (text[close] === ']') inClass = false
+        else if (text[close] === '/' && !inClass) break
+      }
+      let end = Math.min(close + 1, text.length)
+      while (end < text.length && /[a-z]/.test(text[end])) end++
+      mask(at, end)
+      at = end
+    } else {
+      if (char === '{') braces++
+      else if (char === '}') braces--
+      at++
     }
   }
+  return { literals, code: out.join('') }
+}
+
+/** The calls whose arguments are paths: a bare word (no `/` or `.`) names a path only as one of their arguments. */
+const PATH_CALLS = new Set(['join', 'resolve', 'URL', 'readFileSync', 'readFile', 'readdirSync', 'readdir', 'existsSync', 'statSync', 'stat', 'lstatSync', 'opendirSync', 'createReadStream'])
+
+/**
+ * The strings a script may name a path with, as written: each literal that holds a `/` or a `.` and is not
+ * an import's specifier (importsOf follows those); a bare word only as an argument of a path call
+ * (PATH_CALLS), since bare words are mostly names (a tool, an event) that a directory of the package happens
+ * to share; each run of literals separated by commas, joined with `/` (`join(here, '..', 'scripts', 'x.mjs')`
+ * names `../scripts/x.mjs`); and, as a `prefix`, a literal followed by `+` or a template literal's text before
+ * its first `${` (a path the test finishes at run time, of which only the directory is known).
+ */
+function pathsOf(text) {
+  const { literals, code } = lex(text)
+  /** The name of the call whose argument list holds the position, or null: the innermost open parenthesis of the statement. */
+  const callAround = (at) => {
+    let depth = 0
+    for (let back = at - 1; back >= 0 && at - back < 2000; back--) {
+      const char = code[back]
+      if (char === ')' || char === ']') depth++
+      else if (char === '(' || char === '[') {
+        if (depth === 0) return char === '(' ? code.slice(Math.max(0, back - 80), back).match(/([A-Za-z_$][\w$]*)\s*$/)?.[1] ?? null : null
+        depth--
+      } else if (depth === 0 && (char === ';' || char === '{' || char === '}')) return null
+    }
+    return null
+  }
+  const found = []
+  let run = []
+  const closeRun = () => {
+    if (run.length > 1) found.push({ value: run.map((one) => one.value).join('/'), prefix: false })
+    run = []
+  }
+  for (const [at, one] of literals.entries()) {
+    const specifier = /\b(?:from|import)\s*\(?\s*$/.test(code.slice(Math.max(0, one.start - 40), one.start))
+    const prefix = one.template || /^\s*\+/.test(code.slice(one.end, one.end + 8))
+    if (!specifier && (/[/.]/.test(one.value) || PATH_CALLS.has(callAround(one.start)))) found.push({ value: one.value, prefix })
+    const previous = literals[at - 1]
+    if (previous && run.length > 0 && !one.template && !previous.template && /^\s*,\s*$/.test(code.slice(previous.end, one.start))) run.push(one)
+    else {
+      closeRun()
+      if (!one.template) run = [one]
+    }
+  }
+  closeRun()
+  return found
+}
+
+/**
+ * The relative modules a file loads at run time: importsOf less the imports the test transform erases (`import
+ * type … from`, `export type … from`, and `import('…')` as a type: after `typeof`, or followed by a member other
+ * than `then`, `catch` or `finally` without an `await`). A setup file's reach through shipped modules follows
+ * only these, since a type-only import loads nothing into a test's environment.
+ */
+function runtimeImportsOf(text) {
+  const found = []
+  const clause = String.raw`(?:[\w$]+\s*,\s*)?(?:\{[^}]*\}|\*(?:\s+as\s+[\w$]+)?|[\w$]+)`
+  for (const match of text.matchAll(new RegExp(String.raw`(?:^|[\n;])\s*(?:import|export)(\s+type)?\s+${clause}\s*from\s*['"](\.{1,2}\/[^'"]+)['"]`, 'g'))) {
+    if (!match[1]) found.push(match[2])
+  }
+  for (const match of text.matchAll(/\bimport\s+['"](\.{1,2}\/[^'"]+)['"]/g)) found.push(match[1])
+  for (const match of text.matchAll(/(\btypeof\s+|\bawait\s+)?\bimport\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)(\s*\.\s*([\w$]+))?/g)) {
+    const asType = match[1]?.startsWith('typeof') || (!match[1] && match[4] !== undefined && !['then', 'catch', 'finally'].includes(match[4]))
+    if (!asType) found.push(match[2])
+  }
+  return found
+}
+
+/**
+ * For each start (a test file or a setup file), what it reaches: `files`, itself and each file it imports or
+ * names, and `directories`, each directory it names, as package paths ending in `/`. A start in `throughShipped`
+ * (the vitest setup files) follows the imports that load at run time through every file; any other follows
+ * every import and stops at a file the build ships. `gone`
+ * holds the package paths of files the change deleted, which still resolve.
+ */
+function reach(starts, shipped, gone, throughShipped = new Set()) {
+  const inRepositoryTree = (file) => !relative(REPOSITORY, join(PACKAGE, file)).startsWith('..')
+  const kinds = new Map()
+  /** 'file', 'directory' or null, asked of the file system once a path. */
+  const kind = (path) => {
+    if (!kinds.has(path)) {
+      let found = null
+      if (inRepositoryTree(path)) {
+        try {
+          const stat = statSync(join(PACKAGE, path))
+          found = stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : null
+        } catch {
+          /* nothing there */
+        }
+      }
+      kinds.set(path, found)
+    }
+    return kinds.get(path)
+  }
+  const isFile = (file) => gone.has(file) || kind(file) === 'file'
+  const isDirectory = (directory) => kind(directory) === 'directory' || [...gone].some((file) => file.startsWith(`${directory}/`))
+  /** A path as the table names files, from a package path that may hold `..` and `.` segments. */
+  const normal = (path) => inPackage(relative(REPOSITORY, join(PACKAGE, path)))
   const resolveFrom = (from, specifier) => {
     const base = join(dirname(from), specifier).split(sep).join('/')
     const candidates = [base, ...['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'].map((extension) => base + extension), `${base}/index.ts`, `${base}/index.js`]
     if (/\.[cm]?js$/.test(base)) candidates.unshift(base.replace(/js$/, 'ts'))
     return candidates.find(isFile)
   }
+  /**
+   * What a path the file names reaches: resolved against the file's directory (`new URL(path, import.meta.url)`,
+   * `join(import.meta.dirname, path)`) and against the package directory (vitest's working directory, which a
+   * bare `readFileSync(path)` reads from). A file, a directory, or nothing; a prefix reaches its directory.
+   */
+  const named = (from, { value, prefix }) => {
+    let path = value
+    if (prefix) path = path.slice(0, path.lastIndexOf('/') + 1)
+    // Not a path: one with nothing but dots and slashes would name the file's own directory or the package, a
+    // URL or a module name (`node:fs`) names no file here, and an absolute path is outside the repository.
+    if (!/[A-Za-z0-9_]/.test(path) || /[\s:\\]/.test(path) || path.startsWith('/') || path.length > 400) return []
+    const hits = []
+    for (const base of [dirname(from), '.']) {
+      const candidate = normal(join(base, path).split(sep).join('/'))
+      if (!prefix && isFile(candidate)) hits.push({ file: candidate })
+      else if (isDirectory(candidate)) hits.push({ directory: `${candidate}/` })
+    }
+    return hits
+  }
   const edges = new Map()
-  const importsFrom = (file) => {
+  const edgesFrom = (file) => {
     if (!edges.has(file)) {
-      const path = join(PACKAGE, file)
       let text = ''
       try {
-        text = readFileSync(path, 'utf8')
+        text = readFileSync(join(PACKAGE, file), 'utf8')
       } catch {
-        /* a deleted file imports nothing now */
+        /* a deleted file imports and names nothing now */
       }
-      edges.set(file, [...new Set(importsOf(text).map((specifier) => resolveFrom(file, specifier)).filter(Boolean))])
+      const resolved = (specifiers) => [...new Set(specifiers.map((specifier) => resolveFrom(file, specifier)).filter(Boolean))]
+      const files = new Set()
+      const directories = new Set()
+      if (CODE.test(file) && !shipped(file)) {
+        for (const path of pathsOf(text)) {
+          for (const hit of named(file, path)) {
+            if (hit.file !== undefined) files.add(hit.file)
+            else directories.add(hit.directory)
+          }
+        }
+      }
+      edges.set(file, { imports: resolved(importsOf(text)), loads: resolved(runtimeImportsOf(text)), files: [...files], directories: [...directories] })
     }
     return edges.get(file)
   }
   const reached = new Map()
   for (const start of starts) {
-    const seen = new Set([start])
+    const through = throughShipped.has(start)
+    const files = new Set([start])
+    const directories = new Set()
     const pending = [start]
     while (pending.length > 0) {
-      for (const next of importsFrom(pending.pop())) {
-        if (seen.has(next) || shipped(next)) continue
-        seen.add(next)
+      const { imports, loads, files: namedFiles, directories: namedDirectories } = edgesFrom(pending.pop())
+      for (const directory of namedDirectories) directories.add(directory)
+      for (const next of namedFiles) {
+        if (files.has(next) || shipped(next)) continue
+        files.add(next)
+        pending.push(next)
+      }
+      for (const next of through ? loads : imports) {
+        if (files.has(next) || (!through && shipped(next))) continue
+        files.add(next)
         pending.push(next)
       }
     }
-    reached.set(start, seen)
+    reached.set(start, { files, directories, through })
   }
   return reached
+}
+
+/** The changed files a start reaches: the files it reaches, and those under a directory it names that the build does not ship (any, for a setup file). */
+function reachedChanges(reachedFrom, changed, shipped) {
+  const { files, directories, through } = reachedFrom
+  const hits = [...files].filter((file) => changed.has(file))
+  const under = [...directories]
+  for (const file of changed) {
+    if (files.has(file) || (!through && shipped(file))) continue
+    if (under.some((directory) => file.startsWith(directory))) hits.push(file)
+  }
+  return hits
 }
 
 /**
@@ -433,22 +680,22 @@ function affected(ref) {
 
   const shipped = shipping()
   const tests = [...new Set(all.flatMap((row) => row.tests))]
-  const reached = reach([...vitest.setup, ...tests], shipped, gone)
+  const reached = reach([...vitest.setup, ...tests], shipped, gone, new Set(vitest.setup))
   for (const setup of vitest.setup) {
-    const hit = [...reached.get(setup)].filter((file) => changed.has(file))
+    const hit = reachedChanges(reached.get(setup), changed, shipped)
     if (hit.length > 0) whole.push(`${hit.join(', ')} changed: loaded before every test file (vitest setup ${setup})`)
   }
 
   const reaching = new Map()
   for (const test of tests) {
-    const hit = [...reached.get(test)].filter((file) => changed.has(file))
+    const hit = reachedChanges(reached.get(test), changed, shipped)
     if (hit.length > 0) reaching.set(test, hit)
   }
   for (const row of all) {
     if (changed.has(row.file)) choose(row, `its file ${row.file} changed`)
     for (const test of row.tests) {
       const hit = reaching.get(test)
-      if (hit) choose(row, hit[0] === test ? `its test ${test} changed` : `its test ${test} imports ${hit.join(', ')}, which changed`)
+      if (hit) choose(row, hit[0] === test ? `its test ${test} changed` : `its test ${test} reaches ${hit.join(', ')}, which changed`)
     }
   }
   return { whole, why }
@@ -504,10 +751,14 @@ function partition(rows, n) {
   return parts.map((part) => part.sort((a, b) => a.at - b.at).map((entry) => entry.row))
 }
 
-/** How many parts of about PART_SECONDS the rows take: none for no row to run, at most one a row and MAX_PARTS. */
-function partsFor(rows) {
+/**
+ * How many parts of about PART_SECONDS the rows take: none for no row to run, at most one a row and MAX_PARTS.
+ * A whole-table plan takes WHOLE_PARTS, whatever the rows cost.
+ */
+function partsFor(rows, whole) {
   const runnable = rows.filter((row) => row.status === 'caught')
   if (runnable.length === 0) return 0
+  if (whole) return WHOLE_PARTS
   const total = [...estimates(runnable).values()].reduce((sum, seconds) => sum + seconds, 0)
   return Math.min(MAX_PARTS, runnable.length, Math.max(1, Math.ceil(total / PART_SECONDS)))
 }
@@ -524,10 +775,12 @@ if (options.plan) {
   for (const row of chosen) console.log(`row: ${row.name}${row.status === 'retired' ? ' (retired: listed, not run)' : ''}`)
   const runnable = chosen.filter((row) => row.status === 'caught')
   const seconds = [...estimates(runnable).values()].reduce((sum, value) => sum + value, 0)
-  const parts = partsFor(chosen)
+  const whole = selection !== null && selection.whole.length > 0
+  const parts = partsFor(chosen, whole)
   const cost = estimates(runnable)
   const longest = parts === 0 ? 0 : Math.max(...partition(runnable, parts).map((part) => part.reduce((sum, row) => sum + cost.get(row.name), 0)))
   console.log(`${chosen.length} rows chosen: ${runnable.length} to run, ${chosen.length - runnable.length} retired; about ${Math.round(seconds / 60)} minutes of rows in ${parts} part${parts === 1 ? '' : 's'}, the longest about ${Math.round(longest / 60)}`)
+  console.log(`parallel=${whole ? WHOLE_PARALLEL : PARALLEL}`)
   console.log(`parts=${parts}`)
   process.exit(0)
 }

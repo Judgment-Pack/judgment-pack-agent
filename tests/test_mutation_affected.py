@@ -62,14 +62,50 @@ SOURCES = {
                                            'exclude': ['node_modules', 'dist', 'testing', 'scripts', '**/*.test.ts',
                                                        'vitest.config.ts']}) + '\n',
     H + 'contract/shipped.json': '{"shipped": true}\n',
-    H + 'testing/setup.ts': "import {host} from './host'\nimport {shared} from '../shared'\nexport const setup=[host,shared]\n",
+    # The setup file loads a shipped module (shared.ts), which loads another (deeper.ts); the type-only imports
+    # (typed.ts, typedInline.ts) load nothing.
+    H + 'testing/setup.ts': "import {host} from './host'\nimport {shared} from '../shared'\nimport type {Typed} from '../typed'\n"
+                            "export type Inline=import('../typedInline').Inline\nexport const setup=[host,shared]\n",
     H + 'testing/host.ts': "export const host='host'\n",
     H + 'testing/helper.ts': "import {deep} from './deep'\nexport const helper=deep\n",
     H + 'testing/deep.ts': "export const deep='deep'\n",
     H + 'testing/unused.ts': "export const unused='unused'\n",
-    H + 'shared.ts': "export const shared='shared'\n",
+    H + 'shared.ts': "import {deeper} from './deeper'\nexport const shared=deeper\n",
+    H + 'deeper.ts': "export const deeper='deeper'\n",
+    H + 'typed.ts': "export type Typed=string\n",
+    H + 'typedInline.ts': "export type Inline=number\n",
+    H + 'plain.ts': "export const plain='plain'\n",
     H + 'big.ts': ''.join('export const big%d=%d\n' % (n, n) for n in range(21)),
-    H + 'big.test.ts': "import {big0} from './big'\nimport {shared} from './shared'\nexport const used=[big0,shared]\n",
+    H + 'big.test.ts': "import {big0} from './big'\nimport {plain} from './plain'\nexport const used=[big0,plain]\n",
+    # Test data read at run time, each spelled as the harness's tests spell it.
+    'contract/vectors/plain.json': '{"case": 1}\n',
+    'contract/vectors/url.json': '{"case": 1}\n',
+    'contract/vectors/cases/a.json': '{"case": "a"}\n',
+    'contract/vectors/cases/b.json': '{"case": "b"}\n',
+    'contract/vectors/prefixed/one.json': '{"case": 1}\n',
+    'contract/vectors/templated/one.json': '{"case": 1}\n',
+    'contract/vectors/unread.json': '{"case": 1}\n',
+    H + 'fixtures/pieces.json': '{"case": 1}\n',
+    H + 'reader.ts': "export const reader=1\n",
+    # Relative to the package directory, vitest's working directory; a backtick and a quote in a comment pair with
+    # nothing; a bare word that is a directory of the package (`sub`) names nothing outside a path call.
+    H + 'sub/byPackage.test.ts': "import {readFileSync} from 'node:fs'\n// the `plain` vector, which isn't imported\n"
+                                 "const tool='sub'\nexport const read=JSON.parse(readFileSync('../../contract/vectors/plain.json','utf8'))\n",
+    # Relative to the test file.
+    H + 'sub/byFile.test.ts': "import {readFileSync} from 'node:fs'\n"
+                              "export const read=readFileSync(new URL('../../../contract/vectors/url.json', import.meta.url))\n",
+    # A directory, every file under it.
+    H + 'sub/byDirectory.test.ts': "import {readdirSync} from 'node:fs'\n"
+                                   "const dir=new URL('../../../contract/vectors/cases/', import.meta.url)\nexport const read=readdirSync(dir)\n",
+    # A path joined from literal pieces.
+    H + 'sub/byPieces.test.ts': "import {readFileSync} from 'node:fs'\nimport {resolve} from 'node:path'\n"
+                                "export const read=readFileSync(resolve(import.meta.dirname, '..', 'fixtures', 'pieces.json'))\n",
+    # A path finished at run time: its directory is the edge.
+    H + 'sub/byPrefix.test.ts': "import {readFileSync} from 'node:fs'\nconst name=process.env.NAME??'one.json'\n"
+                                "export const read=[readFileSync('../../contract/vectors/prefixed/'+name),\n"
+                                "  readFileSync(`../../contract/vectors/templated/${name}`)]\n",
+    # Literals that resolve to nothing name nothing.
+    H + 'sub/byNothing.test.ts': "export const paths=['../../contract/vectors/missing.json', 'no/such/place', 'vectors/plain.json']\n",
     H + 'small.ts': "export const small=1\n",
     H + 'small.test.ts': "import {small} from './small'\nimport {helper} from './testing/helper'\n"
                          "import v from '../../contract/vectors/v.json'\nimport s from './contract/shipped.json'\n"
@@ -85,7 +121,10 @@ ROWS = ([{'name': 'big %d' % n, 'file': 'big.ts', 'find': 'big%d=%d' % (n, n), '
          {'name': 'small by another test', 'file': 'small.ts', 'find': 'small=1', 'replace': 'small=3',
           'tests': ['other.test.ts'], 'status': 'caught', 'origin': 'fixture'},
          {'name': 'a page outside the package', 'file': '../../docs/page.md', 'find': 'breaks', 'replace': 'mends',
-          'tests': ['small.test.ts'], 'status': 'caught', 'origin': 'fixture'}])
+          'tests': ['small.test.ts'], 'status': 'caught', 'origin': 'fixture'}] +
+        [{'name': 'read %s' % how, 'file': 'reader.ts', 'find': 'reader=1', 'replace': 'reader=%d' % (n + 2),
+          'tests': ['sub/%s.test.ts' % how], 'status': 'caught', 'origin': 'fixture'}
+         for n, how in enumerate(('byPackage', 'byFile', 'byDirectory', 'byPieces', 'byPrefix', 'byNothing'))])
 BIG = ['big %d' % n for n in range(20)] + ['big retired']
 EVERY = [row['name'] for row in ROWS]
 
@@ -194,20 +233,22 @@ class Selection(Fixture):
                 self.setUp()
                 self.append(changed, '\n')
                 self.assertEqual(self.chosen(), ['small by its test', 'a page outside the package'])
-                self.assertRegex(self.plan(), r'chosen: 2 rows, its test small\.test\.ts imports \S*%s, which changed\n'
+                self.assertRegex(self.plan(), r'chosen: 2 rows, its test small\.test\.ts reaches \S*%s, which changed\n'
                                  % re.escape(changed.replace(H, '')))
 
     def test_what_no_test_reaches_or_the_build_ships_chooses_nothing(self):
-        """The trade agent#400 accepted: a shipped module with no rows (shared.ts), shipped data, a helper no
-        test imports, and a file outside both are the nightly table's."""
-        for changed in ('README.md', H + 'shared.ts', H + 'contract/shipped.json', H + 'testing/unused.ts', H + 'package.json'):
+        """The trade agent#400 accepted: a shipped module with no rows (plain.ts), shipped data, a helper no
+        test imports, a vector no test names, a module the setup file imports only as a type, and a file outside
+        all of them are the nightly table's."""
+        for changed in ('README.md', H + 'plain.ts', H + 'contract/shipped.json', H + 'testing/unused.ts', H + 'package.json',
+                        'contract/vectors/unread.json', H + 'typed.ts', H + 'typedInline.ts'):
             with self.subTest(changed=changed):
                 self.setUp()
                 self.append(changed, '\n')
                 self.assertEqual(self.chosen(), [])
                 plan = self.plan()
                 self.assertTrue(plan.endswith('0 rows chosen: 0 to run, 0 retired; about 0 minutes of rows in 0 parts, '
-                                              'the longest about 0\nparts=0\n'), plan)
+                                              'the longest about 0\nparallel=14\nparts=0\n'), plan)
 
     def test_no_change_chooses_nothing(self):
         self.assertEqual(self.chosen(), [])
@@ -259,6 +300,10 @@ class Selection(Fixture):
             'the setup file': (lambda: self.append(H + 'testing/setup.ts'), 'testing/setup.ts changed: loaded before every test file'),
             'a helper the setup file imports': (lambda: self.append(H + 'testing/host.ts'),
                                                 'testing/host.ts changed: loaded before every test file'),
+            'a shipped module the setup file loads': (lambda: self.append(H + 'shared.ts'),
+                                                      'shared.ts changed: loaded before every test file'),
+            'a module it loads through a shipped one': (lambda: self.append(H + 'deeper.ts'),
+                                                        'deeper.ts changed: loaded before every test file'),
             'vitest': (lock('node_modules/vitest', 'version'), 'package-lock.json changed the test toolchain'),
             "vitest's dependency": (lock('node_modules/tinypool'), 'package-lock.json changed the test toolchain'),
             "vitest's own nested copy": (lock('node_modules/vitest/node_modules/nested'), 'package-lock.json changed the test toolchain'),
@@ -273,6 +318,54 @@ class Selection(Fixture):
                 change()
                 self.assertEqual(self.chosen(), EVERY)
                 self.assertIn('whole table: ' + reason, self.plan())
+
+    def test_test_data_read_at_run_time_chooses_the_reading_tests_rows(self):
+        """A test that reads a vector rather than importing it reaches it, in each spelling the harness's tests use."""
+        def added(name):
+            def change():
+                self.write(name, '{"case": "added"}\n')
+                git(self.root, 'add', name)
+            return change
+        cases = {
+            'a vector changed, read relative to the package': (lambda: self.append('contract/vectors/plain.json', '\n'),
+                                                               'byPackage', '../../contract/vectors/plain.json'),
+            'a vector deleted': (lambda: git(self.root, 'rm', '-q', 'contract/vectors/plain.json'),
+                                 'byPackage', '../../contract/vectors/plain.json'),
+            'a vector read relative to the test file': (lambda: self.append('contract/vectors/url.json', '\n'),
+                                                        'byFile', '../../contract/vectors/url.json'),
+            'a file changed in a directory read': (lambda: self.append('contract/vectors/cases/a.json', '\n'),
+                                                   'byDirectory', '../../contract/vectors/cases/a.json'),
+            'a file added to a directory read': (added('contract/vectors/cases/c.json'),
+                                                 'byDirectory', '../../contract/vectors/cases/c.json'),
+            'a directory read deleted': (lambda: git(self.root, 'rm', '-qr', 'contract/vectors/cases'),
+                                         'byDirectory', '../../contract/vectors/cases/a.json'),
+            'a path joined from literal pieces': (lambda: self.append(H + 'fixtures/pieces.json', '\n'),
+                                                  'byPieces', 'fixtures/pieces.json'),
+            'a path finished with +': (lambda: self.append('contract/vectors/prefixed/one.json', '\n'),
+                                       'byPrefix', '../../contract/vectors/prefixed/one.json'),
+            'a path finished in a template': (lambda: self.append('contract/vectors/templated/one.json', '\n'),
+                                              'byPrefix', '../../contract/vectors/templated/one.json'),
+        }
+        for name, (change, reader, path) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                change()
+                self.assertEqual(self.chosen(), ['read ' + reader])
+                self.assertIn('chosen: 1 row, its test sub/%s.test.ts reaches %s' % (reader, path), self.plan())
+
+    def test_a_literal_that_names_nothing_chooses_nothing(self):
+        """A literal naming no file, a vector none names, and a bare word outside a path call choose nothing; the
+        same literal names a path once the file exists."""
+        self.append('contract/vectors/unread.json', '\n')
+        self.assertEqual(self.chosen(), [])
+        self.setUp()
+        # byPackage.test.ts says 'sub' as a name, not as a path: a change under sub/ is not a change to it.
+        self.append(H + 'sub/byFile.test.ts')
+        self.assertEqual(self.chosen(), ['read byFile'])
+        self.setUp()
+        self.write('contract/vectors/missing.json', '{}\n')
+        git(self.root, 'add', 'contract/vectors/missing.json')
+        self.assertEqual(self.chosen(), ['read byNothing'])
 
     def test_lockfile_and_dev_json_changes_outside_the_toolchain_choose_nothing(self):
         """A release's version bump or a production dependency is not the test toolchain."""
@@ -343,6 +436,18 @@ class Parts(Fixture):
         self.assertEqual(sorted(loads)[-1], 900)
         self.assertLessEqual(max(sorted(loads)[:-1]) - min(sorted(loads)[:-1]), 60)
 
+    def test_an_affected_plan_runs_fourteen_parts_at_a_time(self):
+        self.assertTrue(self.plan().endswith('\nparallel=14\nparts=%d\n' % math.ceil(sum(self.COSTS.values()) / 600)))
+
+    def test_a_whole_table_plan_names_the_full_tables_28_parts_six_at_a_time(self):
+        """Not parts of ten minutes: each part pays an install and a build, and the organization's jobs are shared."""
+        self.append(H + 'scripts/mutation-check.mjs')
+        plan = self.plan()
+        self.assertIn('whole table: scripts/mutation-check.mjs changed', plan)
+        self.assertTrue(plan.endswith('rows in 28 parts, the longest about 15\nparallel=6\nparts=28\n'), plan)
+        parts = [self.chosen('--part', '%d/28' % k) for k in range(1, 29)]
+        self.assertEqual(sorted(name for part in parts for name in part), sorted(EVERY))
+
     def test_a_row_with_no_cost_takes_its_files_mean(self):
         self.write(H + 'scripts/mutation-costs.json', json.dumps({'seconds': {'big 1': 1200, 'big 2': 1200}}) + '\n')
         # 21 rows at 1200 seconds: one part each, the retired row costing nothing.
@@ -386,7 +491,11 @@ class Workflow(unittest.TestCase):
         self.assertIn('    name: affected rows (part ${{ matrix.part }} of ${{ needs.plan.outputs.parts }})\n'
                       '    needs: plan\n    if: needs.plan.outputs.parts != \'0\'\n', rows)
         self.assertIn('    strategy:\n      fail-fast: false\n', rows)
-        self.assertIn('      max-parallel: 14\n      matrix:\n        part: ${{ fromJSON(needs.plan.outputs.matrix) }}\n', rows)
+        # The plan says how many parts run at a time: 14, or 6 for the whole table.
+        self.assertIn('      parallel: ${{ steps.plan.outputs.parallel }}\n', plan)
+        self.assertIn('      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}\n      matrix:\n'
+                      '        part: ${{ fromJSON(needs.plan.outputs.matrix) }}\n', rows)
+        self.assertNotRegex(rows, r'max-parallel: *[0-9]')
         self.assertEqual(re.findall(r'mutation-check\.mjs[^\n]*', rows),
                          ['mutation-check.mjs --affected "$BASE" --plan > "$RUNNER_TEMP/plan.txt"',
                           'mutation-check.mjs --affected "$BASE" --part "$PART/$PARTS" --timeout 1500'])
@@ -430,9 +539,9 @@ class Workflow(unittest.TestCase):
 class WorkflowSteps(Fixture):
     """The plan step and the part step's guards, run as the workflow writes them, in a merge commit's checkout."""
 
-    def merge(self):
+    def merge(self, changed=H + 'big.ts'):
         git(self.root, 'checkout', '-qb', 'change')
-        self.append(H + 'big.ts')
+        self.append(changed)
         git(self.root, 'commit', '-qam', 'change')
         git(self.root, 'checkout', '-q', 'main')
         self.append('README.md', 'main moved\n')
@@ -462,7 +571,20 @@ class WorkflowSteps(Fixture):
         parts = int(outputs['parts'])
         self.assertGreater(parts, 0)
         self.assertEqual(json.loads(outputs['matrix']), list(range(1, parts + 1)))
+        self.assertEqual(outputs['parallel'], '14')
         self.assertRegex(outputs['digest'], r'^[0-9a-f]{64}$')
+
+    def test_a_whole_table_plan_runs_28_parts_six_at_a_time_and_each_part_reproduces_it(self):
+        base = self.merge(H + 'scripts/mutation-check.mjs')
+        done, outputs = self.run_step('plan', 'Plan the rows and their parts')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual((outputs['parts'], outputs['parallel']), ('28', '6'))
+        self.assertEqual(json.loads(outputs['matrix']), list(range(1, 29)))
+        # A part's own plan is the plan job's to the byte: it passes both guards and goes on to its rows, which
+        # need the installed test runner the fixture does not have.
+        done, _ = self.run_step('rows', 'The rows of this part', PART='1', PARTS='28', BASE=base, DIGEST=outputs['digest'])
+        self.assertNotIn('::error::', done.stdout)
+        self.assertIn('vitest is not installed', done.stdout)
 
     def test_the_plan_refuses_a_checkout_that_is_not_a_merge(self):
         self.append(H + 'big.ts')
