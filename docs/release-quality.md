@@ -257,3 +257,17 @@ can reverse this before the tag. Issue #169 stays on milestone v0.17.0.
 
 No live comparison has passed for this release, and no answer-quality, token-saving or
 monetary-cost result is claimed. Routing remains off by default.
+
+## v0.16.2 scope decision
+
+v0.16.2 is a release of one fix: a failed model call is reported as the run's own failure, not as
+a storage failure (#407). It changes no prompt, data block, guardrail line or other model-visible
+text, and no record a model reads. The checkpoint is written as before; only the failure event a
+host receives after a model call fails with its outcome unknown changes, from
+`{source: "storage", code: "cancelled"}` to the model's own failure. The evaluation corpus replay
+therefore compares nothing this release changed, and v0.16.2 ships without it as a release gate,
+under the release owner's standing authority for routine release decisions. The maintainer can
+reverse this before the tag. Issue #169 stays on milestone v0.17.0.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.
