@@ -151,6 +151,7 @@ $pkg/context/chat.test.ts
 $pkg/context/readKeys.test.ts
 $pkg/storage/durableWrites.test.ts
 $pkg/storage/durableWrites.engines.test.ts
+$pkg/storage/modelFailureReport.test.ts
 $pkg/prompt.ts
 $pkg/prompt.test.ts
 $pkg/toolSources.ts

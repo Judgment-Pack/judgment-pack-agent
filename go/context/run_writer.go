@@ -388,8 +388,10 @@ type RunWriter struct {
 	nativePlanSuperseded   map[string]nativePlanDisposition
 	fatal                  error
 	dispatchClosed         atomic.Bool
-	// closure is the trusted re-authorization refusal that closed dispatch (#226): nothing after it is
-	// committed or dispatched.
+	// closure is the failure that closed dispatch where that failure is the run's to report: the trusted
+	// re-authorization refusal (#226) or a model call that failed with its outcome unknown (#407). Nothing after
+	// it is committed or dispatched, and the first cause is the one kept. A stop or a cancellation is no closure:
+	// dispatch closed by one of those refuses with cancellation.
 	closure  error
 	stopped  bool
 	snapshot func() (contract.Checkpoint, error)
@@ -2290,8 +2292,9 @@ func invokeDurable[T any](ctx context.Context, binding *RunBinding, kind, source
 	return value, runErr
 }
 
-// closed is what a commit after closed dispatch refuses with: the re-authorization refusal that closed it,
-// or cancellation.
+// closed is what a commit after closed dispatch refuses with: the failure that closed it (the re-authorization
+// refusal, or the model call's own failure as its row records it), or cancellation. It commits nothing: it is
+// only what the boundary reports in place of the event it could not store (Boundary.persist).
 func (w *RunWriter) closed() error {
 	if w.closure != nil {
 		return w.closure
