@@ -54,6 +54,15 @@ model callback also closes dispatch, including when its host envelope remains un
 `Failed()` / `failed` therefore includes dispatch closure and does not itself mean that a
 storage acknowledgement was lost.
 
+A model call that fails with its outcome unknown closes dispatch as well, and the run ends with
+that failure, as its dispatch row records it (source, code and the detail the record guard left),
+followed by `end`. The closed writer commits nothing for them. In Go the writer keeps the failure
+that closed dispatch (the same closing cause a trusted re-authorization refusal names), and the
+boundary reports it in place of the commit it refused, so a refused commit is never reported as a
+storage failure; in TypeScript the events of a closed writer are handed on as they are. A stop or a
+cancellation that closed dispatch first stays what it was: the run is reported as cancelled, and a
+cancelled call is not a failure to report.
+
 The same admitted writer exposes Go `FinalizeStop(hostContext, binding)` and TypeScript
 `finalizeStop(binding, hostSignal)`. The host supplies a separate uncanceled persistence
 context/signal. Agent caps this operation at five seconds, including writer/queue acquisition,
