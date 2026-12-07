@@ -381,6 +381,8 @@ type ExecutionController struct {
 	// RecordGuard resolves late because the output guard opens after the execution journal.
 	RecordGuard func() RecordGuard
 	recordError error
+	// recordCache serves the storage pass what it left of members this controller's snapshots scanned before (#415).
+	recordCache recordGuardCache
 	// recordedRead is the durable run's writer's recorded form of a result and whether it differs from the
 	// result (#352), or nil outside one.
 	recordedRead func(ToolResult) (ToolResult, bool, error)
@@ -1547,7 +1549,7 @@ func (c *ExecutionController) Snapshot(status string) (contract.Checkpoint, erro
 		return contract.Checkpoint{}, err
 	}
 	held := projection.State()
-	value, err := WriteRecord(CheckpointSchema, held.Value(), c.RecordPolicy, c.recordGuard(), time.Now(), held.RetainUntil)
+	value, err := writeRecord(CheckpointSchema, held.Value(), c.RecordPolicy, c.recordGuard(), time.Now(), held.RetainUntil, &c.recordCache)
 	if err != nil {
 		return contract.Checkpoint{}, err
 	}

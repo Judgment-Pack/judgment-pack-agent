@@ -1,4 +1,4 @@
-import type {RecordMarker} from './outputGuard'
+import {OutputGuard,type RecordMarker} from './outputGuard'
 import {canonicalJSON} from './context/chat'
 import {checkRecord} from './recordReader'
 
@@ -57,7 +57,8 @@ const RECORD_TEXT_PATHS=[
 ] as const
 /** The storage pass over one selected member (ADR-0018): the guard's marked call, its redactions counted in figures. Every caller that must agree with what the pass leaves in a record calls this. */
 const guardRecordMember=<T>(guard:RecordGuard,value:T,figures:RecordMarker):T=>guard.value(value,'message',true,figures)
-function guardRecord(record:Record<string,unknown>,guard:RecordGuard,figures:RecordMarker):void{
+function guardRecord(record:Record<string,unknown>,guard:RecordGuard,figures:RecordMarker,cache?:RecordGuardCache):void{
+ const member=<T>(value:T):T=>cache?cache.member(guard,value,figures):guardRecordMember(guard,value,figures)
  const scan=(node:unknown,path:readonly string[])=>{
   if(!node||typeof node!=='object')return
   const [key,...rest]=path
@@ -70,14 +71,103 @@ function guardRecord(record:Record<string,unknown>,guard:RecordGuard,figures:Rec
    return
   }
   const object=node as Record<string,unknown>
-  if(key==='@answer'){if(typeof object.content==='string')object.content=guardRecordMember(guard,object.content,figures);return}
+  if(key==='@answer'){if(typeof object.content==='string')object.content=member(object.content);return}
   if(key===undefined||!Object.hasOwn(object,key))return
   if(rest.length){scan(object[key],rest);return}
   if((key==='name'||key==='tool'||key==='toolName')&&typeof object[key]==='string'&&guard.declaredNames?.has(object[key] as string))return
-  object[key]=guardRecordMember(guard,object[key],figures)
+  object[key]=member(object[key])
  }
  for(const path of RECORD_TEXT_PATHS)scan(record,path.split('.'))
 }
+
+/*
+ * #415: a run writes its checkpoint record again on every save, and the record carries the run's growing transcript, so a
+ * storage pass over the whole record makes each save cost in proportion to the whole run.
+ *
+ * The storage pass scans each selected member on its own: the guard's marked call on that member, with a work budget of its
+ * own. Members are not matched across one another. What one member's call depends on beyond its own value is the guard: its
+ * mode and patterns, and the labels it has emitted, because the marked call keeps a label it emitted whole and scans one it
+ * did not like any other text. The guard only ever adds to that set, and a member's own redactions add to it while the member
+ * is scanned, so the set at the start of the member's call is what decides.
+ *
+ * RecordGuardCache holds, for one writer, what the pass left of each member already scanned. It serves that again only for a
+ * member whose JSON text is identical, under the same guard (the same instance, mode and patterns) and the same records
+ * policy, and only while none of the labels the member held, unemitted when it was scanned, has been emitted since. Any
+ * change of guard or policy drops every entry. A refusal is never held. Only this package's OutputGuard is cached, since only
+ * its state is known here, and only a member that is plain JSON, whose JSON text is all the guard reads of it.
+ */
+const RECORD_GUARD_LABEL=/\[redacted: [a-z][a-z0-9-]{0,63}\]|Output refused: [a-z][a-z0-9-]{0,63}\./g
+// The cache is bounded: a member that does not fit is scanned on every pass, as before.
+const RECORD_GUARD_CACHE_ENTRIES=1<<16, RECORD_GUARD_CACHE_CHARS=16<<20
+interface RecordGuardEntry {clean?:string;figures:Record<string,number>;pending:string[];size:number}
+/** The member's JSON text where the member is plain JSON (no toJSON, undefined, non-finite or negative zero number, sparse array, class instance or symbol key), so that its text is all the guard reads of it. */
+function plainJSON(value:unknown):string|undefined{
+ let plain=true
+ try{
+  const text=JSON.stringify(value,function(this:Record<string,unknown>,key:string,held:unknown){
+   if(this[key]!==held||held===undefined||typeof held==='function'||typeof held==='symbol'||typeof held==='bigint'||typeof held==='number'&&(!Number.isFinite(held)||Object.is(held,-0)))plain=false
+   else if(held&&typeof held==='object'){const proto=Object.getPrototypeOf(held);if((Array.isArray(held)?proto!==Array.prototype:proto!==Object.prototype&&proto!==null)||Object.getOwnPropertySymbols(held).length)plain=false}
+   return held
+  })
+  return plain&&typeof text==='string'?text:undefined
+ }catch{return undefined}
+}
+const guardIdentity=(guard:OutputGuard)=>JSON.stringify([guard.mode,guard['patterns'].map(p=>[p.name,p.compiled.source,p.compiled.ignoreCase])])
+const policyIdentity=(policy:RecordsPolicy)=>JSON.stringify([policy.retainDays,policy.redactOnStore,policy.exportFormat])
+const addFigures=(figures:RecordMarker,add:Record<string,number>)=>{for(const [name,n] of Object.entries(add))figures.redactions[name]=(Object.hasOwn(figures.redactions,name)?figures.redactions[name]!:0)+n}
+export class RecordGuardCache {
+ private guard?:OutputGuard
+ private identity=''
+ private policy=''
+ private entries=new Map<string,RecordGuardEntry>()
+ private held=0
+ private used?:Set<string>
+ /** The member JSON characters this cache's passes handed the guard to scan (#415 tests read it). */
+ scanned=0
+ /** Opens one pass; false, and the pass scans every member, where redaction on store is off, the guard is not this package's output guard or a pass is open. A guard or policy other than the entries' drops them all. */
+ begin(guard:RecordGuard,policy:RecordsPolicy):boolean{
+  if(!policy.redactOnStore||!(guard instanceof OutputGuard)||this.used)return false
+  const identity=guardIdentity(guard),held=policyIdentity(policy)
+  if(this.guard!==guard||this.identity!==identity||this.policy!==held){this.guard=guard;this.identity=identity;this.policy=held;this.entries=new Map();this.held=0}
+  this.used=new Set()
+  return true
+ }
+ /** Closes the pass; a complete pass drops the entries it did not use, so the cache holds no more than the latest record's members. */
+ end(complete:boolean):void{
+  if(complete)for(const [key,entry] of this.entries)if(!this.used!.has(key)){this.held-=entry.size;this.entries.delete(key)}
+  this.used=undefined
+ }
+ /** The storage pass over one selected member, served from the cache where the entry for its JSON text still holds. */
+ member<T>(guard:RecordGuard,value:T,figures:RecordMarker):T{
+  const key=plainJSON(value),emitted=this.guard!['emittedLabels']
+  if(key===undefined)return guardRecordMember(guard,value,figures)
+  const entry=this.entries.get(key)
+  if(entry){
+   if(entry.pending.every(label=>!emitted.has(label))){
+    for(const name of Object.keys(entry.figures))emitted.add(`[redacted: ${name}]`)
+    this.used!.add(key);addFigures(figures,entry.figures)
+    return entry.clean===undefined?value:JSON.parse(entry.clean) as T
+   }
+   this.held-=entry.size;this.entries.delete(key)
+  }
+  // Read before the member's call: a label emitted during it is listed, and the next pass scans the member again.
+  const found=new Set<string>(),walk=(v:unknown):void=>{
+   if(typeof v==='string'){for(const match of v.matchAll(RECORD_GUARD_LABEL))found.add(match[0]);return}
+   if(Array.isArray(v)){for(const item of v)walk(item);return}
+   if(v&&typeof v==='object')for(const [k,item] of Object.entries(v)){walk(k);walk(item)}
+  }
+  walk(value)
+  const pending=[...found].filter(label=>!emitted.has(label)),marker:RecordMarker={redactions:{}}
+  this.scanned+=key.length
+  const clean=guardRecordMember(guard,value,marker)
+  addFigures(figures,marker.redactions)
+  const cleanText=JSON.stringify(clean),made:RecordGuardEntry={figures:marker.redactions,pending,size:key.length+64+pending.reduce((n,label)=>n+label.length,0)}
+  if(cleanText!==key){made.clean=cleanText;made.size+=cleanText.length}
+  if(this.entries.size<RECORD_GUARD_CACHE_ENTRIES&&this.held+made.size<=RECORD_GUARD_CACHE_CHARS){this.entries.set(key,made);this.held+=made.size;this.used!.add(key)}
+  return clean
+ }
+}
+
 /**
  * What the storage pass leaves of one member's value, its figures discarded (#343): value itself where redaction on store
  * is off, there is no guard or nothing matched. The pass reads the value's JSON form, as the record holds it, so a value
@@ -102,9 +192,17 @@ function nativePlanRecordFields(value:Record<string,unknown>):boolean {
  return book?.dispatches?.some(row=>row.planPause!==undefined)===true||state?.decisions?.some(row=>row.nativeInvocation!==undefined)===true
 }
 export function writeRecord<S extends RecordSchema,T extends Record<string,unknown>>(schema:S,value:T,policy:RecordsPolicy,guard?:RecordGuard,now=new Date(),keepRetainUntil?:string):T&RecordMembers<S>{
+ return writeCachedRecord(undefined,schema,value,policy,guard,now,keepRetainUntil)
+}
+/** writeRecord for a writer that saves the same record again and again (#415): the storage pass takes what cache holds of members it scanned before. */
+export function writeCachedRecord<S extends RecordSchema,T extends Record<string,unknown>>(cache:RecordGuardCache|undefined,schema:S,value:T,policy:RecordsPolicy,guard?:RecordGuard,now=new Date(),keepRetainUntil?:string):T&RecordMembers<S>{
  let record={...structuredClone(value),schema,version:(schema===CHECKPOINT_SCHEMA?((value as {principal?:unknown}).principal!==undefined?((value as {approval?:{request?:unknown}}).approval?.request!==undefined?6:4):(value as {approval?:{request?:unknown}}).approval?.request!==undefined?5:((value as {version?:number}).version===3||(value as {repeatTools?:unknown}).repeatTools!==undefined||(value as {usageBudget?:unknown;turnRoute?:unknown}).usageBudget!==undefined||(value as {turnRoute?:unknown}).turnRoute!==undefined||(value as {approval?:{runtime?:unknown}}).approval?.runtime!==undefined||taskRecordFields(value)||nativePlanRecordFields(value))?3:2):1),retainUntil:keepRetainUntil??retainUntil(policy,now)} as T&Omit<RecordMembers<S>,'digest'>
  const figures:RecordMarker={redactions:{}}
- if(policy.redactOnStore&&guard)guardRecord(record,guard,figures)
+ if(policy.redactOnStore&&guard){
+  const pass=cache?.begin(guard,policy)?cache:undefined
+  let complete=false
+  try{guardRecord(record,guard,figures,pass);complete=true}finally{pass?.end(complete)}
+ }
  Object.assign(record,{records:figures})
  return {...record,digest:recordDigest(record)}
 }

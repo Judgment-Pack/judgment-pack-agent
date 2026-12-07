@@ -677,7 +677,7 @@ func TestARecordGuardReadsAKeptApprovalText(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := MustParseJSON(string(raw))
-	if err = guardRecord(out, recordTestGuard{}, &RecordMarker{}); err != nil {
+	if err = guardRecord(out, recordTestGuard{}, &RecordMarker{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.Text(), recordTestHomePath) {
