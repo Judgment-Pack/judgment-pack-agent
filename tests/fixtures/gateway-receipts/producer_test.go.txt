@@ -12,10 +12,40 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
+
+// The live proof runs the front and the signer at engine version 58
+// (nonceLabelVersion): session labels are on (from 39) and a label of exactly
+// "agent-" and 64 lowercase hexadecimal characters is its own session id. The
+// same flow at 57, labels on and no nonce form, mints an id for that label;
+// the Agent consumers must refuse that receipt at the session check.
+const (
+	agentReceiptEngineVersion = "58"
+	agentReceiptMintedVersion = "57"
+)
+
+var agentReceiptVersionMember = regexp.MustCompile(`"engineVersion"\s*:\s*"[0-9]+"`)
+
+// connect writes the version a capture needs; the proof raises exactly that
+// one member to the version it runs at, and loads the file as the gateway does.
+func agentReceiptRaiseEngineVersion(t *testing.T, path, version string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found := agentReceiptVersionMember.FindAll(raw, -1); len(found) != 1 {
+		t.Fatalf("configuration names engineVersion %d times", len(found))
+	}
+	raw = agentReceiptVersionMember.ReplaceAll(raw, []byte(`"engineVersion":"`+version+`"`))
+	if err := os.WriteFile(path, raw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type agentReceiptPrepared struct {
 	Bin, Runtime, Credentials    string
@@ -154,7 +184,7 @@ func TestAgentConsumerReceiptPrepare(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func agentConsumerReceiptFixture(t *testing.T, prepared agentReceiptPrepared, stdio bool) map[string]any {
+func agentConsumerReceiptFixture(t *testing.T, prepared agentReceiptPrepared, stdio bool, version string) map[string]any {
 	target := newWriteStandIn(t, customerTools)
 	bindingText := customerBinding(target.URL, "")
 	owners := map[string]any{"query": map[string]string{"operation": "read", "effect": "read-external"}, "sibling": map[string]string{"operation": "read", "effect": "read-external"}}
@@ -183,19 +213,41 @@ func agentConsumerReceiptFixture(t *testing.T, prepared agentReceiptPrepared, st
 	if _, err := connect(context.Background(), req, f.host, check); err != nil {
 		t.Fatal(err)
 	}
+	agentReceiptRaiseEngineVersion(t, f.config, version)
 	cfg, bindings, err := loadEngineConfig(f.config, stubAccounts(stubUsers))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg.version != version {
+		t.Fatalf("engine version %q, want %q", cfg.version, version)
+	}
 	p := cfg.platforms[0]
-	service, signer := testService(t)
+	sources := map[string]sourceSpec{}
 	for name, spec := range deriveSources(cfg, bindings) {
 		spec = adapt(spec)
 		if err := agentReceiptValidateSpec(spec, prepared, stdio); err != nil {
 			t.Fatal(err)
 		}
-		service.sources[name] = spec
+		// From engine version 13 a source is wrapped in adapter-sandbox, which
+		// confines the adapter process and is no part of the receipt contract.
+		// As the platform's user switch is dropped, the wrapper is not run here:
+		// the adapters run as this test's user, unwrapped.
+		spec.sandbox = nil
+		sources[name] = spec
 	}
+	// The signer is built as serve builds it from this configuration: over the
+	// store, registry and authority connect wrote the capture under, with what
+	// the version gives it (labels from 39, the nonce form from 58, refusal
+	// codes, descriptor snapshots) and the adapters' prepared paths.
+	service, err := buildService(cfg.store, testSeed, cfg.authority, cfg.registry, engineServeOptions(cfg, sources, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.labels == nil || service.nonceLabels != versionAtLeast(version, nonceLabelVersion) || !service.answerCodes {
+		t.Fatalf("signer at %s: labels %v nonce %v codes %v", version, service.labels != nil, service.nonceLabels, service.answerCodes)
+	}
+	signer := httptest.NewServer(service.handler())
+	t.Cleanup(signer.Close)
 	cfg.listen = strings.TrimPrefix(signer.URL, "http://")
 	cfg.mcp = &mcpConfig{listen: "127.0.0.1:0", sessions: 128, idleSeconds: 60, concurrency: 8, callsPerMinute: 1000}
 	front, err := newMCPServer(cfg, bindings, nil, f.config)
@@ -222,7 +274,7 @@ func agentConsumerReceiptFixture(t *testing.T, prepared agentReceiptPrepared, st
 	} else {
 		approval["endpoint"] = target.URL
 	}
-	return map[string]any{"url": httpFront.URL + "/mcp", "snapshotText": string(data), "snapshotDigest": p.operationDescriptors["live"], "tool": "query", "trust": map[string]any{"publicKey": hex.EncodeToString(service.publicKey), "authority": "gateway:test", "adapter": adapter}, "approval": approval}
+	return map[string]any{"engineVersion": version, "nonceLabels": service.nonceLabels, "url": httpFront.URL + "/mcp", "snapshotText": string(data), "snapshotDigest": p.operationDescriptors["live"], "tool": "query", "trust": map[string]any{"publicKey": hex.EncodeToString(service.publicKey), "authority": cfg.authority, "adapter": adapter}, "approval": approval}
 }
 func TestAgentConsumerReceiptProducer(t *testing.T) {
 	output := os.Getenv("JP_AGENT_GATEWAY_OUTPUT")
@@ -240,8 +292,11 @@ func TestAgentConsumerReceiptProducer(t *testing.T) {
 	if err := agentReceiptValidatePrepared(prepared); err != nil {
 		t.Fatal(err)
 	}
-	fixture := agentConsumerReceiptFixture(t, prepared, false)
-	fixture["stdio"] = agentConsumerReceiptFixture(t, prepared, true)
+	fixture := agentConsumerReceiptFixture(t, prepared, false, agentReceiptEngineVersion)
+	fixture["stdio"] = agentConsumerReceiptFixture(t, prepared, true, agentReceiptEngineVersion)
+	// The front and signer one version below the nonce form: labels on, a
+	// minted session id. The consumers must refuse its receipts.
+	fixture["engine57"] = agentConsumerReceiptFixture(t, prepared, false, agentReceiptMintedVersion)
 	raw, err = json.Marshal(fixture)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +304,7 @@ func TestAgentConsumerReceiptProducer(t *testing.T) {
 	if err := os.WriteFile(output, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Log("actual remote and stdio connect/capture adapter signer and public frontend ready")
+	t.Log("actual remote and stdio connect/capture adapter signer and public frontend ready at engine version " + agentReceiptEngineVersion + ", and the remote flow at " + agentReceiptMintedVersion)
 	deadline := time.Now().Add(10 * time.Minute)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(output + ".stop"); err == nil {
@@ -277,7 +332,7 @@ func agentReceiptIdentityFixture(t *testing.T) (agentReceiptPrepared, sourceSpec
 	t.Helper()
 	dir := t.TempDir()
 	prepared := agentReceiptPrepared{Bin: filepath.Join(dir, "bin"), Runtime: filepath.Join(dir, "runtime"), Credentials: filepath.Join(dir, "credentials.json")}
-	argv := mcpServerArgv(filepath.Join(prepared.Bin, "adapter-mcp"), operation{image: "example/receipt-server:1@" + testImageDigest, tools: []string{"query"}}, filepath.Join(dir, "original.json"), "docker", "https://fixture.invalid", "--check", "--timeout=7s")
+	argv := mcpServerArgv(filepath.Join(prepared.Bin, "adapter-mcp"), operation{image: "example/receipt-server:1@" + testImageDigest, tools: []string{"query"}}, filepath.Join(dir, "original.json"), "docker", "https://fixture.invalid", "", "--check", "--timeout=7s")
 	return prepared, sourceSpec{argv: argv}
 }
 
@@ -299,7 +354,7 @@ func agentReceiptIdentityReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	remote := sourceSpec{argv: mcpServerArgv(filepath.Join(prepared.Bin, "adapter-mcp"), operation{url: "https://fixture.invalid/mcp", bearer: "SERVICE_TOKEN", headers: []string{"X-Fixture:yes"}, tools: []string{"query"}}, "original.json", "docker", "", "--check")}
+	remote := sourceSpec{argv: mcpServerArgv(filepath.Join(prepared.Bin, "adapter-mcp"), operation{url: "https://fixture.invalid/mcp", bearer: "SERVICE_TOKEN", headers: []string{"X-Fixture:yes"}, tools: []string{"query"}}, "original.json", "docker", "", "", "--check")}
 	got, err = agentReceiptAdapt(remote, prepared, false)
 	if err != nil {
 		t.Fatal(err)
@@ -384,7 +439,7 @@ func agentReceiptIdentityGuards(t *testing.T) {
 		})
 	}
 	t.Run("remote-runtime", func(t *testing.T) {
-		argv := mcpServerArgv(filepath.Join(prepared.Bin, "adapter-mcp"), operation{url: "https://fixture.invalid/mcp", tools: []string{"query"}}, prepared.Credentials, "docker", "")
+		argv := mcpServerArgv(filepath.Join(prepared.Bin, "adapter-mcp"), operation{url: "https://fixture.invalid/mcp", tools: []string{"query"}}, prepared.Credentials, "docker", "", "")
 		argv = append(argv, "--runtime="+prepared.Runtime)
 		err := agentReceiptValidateSpec(sourceSpec{argv: argv}, prepared, false)
 		if err == nil || !strings.Contains(err.Error(), "--runtime identity count") {
