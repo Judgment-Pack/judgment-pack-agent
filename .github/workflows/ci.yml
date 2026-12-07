@@ -132,7 +132,7 @@ jobs:
       # Unconditionally, before the first step that runs Node (#334): the check profile records `node`
       # only at the end of the job, so a setup-node skipped or moved later would record the pin for steps
       # that ran on the image's own Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.dev.outputs.node }}
       # The Go release is the manifest's (toolchains.go.version), not a pin here. The Go module's
@@ -273,7 +273,7 @@ jobs:
           steps = [row["name"] for row in m["checks"]] + (["parity"] if "parity" in m else [])
           print("others=" + ",".join(name for name in steps if name != os.environ["RACE_STEP"]))
           PY
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.dev.outputs.node }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
