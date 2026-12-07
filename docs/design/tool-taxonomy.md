@@ -51,5 +51,8 @@ producer fixture is `tests/fixtures/gateway-receipts/producer_test.go.txt`, over
 Gateway checkout and compiled as a test binary. Set `JP_AGENT_GATEWAY_OUTPUT` to its disposable
 output file, run only TestAgentConsumerReceiptProducer, then set `JP_AGENT_GATEWAY_FIXTURE` to
 that file for the TS/Go receipt tests. The fixture uses actual connect/capture, executable adapter,
-signer and public MCP frontend with disposable local targets. Its stop file is output + ".stop";
+signer and public MCP frontend with disposable local targets, at engine version 58 with session
+labels on, so the receipt's session is the library's own `agent-` value; the fixture's remote flow
+at engine version 57, which mints an id for the label, is refused at the session check by both
+consumers, and a reused value is refused either way. Its stop file is output + ".stop";
 it also has a ten-minute lifetime. This test route is distinct from synthetic cryptographic vectors.

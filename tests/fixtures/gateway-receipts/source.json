@@ -1,6 +1,6 @@
 {
   "version": 1,
   "repository": "Judgment-Pack/judgment-pack-gateway",
-  "commit": "55e2d150b7e96d1dcc3f36479ae5fa447c532709",
-  "status": "immutable reviewed producer with green exact-head CI verified by coordinator"
+  "commit": "f8a73861a87905c7f4976dfbee707fd49b4076c4",
+  "status": "immutable producer head of gateway pull request 715, engine version 58 nonce labels, not yet merged; repin to its merge commit on gateway main"
 }
