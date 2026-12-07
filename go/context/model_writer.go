@@ -108,7 +108,14 @@ func finishDurableModel(ctx context.Context, binding *RunBinding, handle *modelC
 			}
 		}
 	} else {
-		w.dispatchClosed.Store(true)
+		// The call failed and nothing says what became of it, so dispatch closes: nothing after it is committed or
+		// dispatched. The run still reports why. The failure the row now holds is the closing cause, and the run's
+		// own failure event and end are answered with it (closed) instead of with a storage failure for a commit
+		// that was refused on purpose (#407). A stop or a cancellation that closed dispatch first stays what it was,
+		// and so does a cancelled outcome: neither is a failure to report.
+		if first := !w.dispatchClosed.Swap(true); first && w.closure == nil && recorded != nil && !failure.IsCancelled(outcome) {
+			w.closure = &failure.RecordedError{Failure: *recorded, Cause: outcome}
+		}
 	}
 	return nil
 }

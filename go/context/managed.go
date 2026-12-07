@@ -454,6 +454,10 @@ func currentEvents(events []contract.RunEvent) []contract.RunEvent {
 	}
 	return events
 }
+
+// persist writes the events through the run's writer. A commit the writer refuses ends the run: the failure it
+// refused with, and the end. A closed writer refuses with the failure that closed dispatch (RunWriter.closed), so
+// a model call's own failure reaches the host as itself and not as a storage failure (#407).
 func (b *Boundary) persist(events []contract.RunEvent) ([]contract.RunEvent, bool) {
 	output, err := b.run.Context.PersistEvents(events)
 	if err != nil {
