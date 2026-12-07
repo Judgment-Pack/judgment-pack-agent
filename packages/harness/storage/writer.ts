@@ -30,7 +30,7 @@ import {approvalNotShown,readApprovalDecision,readExecution,type ExecutionCheckp
 import {carriesApprovalContinuation} from '../toolSources'
 import {mutateCheckpoint} from '../execution/mutation'
 import {writeRunEvent,checkRecord,checkRecordVersion,readRunEvent} from '../recordReader'
-import {CHECKPOINT_SCHEMA,recordDigest,recordedForm,sha256,writeRecord,validRecord,type RecordGuard,type RecordsPolicy} from '../records'
+import {CHECKPOINT_SCHEMA,RecordGuardCache,recordDigest,recordedForm,sha256,writeCachedRecord,writeRecord,validRecord,type RecordGuard,type RecordsPolicy} from '../records'
 import {receiptAdmission} from '../toolSources'
 import type {AssistantEvent,EngineSession,McpToolResult,HostTool} from '../engine'
 import {checkpointCallbackRunStore,type RunStore,type RunHead} from './run'
@@ -241,6 +241,8 @@ export class RunWriter {
  private root?:()=>ExecutionCheckpoint
  private policy?:RecordsPolicy
  private guard?:()=>RecordGuard|undefined
+ /** What this writer's saves' storage passes left of members scanned before (#415). */
+ private readonly recordCache=new RecordGuardCache()
  private latest?:ExecutionCheckpoint
  private readonly models=new WeakMap<object,{binding:DurableBinding;claim:DurableDispatch}>()
  private readonly planDelivery=new Map<AssistantEvent,{scope:string;bytes:string}>()
@@ -629,7 +631,7 @@ export class RunWriter {
   const projected=this.decorate(owned);if(this.budget)mutateCheckpoint(projected,{version:3,usageBudget:this.budget.snapshot()});if(projected.handoff)delete this.book.pendingHandoff;if(this.book.pendingHandoff&&!this.dispatchClosed&&!this.repeatTools?.executions.find(row=>row.execution===projected.id)?.stopped)mutateCheckpoint(projected,{status:'running'});mutateCheckpoint(projected,{durable:structuredClone(this.book)})
   const retained=retainedCheckpoint(projected,true,policy)
   const before=canonicalJSON(projected.durable)
-  const saved=writeRecord(CHECKPOINT_SCHEMA,{...projected},policy,this.guard?.(),new Date(),state.retainUntil)
+  const saved=writeCachedRecord(this.recordCache,CHECKPOINT_SCHEMA,{...projected},policy,this.guard?.(),new Date(),state.retainUntil)
   if(retainedCheckpoint(saved,false)!==retained)throw new ContinuationNotRecoverable()
   if(state.planState&&(canonicalJSON(saved.plan)!==canonicalJSON(state.plan)||canonicalJSON(saved.planState)!==canonicalJSON(projected.planState)))throw new ContinuationNotRecoverable()
   if(this.budget&&canonicalJSON(saved.usageBudget)!==canonicalJSON(projected.usageBudget))throw new ContinuationNotRecoverable()

@@ -429,6 +429,7 @@ $pkg/storage/goalConformance.ts
 $pkg/storage/goalConformance.test.ts
 $pkg/storage/goalFence.test.ts
 $pkg/storage/startRefusal.test.ts
+$pkg/recordGuardCache.test.ts
 EOF
 }
 

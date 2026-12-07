@@ -86,7 +86,7 @@ var recordTextPaths = []string{
 	"context.entries.*.value.@assistant.@answer", "context.entries.@draft.value.text", "context.entries.@draft.value.unknowns",
 }
 
-func guardRecord(out *Value, guard RecordGuard, figures *RecordMarker) error {
+func guardRecord(out *Value, guard RecordGuard, figures *RecordMarker, cache *recordGuardCache) error {
 	var scan func(*Value, []string) error
 	scan = func(node *Value, path []string) error {
 		if node == nil || len(path) == 0 {
@@ -128,7 +128,7 @@ func guardRecord(out *Value, guard RecordGuard, figures *RecordMarker) error {
 		if names, ok := guard.(interface{ DeclaredName(string) bool }); ok && (key == "name" || key == "tool" || key == "toolName") && names.DeclaredName(value.Str()) {
 			return nil
 		}
-		clean, err := guardRecordMember(guard, value.JSON(), figures)
+		clean, err := cache.member(guard, value.JSON(), figures)
 		if err != nil {
 			return err
 		}
@@ -169,6 +169,12 @@ func recordedForm(policy RecordsPolicy, guard RecordGuard, raw json.RawMessage) 
 }
 
 func WriteRecord(schema string, value *Value, policy RecordsPolicy, guard RecordGuard, now time.Time, keep string) (*Value, error) {
+	return writeRecord(schema, value, policy, guard, now, keep, nil)
+}
+
+// writeRecord is WriteRecord for a writer that saves the same record again and again (#415): the storage pass
+// takes what cache holds of members it scanned before (record_guard_cache.go). A nil cache scans every member.
+func writeRecord(schema string, value *Value, policy RecordsPolicy, guard RecordGuard, now time.Time, keep string, cache *recordGuardCache) (*Value, error) {
 	out := value.Clone()
 	version := 1
 	if schema == CheckpointSchema {
@@ -191,7 +197,15 @@ func WriteRecord(schema string, value *Value, policy RecordsPolicy, guard Record
 	out.Set("retainUntil", String(keep))
 	figures := &RecordMarker{Redactions: map[string]int64{}}
 	if policy.RedactOnStore && guard != nil {
-		if err := guardRecord(out, guard, figures); err != nil {
+		var pass *recordGuardCache
+		if cache.begin(guard, policy) {
+			pass = cache
+		}
+		err := guardRecord(out, guard, figures, pass)
+		if pass != nil {
+			pass.end(err == nil)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
