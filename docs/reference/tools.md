@@ -76,8 +76,12 @@ From gateway v0.45.0 a receipt's `acquisition` carries `descriptorProvenance`, `
 | `descriptor-pair-not-run` | Its capture is approved but is not the run's. |
 | `descriptor-run-not-approved` | The run's own capture is not among its binding's `approved`. This is the host's error: `gatewayTrustProblem` (`GatewayTrustProblem`) returns this string, a source declared with the trust is refused, and a direct verification is refused with it before the response is read. |
 | `descriptor-binding-not-pinned` | The pin holds no entry for the binding the call's source is approved under, though it holds entries for others. |
+| `descriptor-statement-differs` | The binding's entry is marked `customer` and the receipt's statement is not the customer statement of this call: the call, the approved binding reference and the run capture's snapshot. |
+| `descriptor-statement-customer` | The receipt's statement is the customer statement of this call and the binding's entry is not marked `customer`. This is the host's error: mark the entry. |
 
-A pin is malformed, and `gatewayTrustProblem` refuses the trust, where it names no binding, a binding name is not of the gateway's form, an entry has no approved capture or more than four, or the same one twice, a capture is not of its form or names another binding, or `run` is missing. In Go a nil `Descriptors` is no pin and an empty non-nil one is malformed.
+- **A customer binding.** For a customer binding with a pinned descriptor snapshot, the gateway's MCP adapter states a call as `{tool, arguments, binding, descriptorSnapshot}`, not as `{tool, arguments}`, and the receipt commits to that statement. Mark that binding's entry `customer: true` (Go: `Customer: true`). Its receipts then verify only where the statement is the one over the call, the approved binding reference (`descriptorApproval.binding`) and the run capture's snapshot; every other binding's verify only where it is the one over the call alone. The form is the entry's choice, never the receipt's, and a receipt is never accepted under the other form. A customer binding's receipt therefore verifies only under a trust with `descriptors`. The two statement reasons are given after the others.
+
+A pin is malformed, and `gatewayTrustProblem` refuses the trust, where it names no binding, a binding name is not of the gateway's form, an entry has no approved capture or more than four, or the same one twice, a capture is not of its form or names another binding, or `run` is missing, or, in TypeScript, `customer` is not a boolean or the entry holds another member. In Go a nil `Descriptors` is no pin and an empty non-nil one is malformed.
 
 ## Runtime tools
 

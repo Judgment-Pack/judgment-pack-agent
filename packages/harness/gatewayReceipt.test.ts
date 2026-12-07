@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {describe,it,expect} from 'vitest'
-import {createHash,createPrivateKey,createPublicKey,sign} from 'node:crypto'
+import {createHash,createPrivateKey,createPublicKey,randomBytes,sign,verify as verifySignature} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {request} from 'node:http'
 import vector from '../../contract/testdata/taxonomy/gateway-receipt-v3.json'
@@ -121,7 +121,7 @@ describe('Gateway v3 signed acquisition consumer',()=>{
  })
 })
 
-interface LiveFixture {url:string;snapshotText:string;snapshotDigest:string;tool:string;trust:GatewayReceiptTrust;approval:DescriptorApproval;stdio?:LiveFixture}
+interface LiveFixture {url:string;snapshotText:string;snapshotDigest:string;tool:string;trust:GatewayReceiptTrust;approval:DescriptorApproval;stdio?:LiveFixture;engineVersion?:string;nonceLabels?:boolean;engine57?:LiveFixture}
 function rpc(url:string,body:unknown,transport=''):Promise<{body:Record<string,unknown>;transport:string}>{return new Promise((resolve,reject)=>{const req=request(url,{method:'POST',headers:{'content-type':'application/json',...(transport?{'Mcp-Session-Id':transport}:{})}},res=>{const chunks:Buffer[]=[];let n=0;res.on('data',(b:Buffer)=>{n+=b.length;if(n>4*GATEWAY_RECEIPT_ENVELOPE_BYTES){req.destroy(Error('oversized frontend'));return}chunks.push(b)});res.on('end',()=>{try{if(res.statusCode!==200&&res.statusCode!==202)throw Error('frontend status '+res.statusCode+': '+Buffer.concat(chunks));resolve({body:n?JSON.parse(Buffer.concat(chunks).toString()):{},transport:String(res.headers['mcp-session-id']??transport)})}catch(e){reject(e)}})});req.on('error',reject);req.setTimeout(3000,()=>req.destroy(Error('frontend timeout')));req.end(JSON.stringify(body))})}
 async function callProducer(f:LiveFixture,args:Record<string,unknown>,session=''):Promise<McpToolResult>{const init=await rpc(f.url,{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'agent-receipt-test',version:'1'}}});await rpc(f.url,{jsonrpc:'2.0',method:'notifications/initialized'},init.transport);const out=await rpc(f.url,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:f.approval.platform+'.'+f.tool,arguments:args,...(session?{_meta:{'io.judgment-pack/session':session}}:{})}},init.transport);return out.body.result as McpToolResult}
 async function liveGate(f:LiveFixture,run:HostTool['execute'],bounds=CONTEXT_DEFAULTS){
@@ -156,6 +156,50 @@ it.skipIf(!process.env.JP_AGENT_GATEWAY_FIXTURE)('refuses actual producer concur
  const concurrent=await liveGate(f,run),held:McpToolResult[]=[],sessions:string[]=[];let arrivals=0;let release!:()=>void;const both=new Promise<void>(resolve=>{release=resolve})
  const outcomes=await Promise.allSettled([0,1].map(i=>concurrent.gate.call(concurrent.tool,{id:7},parent,async(args,bounded)=>{const invocation=gatewayExecutionContext(bounded)!;sessions[i]=invocation.receiptSession;held[i]=await callProducer(f,args,invocation.receiptSession);if(++arrivals===2)release();await both;return held[1-i]!})))
  expect(sessions[0]).not.toBe(sessions[1]);for(const outcome of outcomes){expect(outcome.status).toBe('rejected');expect((outcome as PromiseRejectedResult).reason).toMatchObject({failure:{code:'tool-failed',outcome:'unknown'}})}
+})
+
+// The live proof runs at engine version 58, session labels on: a label of exactly "agent-" and 64 lowercase
+// hexadecimal characters is its own session's id, so the library's per-call value is the receipt's session.
+const liveFixtures=()=>JSON.parse(readFileSync(process.env.JP_AGENT_GATEWAY_FIXTURE!,'utf8')) as LiveFixture
+const receiptValue=()=>'agent-'+randomBytes(32).toString('hex')
+const liveEnvelope=(raw:McpToolResult)=>{const part=raw.content?.[0];if(!part||part.type!=='text'||typeof part.text!=='string')throw Error('actual producer text answer missing');return JSON.parse(part.text) as {session?:string;receipt?:Record<string,unknown>;code?:string}}
+const verifyLive=(f:LiveFixture,raw:McpToolResult,session:string)=>verifyGatewayResult(raw,f.trust,f.approval,bytes(f.snapshotText),f.tool,{id:7},{receiptSession:session},GATEWAY_RECEIPT_ENVELOPE_BYTES,signal())
+// A receipt refused for its session was not refused for a signature that does not hold: checked by the test's own canonicalization.
+const signedByPin=(f:LiveFixture,receipt:Record<string,unknown>)=>{const {signature,...unsigned}=receipt as {signature:string};return verifySignature(null,Buffer.from('judgment-pack-gateway/receipt/3:'+canon(unsigned)),createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(f.trust.publicKey,'hex')]),format:'der',type:'spki'}),Buffer.from(signature,'hex'))}
+it.skipIf(!process.env.JP_AGENT_GATEWAY_FIXTURE)('runs the actual producer at engine version 58, with its engine 57 flow one version below',()=>{
+ const f=liveFixtures();expect(f.stdio).toBeDefined();expect(f.engine57).toBeDefined()
+ for(const live of [f,f.stdio!]){expect(live.engineVersion).toBe('58');expect(live.nonceLabels).toBe(true)}
+ expect(f.engine57!.engineVersion).toBe('57');expect(f.engine57!.nonceLabels).toBe(false)
+})
+it.skipIf(!process.env.JP_AGENT_GATEWAY_FIXTURE)('a receipt from the front at engine version 58 carries the library\'s own agent- value as its session, and verifies',async()=>{
+ const f=liveFixtures();expect(f.stdio).toBeDefined()
+ for(const live of [f,f.stdio!]){const value=receiptValue();const raw=await callProducer(live,{id:7},value);expect(raw.isError).not.toBe(true)
+  const envelope=liveEnvelope(raw)
+  expect(envelope.session).toBe(value);expect(envelope.receipt?.sessionId).toBe(value);expect(envelope.receipt?.callIndex).toBe(0)
+  await expect(verifyLive(live,raw,value)).resolves.toBeDefined()
+ }
+})
+it.skipIf(!process.env.JP_AGENT_GATEWAY_FIXTURE)('refuses a receipt from the front at engine version 57, which mints an id for the label, at the session check',async()=>{
+ const f=liveFixtures().engine57;expect(f).toBeDefined()
+ const value=receiptValue(),raw=await callProducer(f!,{id:7},value);expect(raw.isError).not.toBe(true)
+ const envelope=liveEnvelope(raw),receipt=envelope.receipt!
+ // the envelope echoes the name the caller gave; the receipt signs the minted id
+ expect(receipt.sessionId).toMatch(/^[0-9a-f]{32}$/);expect(receipt.sessionId).not.toBe(value);expect(envelope.session).toBe(value);expect(receipt.callIndex).toBe(0)
+ expect(signedByPin(f!,receipt)).toBe(true)
+ await expect(verifyLive(f!,raw,value)).rejects.toThrow('receipt is not this invocation')
+ const {gate,tool}=await liveGate(f!,async(args,bounded)=>callProducer(f!,args,gatewayExecutionContext(bounded!)!.receiptSession))
+ await expect(gate.call(tool,{id:7},signal(),tool.execute)).rejects.toThrow('receipt verification failed')
+})
+it.skipIf(!process.env.JP_AGENT_GATEWAY_FIXTURE)('refuses a second call naming an agent- value already used, whether the gateway answers call 1 or session_refused',async()=>{
+ const f=liveFixtures();expect(f.stdio).toBeDefined()
+ for(const live of [f,f.stdio!]){const value=receiptValue()
+  const first=await callProducer(live,{id:7},value);expect(first.isError).not.toBe(true);await expect(verifyLive(live,first,value)).resolves.toBeDefined()
+  const second=await callProducer(live,{id:7},value),answer=liveEnvelope(second)
+  if(second.isError===true)expect(answer.code).toBe('session_refused')
+  else{expect(answer.session).toBe(value);expect(answer.receipt?.sessionId).toBe(value);expect(answer.receipt?.callIndex).toBe(1);expect(signedByPin(live,answer.receipt!)).toBe(true)}
+  await expect(verifyLive(live,second,value)).rejects.toThrow()
+  if(second.isError!==true)await expect(verifyLive(live,second,value)).rejects.toThrow('receipt is not this invocation')
+ }
 })
 
 describe('a pinned gateway source under a chain bound to one scope identifier (RFC 0030 §2)',()=>{

@@ -35,6 +35,14 @@ const (
 	// ones. This is the host's error: GatewayTrustProblem gives it, and VerifyGatewayResult refuses
 	// with it before it reads the response.
 	GatewayDescriptorRunNotApproved = "descriptor-run-not-approved"
+	// GatewayDescriptorStatementDiffers: the binding's pin is marked Customer and the receipt's
+	// statement is not the customer statement of this call: the call, the approved binding
+	// reference and the run capture's snapshot.
+	GatewayDescriptorStatementDiffers = "descriptor-statement-differs"
+	// GatewayDescriptorStatementCustomer: the receipt's statement is the customer statement of
+	// this call, and the binding's pin is not marked Customer. This is the host's error: the pin
+	// must say so before such a receipt verifies.
+	GatewayDescriptorStatementCustomer = "descriptor-statement-customer"
 )
 
 // GatewayDescriptorPair is a descriptor capture as a receipt's acquisition.descriptorProvenance
@@ -51,9 +59,12 @@ type GatewayDescriptorPair struct {
 // GatewayDescriptorPin is one binding's pin: Approved, the captures the host approved (1 to
 // GatewayDescriptorPairsPerBinding, distinct), and Run, the one the run started under, which must
 // be among them. Every capture's binding reference names the binding the pin is held under.
+// Customer says the binding's source is a customer binding with a pinned descriptor snapshot: its
+// receipts carry the customer statement, and only that one verifies.
 type GatewayDescriptorPin struct {
 	Approved []GatewayDescriptorPair `json:"approved"`
 	Run      GatewayDescriptorPair   `json:"run"`
+	Customer bool                    `json:"customer,omitempty"`
 }
 
 // GatewayDescriptorRefusal is VerifyGatewayResult's error where the trust's descriptor pin refuses:
@@ -165,6 +176,39 @@ func gatewayDescriptorRefusal(pin map[string]GatewayDescriptorPin, approvedBindi
 		return GatewayDescriptorPairNotRun
 	}
 	return ""
+}
+
+// gatewayStatementRefusal reads a receipt's statement commitment, got, for call ({tool, arguments})
+// under the binding reference approvedBinding. ok is false where the receipt is refused with no
+// reason of the pin's: a statement that is not the expected form's, with nothing more to say. A
+// reason is a descriptor refusal the caller gives after the pin's other checks; "" with ok accepts.
+//
+// The expected form is the pin's alone: the customer form, over call, approvedBinding and the run
+// capture's snapshot, where the binding's entry is marked Customer; call otherwise. The other form
+// is computed only for a pinned binding and only to name the refusal, never to accept.
+func gatewayStatementRefusal(pin map[string]GatewayDescriptorPin, approvedBinding string, call map[string]any, salt, got any) (reason string, ok bool) {
+	name, _, _ := strings.Cut(approvedBinding, "@")
+	entry, pinned := pin[name]
+	plain, err := gatewayCommitment(salt, "statement:", descriptorCanonical(call))
+	if err != nil {
+		return "", false
+	}
+	if !pinned {
+		return "", got == plain
+	}
+	customer, err := gatewayCommitment(salt, "statement:", descriptorCanonical(map[string]any{"tool": call["tool"], "arguments": call["arguments"], "binding": approvedBinding, "descriptorSnapshot": entry.Run.Snapshot}))
+	if err != nil {
+		return "", false
+	}
+	switch {
+	case entry.Customer && got == customer, !entry.Customer && got == plain:
+		return "", true
+	case entry.Customer:
+		return GatewayDescriptorStatementDiffers, true
+	case got == customer:
+		return GatewayDescriptorStatementCustomer, true
+	}
+	return "", false
 }
 
 // cloneGatewayDescriptors is the package's own copy of a declared pin.

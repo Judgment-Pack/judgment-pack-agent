@@ -32,6 +32,12 @@ const GatewayReceiptEnvelopeBytes = (8 << 20) + 4096
 // while the pin holds entries for others. A failing receipt is refused with a
 // GatewayDescriptorRefusal, after its signature and key verified. A nil Descriptors reads no
 // provenance, as before; an empty non-nil one is malformed.
+//
+// A pin marked Customer says its binding's source is a customer binding with a pinned descriptor
+// snapshot, whose statement the gateway makes over the call, the binding reference and the
+// snapshot's digest (#401). Its receipts verify only with that statement, over
+// DescriptorApproval.Binding and the run capture's snapshot; any other binding's verify only with
+// the statement over the call alone.
 type GatewayReceiptTrust struct {
 	PublicKey   string                                                  `json:"publicKey"`
 	Alg         string                                                  `json:"alg,omitempty"`
@@ -218,8 +224,11 @@ func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayRece
 	if pin := trust.Adapter; pin != nil && (name != pin.Name || version != pin.Version || digest != pin.Digest) {
 		return fail()
 	}
-	statement, err := gatewayCommitment(salts["statement"], "statement:", descriptorCanonical(call))
-	if err != nil || acquisition["statement"] != statement {
+	// The statement's form is chosen by the trust, never by the receipt: the customer form where
+	// the approved binding's pin is marked Customer, the call alone otherwise. The other form is
+	// computed only to name a refusal, and that reason is given last, with the pin's others.
+	statementReason, ok := gatewayStatementRefusal(trust.Descriptors, approval.Binding, call, salts["statement"], acquisition["statement"])
+	if !ok {
 		return fail()
 	}
 	if approval.Endpoint != nil {
@@ -240,6 +249,9 @@ func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayRece
 	// else, its signature and key first, is never given a provenance reason.
 	if reason := gatewayDescriptorRefusal(trust.Descriptors, approval.Binding, acquisition); reason != "" {
 		return ToolResult{}, "", &GatewayDescriptorRefusal{Reason: reason}
+	}
+	if statementReason != "" {
+		return ToolResult{}, "", &GatewayDescriptorRefusal{Reason: statementReason}
 	}
 	// Parse original signed artifact bytes, without replacing numeric lexemes through float64.
 	artifactValue, err := ParseJSON([]byte(descriptorCanonical(artifact)))
