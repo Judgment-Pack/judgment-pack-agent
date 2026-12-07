@@ -1418,6 +1418,29 @@ bound, the deadlines and the stripping of reflected credentials stay the relay's
 the browser engines `memoryFor` is one extra round trip to the server before the first model
 request, and the recalled text passes through the page.
 
+### The host persona and the built-in tool offer (agent#412, agent#413)
+
+A conversation run (`allowConversation` without a `purpose`) opens with the Desk's persona, `CONVERSATION_SYSTEM`.
+Two run options let a host whose assistant does something else change what a conversation run opens with, in
+both languages and under the same names. Both are closed sets read before the first request: a value outside the
+set ends the run with a `configuration` failure and nothing is sent.
+
+- **`persona`** (Go `Run.Persona`, TypeScript `persona`). Absent is today's persona. `host` replaces the persona
+  line with one short neutral sentence (`HOST_SYSTEM`) that says only that the assistant answers the person's
+  request using the host's instructions and tools. Everything after it is the run's as before: the data rule
+  (`DATA_RULE`, byte for byte), the language instructions, the execution paragraph and the order of the layers. The
+  host's identity and rules reach the model only through `projectInstructions()`, framed as instructions to
+  follow where they do not contradict the rules above them. A host never supplies free-form system text. A
+  `purpose` run keeps its own system text, and a delegated child inherits the persona.
+- **`leaveOutTools`** (Go `Run.LeaveOutTools`, TypeScript `leaveOutTools`). Names built-in tool families the run
+  does not offer: `edits` (`propose_edit`, `propose_delete`, `propose_insert`, `undo_edit`), `remember`, `review`
+  (`request_review`), `plan` (`update_plan`, `complete_plan_step`) and `budget` (`request_budget_increase`). A tool
+  left out is not in the offer and is not in the run's tools at all, so a call to it is refused as an unoffered
+  tool before anything runs (the gate refuses it again behind that). Leaving out `plan` also leaves out the
+  `TASK EXECUTION` paragraph (`EXECUTION_INSTRUCTIONS`), from the stable system text and from the guidance. Without
+  `budget`, a run that reaches its request limit pauses as it does when an increase is refused: `budget_paused`,
+  then `end`. With nothing left out the offer and the system text are byte for byte as before.
+
 ## The chat-scoped context
 
 `tool-result.json`, `$defs/turnIndex` and `$defs/readCacheKey`; `checkpoint.json`'s `context`; the

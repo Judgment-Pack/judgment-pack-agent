@@ -253,7 +253,11 @@ export class ExecutionController {
   this.requestCap=requests;this.mutate({requestCap:requests,limit:requests})
  }
  /** The instructions and the state together, as an agent's prompt carries them. */
- guidance(){return EXECUTION_INSTRUCTIONS+'\n'+this.requestState()}
+ /** Set where the run left the plan family out (agent#413): the TASK EXECUTION paragraph is then in neither the system text nor the guidance. */
+ planLeftOut=false
+ guidance(){return this.planLeftOut?this.requestState():EXECUTION_INSTRUCTIONS+'\n'+this.requestState()}
+ /** What a model loop appends to its instructions for the stable system text: a line break and EXECUTION_INSTRUCTIONS, or nothing where the plan family is left out. */
+ stableInstructions(){return this.planLeftOut?'':'\n'+EXECUTION_INSTRUCTIONS}
  /** The part of the guidance that changes between requests: the repetition note, the request
   * counters, the plan, the operations index. A model loop sends it after the history, at the end
   * of every request, and EXECUTION_INSTRUCTIONS once in its stable system text. */

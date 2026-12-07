@@ -259,6 +259,19 @@ export interface AssistantSession {
   testPrompt: string
   /** Permit a prose-only clarification; proposals still require the same explicit fenced envelope. */
   allowConversation?: boolean
+  /**
+   * The persona a conversation run opens with (agent#412): absent is the Desk's own and `'host'` a short neutral
+   * line, for a host whose assistant does something else. The host's identity and rules go in `projectInstructions`;
+   * the data rule and the layers are unchanged. A delegated child inherits it. Any other value is refused at open.
+   */
+  persona?: import('./engines/contract').Persona
+  /**
+   * Built-in tool families the run does not offer (agent#413): `edits`, `remember`, `review`, `plan`, `budget`. A call to
+   * a tool left out is refused as an unoffered one; `plan` also leaves out the TASK EXECUTION paragraph, and without
+   * `budget` a run at its request limit pauses as it does when an increase is refused. Unknown names are refused at
+   * open; nothing named is today's offer.
+   */
+  leaveOutTools?: readonly import('./engines/contract').ToolFamily[]
   /** Optional presentation events; adapters without them still deliver final messages. */
   interactive?: boolean
   /**
@@ -450,7 +463,7 @@ export type EngineSession = AssistantSession | AgentAssistantSession
  */
 type RequestBoundary = {readonly [requestSessionBoundary]:'resolved'}
 /** Only these operational inputs survive admission; future host members stay absent. */
-export type RequestOperations = Pick<AssistantSession,'input'|'prompt'|'testPrompt'|'purpose'|'replyLanguage'|'allowConversation'|'interactive'|'callTool'|'signal'> & {
+export type RequestOperations = Pick<AssistantSession,'input'|'prompt'|'testPrompt'|'purpose'|'replyLanguage'|'allowConversation'|'persona'|'interactive'|'callTool'|'signal'> & {
  context?:Pick<import('./context/session').ContextInput,'currentRequest'|'currentState'|'phase'|'objective'|'artifactProposals'>
 }
 export interface RequestValueView {
