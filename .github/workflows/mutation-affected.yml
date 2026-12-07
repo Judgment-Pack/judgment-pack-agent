@@ -97,7 +97,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.parts != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A whole-table plan's part is one of the full table's 28 shards, which take about 60 minutes and up to
+    # 90 on the slowest runners; mutation.yml gives each 120. Ten-minute parts finish far inside it.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       # The plan runs 20 jobs at a time for the whole organization: 14 parts of the affected rows leave the
@@ -141,7 +143,7 @@ jobs:
           # A row's run is bounded at 1500 s, as in the full table's shards (docs/ci-evidence.md).
           node packages/harness/scripts/mutation-check.mjs --affected "$BASE" --part "$PART/$PARTS" --timeout 1500
           # Past half the job's limit the costs are out of date: record them again (docs/ci-evidence.md).
-          if [ "$SECONDS" -gt 1800 ]; then echo "::warning::part $PART of $PARTS took ${SECONDS}s, past half its 60-minute limit"; fi
+          if [ "$SECONDS" -gt 5400 ]; then echo "::warning::part $PART of $PARTS took ${SECONDS}s, past three quarters of its 120-minute limit"; fi
 
   # The fixed name a required check can name. always(), so that a cancelled or failed plan or part makes this
   # job fail rather than be skipped, which a required check would count as passing.
