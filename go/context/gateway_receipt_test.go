@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -224,6 +225,13 @@ type liveReceiptFixture struct {
 	Trust                                   GatewayReceiptTrust
 	Approval                                DescriptorApproval
 	Stdio                                   *liveReceiptFixture
+	// EngineVersion is the engine version the producer ran this front and its
+	// signer at, and NonceLabels whether that signer reads a label of the nonce
+	// form as its own session id; Engine57 is the same flow one version below,
+	// where the signer mints an id for such a label.
+	EngineVersion string
+	NonceLabels   bool
+	Engine57      *liveReceiptFixture
 }
 
 func liveReceipt(t *testing.T) liveReceiptFixture {
@@ -500,5 +508,188 @@ func TestGatewayReceiptSnapshotGuardAndRestoredAction(t *testing.T) {
 	record := contract.CheckpointApproval{Name: offered.Name, Source: entry.Record, CallID: "restored", State: "approved"}
 	if _, ran, err := gate.Approved(context.Background(), record, offered.Execute); err != nil || ran || calls != 0 {
 		t.Fatal("approved acquisition-only action reached executor", err, ran, calls)
+	}
+}
+
+// The live proof runs at engine version 58, session labels on: a label of
+// exactly "agent-" and 64 lowercase hexadecimal characters is its own session's
+// id, so the library's per-call value is the receipt's session. A producer
+// that ran lower would mint an id for the label, and every receipt would be
+// refused, as at engine versions 39 to 57.
+func TestGatewayReceiptActualProducerRunsAtEngineVersion58(t *testing.T) {
+	fixtures := liveReceipt(t)
+	if fixtures.Stdio == nil || fixtures.Engine57 == nil {
+		t.Fatal("actual producer fixture missing its stdio or engine 57 flow")
+	}
+	for name, v := range map[string]liveReceiptFixture{"remote": fixtures, "stdio": *fixtures.Stdio} {
+		if v.EngineVersion != "58" || !v.NonceLabels {
+			t.Fatalf("%s producer at engine version %q, nonce labels %v", name, v.EngineVersion, v.NonceLabels)
+		}
+	}
+	if fixtures.Engine57.EngineVersion != "57" || fixtures.Engine57.NonceLabels {
+		t.Fatalf("the engine 57 flow is at %q, nonce labels %v", fixtures.Engine57.EngineVersion, fixtures.Engine57.NonceLabels)
+	}
+}
+
+// receiptValue is a value of the form the library draws for one call.
+func receiptValue(t *testing.T) string {
+	t.Helper()
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	return "agent-" + hex.EncodeToString(nonce)
+}
+
+// liveAnswer is what the front answered to one call naming session: its text
+// as a JSON object, and whether it answered an error.
+func liveAnswer(t *testing.T, v liveReceiptFixture, session string) (ToolResult, map[string]any, bool) {
+	t.Helper()
+	raw, err := callLiveGateway(context.Background(), v, json.RawMessage(`{"id":7}`), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Content) != 1 {
+		t.Fatalf("the front answered %d content parts", len(raw.Content))
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw.Content[0].Text()), &body); err != nil {
+		t.Fatalf("the front's answer is not a JSON object: %.200s", raw.Content[0].Text())
+	}
+	return raw, body, raw.IsError != nil && *raw.IsError
+}
+
+func verifyLive(v liveReceiptFixture, raw ToolResult, session string) error {
+	_, _, err := VerifyGatewayResult(context.Background(), raw, &v.Trust, &v.Approval, []byte(v.SnapshotText), v.Tool, json.RawMessage(`{"id":7}`), GatewayExecutionContext{session}, GatewayReceiptEnvelopeBytes)
+	return err
+}
+
+// receiptSignedByPin is whether receipt's signature holds under the pinned key,
+// by the test's own canonicalization: a receipt refused for its session was not
+// refused for a signature that does not hold.
+func receiptSignedByPin(t *testing.T, v liveReceiptFixture, receipt map[string]any) bool {
+	t.Helper()
+	pub, err := hex.DecodeString(v.Trust.PublicKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		t.Fatal("the pinned key is not an Ed25519 key", err)
+	}
+	signature, err := hex.DecodeString(receipt["signature"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsigned := map[string]any{}
+	for k, member := range receipt {
+		if k != "signature" {
+			unsigned[k] = member
+		}
+	}
+	return ed25519.Verify(pub, append([]byte("judgment-pack-gateway/receipt/3:"), receiptJSON(unsigned)...), signature)
+}
+
+// (a) At engine version 58 the front's receipt carries the library's own value
+// as its session, at call 0, and both the envelope and the receipt name it.
+func TestGatewayReceiptActualProducerSessionIsTheLibrarysOwnValue(t *testing.T) {
+	fixtures := liveReceipt(t)
+	if fixtures.Stdio == nil {
+		t.Fatal("actual stdio producer fixture missing")
+	}
+	for name, v := range map[string]liveReceiptFixture{"remote": fixtures, "stdio": *fixtures.Stdio} {
+		t.Run(name, func(t *testing.T) {
+			value := receiptValue(t)
+			raw, body, isError := liveAnswer(t, v, value)
+			if isError {
+				t.Fatalf("the front answered an error: %v", body)
+			}
+			receipt, _ := body["receipt"].(map[string]any)
+			if body["session"] != value || receipt["sessionId"] != value || receipt["callIndex"] != float64(0) {
+				t.Fatalf("the receipt is not the value's, at call 0: session %v, receipt %v at %v", body["session"], receipt["sessionId"], receipt["callIndex"])
+			}
+			if err := verifyLive(v, raw, value); err != nil {
+				t.Fatal("a receipt whose session is the library's own value was refused", err)
+			}
+		})
+	}
+}
+
+// (b) The same flow at engine version 57, labels on, mints an id for the
+// label: the receipt is signed and whole, names the minted id as its session
+// where the envelope names the caller's value, and is refused for that alone.
+func TestGatewayReceiptActualProducerEngine57MintedSessionIsRefused(t *testing.T) {
+	fixtures := liveReceipt(t)
+	v := fixtures.Engine57
+	if v == nil {
+		t.Fatal("actual engine 57 producer fixture missing")
+	}
+	value := receiptValue(t)
+	raw, body, isError := liveAnswer(t, *v, value)
+	if isError {
+		t.Fatalf("the engine 57 front answered an error: %v", body)
+	}
+	receipt, _ := body["receipt"].(map[string]any)
+	minted, _ := receipt["sessionId"].(string)
+	// the envelope echoes the name the caller gave; the receipt signs the minted id
+	if !gatewayHex(minted, 16) || minted == value || body["session"] != value || receipt["callIndex"] != float64(0) {
+		t.Fatalf("the engine 57 signer did not mint an id for the label: session %v, receipt %v", body["session"], receipt["sessionId"])
+	}
+	if !receiptSignedByPin(t, *v, receipt) {
+		t.Fatal("the engine 57 receipt is not signed by the pinned key, so its refusal would say nothing of the session")
+	}
+	if err := verifyLive(*v, raw, value); err == nil {
+		t.Fatal("a receipt whose session is a minted id was admitted for the library's value")
+	}
+	// through the gate, as a call is made: its value is the library's own
+	var mu sync.Mutex
+	var sessions []string
+	run := func(ctx context.Context, args json.RawMessage) (ToolResult, error) {
+		inv, ok := GatewayInvocation(ctx)
+		if !ok {
+			return ToolResult{}, errors.New("invocation context missing")
+		}
+		mu.Lock()
+		sessions = append(sessions, inv.ReceiptSession)
+		mu.Unlock()
+		return callLiveGateway(ctx, *v, args, inv.ReceiptSession)
+	}
+	gate, offered, _ := gatewaySource(t, *v, run, Defaults)
+	if _, e := gate.Call(context.Background(), offered.Name, json.RawMessage(`{"id":7}`), offered.Execute); e == nil || !strings.Contains(e.Error(), "receipt verification failed") || len(sessions) != 1 {
+		t.Fatal("the engine 57 receipt was admitted through the gate", e)
+	}
+}
+
+// (c) A second call naming a value already used is the value's session at call
+// 1, or is refused by the gateway as session_refused; either way the library
+// refuses it, for the value was used.
+func TestGatewayReceiptActualProducerReusedValueIsRefused(t *testing.T) {
+	fixtures := liveReceipt(t)
+	if fixtures.Stdio == nil {
+		t.Fatal("actual stdio producer fixture missing")
+	}
+	for name, v := range map[string]liveReceiptFixture{"remote": fixtures, "stdio": *fixtures.Stdio} {
+		t.Run(name, func(t *testing.T) {
+			value := receiptValue(t)
+			first, _, isError := liveAnswer(t, v, value)
+			if isError || verifyLive(v, first, value) != nil {
+				t.Fatal("the first call naming the value was not admitted")
+			}
+			second, body, isError := liveAnswer(t, v, value)
+			if isError {
+				if body["code"] != "session_refused" {
+					t.Fatalf("the reused value was refused, but not as session_refused: %v", body)
+				}
+				t.Log("the gateway refused the reused value as session_refused")
+			} else {
+				receipt, _ := body["receipt"].(map[string]any)
+				if body["session"] != value || receipt["sessionId"] != value || receipt["callIndex"] != float64(1) {
+					t.Fatalf("the reused value is neither refused nor the session's call 1: session %v, receipt %v at %v", body["session"], receipt["sessionId"], receipt["callIndex"])
+				}
+				if !receiptSignedByPin(t, v, receipt) {
+					t.Fatal("the call 1 receipt is not signed by the pinned key, so its refusal would say nothing of the reuse")
+				}
+				t.Log("the gateway answered the reused value at callIndex 1")
+			}
+			if err := verifyLive(v, second, value); err == nil {
+				t.Fatal("the reused value's second answer was admitted")
+			}
+		})
 	}
 }
