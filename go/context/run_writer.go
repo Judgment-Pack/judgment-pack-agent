@@ -397,7 +397,9 @@ type RunWriter struct {
 	snapshot func() (contract.Checkpoint, error)
 	policy   RecordsPolicy
 	guard    func() RecordGuard
-	Decorate func(contract.Checkpoint) (contract.Checkpoint, error)
+	// recordCache serves the storage pass what it left of members this writer's saves scanned before (#415).
+	recordCache recordGuardCache
+	Decorate    func(contract.Checkpoint) (contract.Checkpoint, error)
 }
 
 // retainedCheckpoint preserves exact lexical evidence before checkpoint canonicalization.
@@ -850,7 +852,7 @@ func (w *RunWriter) saveLocked(ctx context.Context, binding RunBinding, state *c
 	if w.guard != nil {
 		guard = w.guard()
 	}
-	written, err := WriteRecord(CheckpointSchema, value, w.policy, guard, time.Now(), keep)
+	written, err := writeRecord(CheckpointSchema, value, w.policy, guard, time.Now(), keep, &w.recordCache)
 	if err != nil {
 		return fail(err)
 	}
