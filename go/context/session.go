@@ -124,6 +124,8 @@ func (m *orderedValues) clear()          { m.order = nil; m.held = map[string]*V
 
 // SessionContext is the run's context (SessionContext).
 type SessionContext struct {
+	// leftOut is the tool families the run's host left out, as admitted (agent#413, agent#423).
+	leftOut             map[string]bool
 	runtimeTools        []RuntimeTool
 	runtimeOwner        *runtimeactions.Handle
 	admittedChild       bool
@@ -1561,6 +1563,7 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 	if err != nil {
 		return nil, err
 	}
+	held.leftOut = left
 	held.Principal = principal
 	// A chat's turn is open from here: a run that cannot start closes it again.
 	opened := func() error {
