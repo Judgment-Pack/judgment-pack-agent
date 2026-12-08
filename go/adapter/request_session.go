@@ -211,6 +211,7 @@ type RequestSession struct {
 	Gate                           *gate.Calls
 	Prompt, TestPrompt             string
 	Purpose                        string
+	Persona                        string
 	AllowConversation, Interactive bool
 	Cases                          []json.RawMessage
 	LanguageInstructions           string
@@ -356,7 +357,7 @@ func NewRequestSession(run *Run, members runcontext.PolicyMembers, opened ...*ru
 		offered = opened[0].Context.RouteOffers
 	}
 	prepared.offered = offered
-	return &RequestSession{offered: offered, physicalModel: run.physicalModel, outputCeiling: run.RequestOutputCeiling, openingProjection: projection, identityConnection: identityConnection, connections: connections, failover: run.Failover, connection: run.Connection, wire: run.Wire, modelName: run.ModelName, model: run.Model, agent: requestAgent(run.Agent), capabilities: copyCapabilities(run.Capabilities), tools: tools, hostTools: copyHostTools(run.HostTools), context: input, named: run.Models, child: run.ChildDefinition != nil, values: values, prepared: prepared, Gate: run.Gate, Prompt: run.Prompt, TestPrompt: run.TestPrompt, Purpose: run.Purpose, AllowConversation: run.AllowConversation, Interactive: run.Interactive, Cases: run.Cases, LanguageInstructions: run.LanguageInstructions, BeforeRuntimeCall: run.BeforeRuntimeCall, Emit: run.Emit}
+	return &RequestSession{offered: offered, physicalModel: run.physicalModel, outputCeiling: run.RequestOutputCeiling, openingProjection: projection, identityConnection: identityConnection, connections: connections, failover: run.Failover, connection: run.Connection, wire: run.Wire, modelName: run.ModelName, model: run.Model, agent: requestAgent(run.Agent), capabilities: copyCapabilities(run.Capabilities), tools: tools, hostTools: copyHostTools(run.HostTools), context: input, named: run.Models, child: run.ChildDefinition != nil, values: values, prepared: prepared, Gate: run.Gate, Prompt: run.Prompt, TestPrompt: run.TestPrompt, Purpose: run.Purpose, Persona: run.Persona, AllowConversation: run.AllowConversation, Interactive: run.Interactive, Cases: run.Cases, LanguageInstructions: run.LanguageInstructions, BeforeRuntimeCall: run.BeforeRuntimeCall, Emit: run.Emit}
 }
 
 // Reasoning is an admitted role's reasoning value; empty preserves omission.

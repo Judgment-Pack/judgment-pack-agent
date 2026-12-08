@@ -40,7 +40,6 @@ import { RECOVER_REPEATED_WORK_INSTRUCTIONS, REPEATED_WORK_INSTRUCTIONS } from '
 import { canFinishResponse, completionFailureCode, FINISH_RESPONSE_INSTRUCTIONS, modelCompletion, type ModelCompletion } from '../../completion'
 import { failureEvent, authoredFailure, toolFailureResult, toolInputFailure, AIFailureError } from '../../failures'
 import { ExecutionPaused, MAX_REQUEST_ALLOWANCE } from '../../execution/state'
-import { EXECUTION_INSTRUCTIONS } from '../../execution/controller'
 import { managedContext, contextOf } from '../../context/managed'
 import { readDelegationRequest } from '../../delegationContract'
 import { assistantLanguageInstructions } from '../../host'
@@ -69,7 +68,7 @@ import {
 } from '../../refutation'
 import {
   SYSTEM,
-  CONVERSATION_SYSTEM,
+  conversationSystem,
   TEST_DESIGN_SYSTEM,
   BRIEF_SYSTEM,
   GRAPH_SYSTEM,
@@ -644,7 +643,7 @@ export function runDeepAgentsLoop(session: RequestAssistantSession, id: Assistan
     /** A failure a step met, kept as it was thrown: LangChain wraps what a middleware rethrows. */
     let streamed: unknown = null
     const instructions =
-      (session.purpose === 'graph' ? GRAPH_SYSTEM : session.purpose === 'brief' ? BRIEF_SYSTEM : session.purpose === 'test-design' ? TEST_DESIGN_SYSTEM : session.allowConversation ? CONVERSATION_SYSTEM : SYSTEM) +
+      (session.purpose === 'graph' ? GRAPH_SYSTEM : session.purpose === 'brief' ? BRIEF_SYSTEM : session.purpose === 'test-design' ? TEST_DESIGN_SYSTEM : session.allowConversation ? conversationSystem(session.persona) : SYSTEM) +
       (offersProposeTool(session.values.hostTools) ? PROPOSE_PACK_INSTRUCTIONS : '') +
       DATA_RULE +
       assistantLanguageInstructions(session.replyLanguage)
@@ -661,7 +660,7 @@ export function runDeepAgentsLoop(session: RequestAssistantSession, id: Assistan
     const settings = (toolsOpen: boolean): RelaySettings => ({ tier, oneCallPerTurn: !capabilities.parallelToolCalls && nativeTools && toolsOpen, placement })
     // The stable prefix (ADR-0005): the package's guidance, then the host's parts, then the tools
     // described in text where the endpoint takes no native tool calls.
-    const system = context.system(instructions + '\n' + EXECUTION_INSTRUCTIONS, toolSection)
+    const system = context.system(instructions + context.execution.stableInstructions(), toolSection)
     // The request text is the first text part of the first user message on every request.
     const opening = await context.opening(session.prompt, context.system(instructions, toolSection) + '\n' + context.execution.guidance(), schemas, session.context?.currentRequest)
     let messages: BaseMessage[] = [new HumanMessage({ content: opening.length === 1 ? opening[0]! : opening.map((text) => ({ type: 'text', text })) })]

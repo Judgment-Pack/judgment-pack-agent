@@ -28,6 +28,7 @@ import {failureError,AIFailureError,authoredFailure,normalizeFailure} from '../f
 import {PRINCIPAL_CHANGED,admitStanding,openRunPrincipal,principalsChanged,refusalDetail,type OpenedPrincipal,type PrincipalRefusal,type RunPrincipal} from '../principal'
 import {holdLeasePrincipal} from '../storage/lease'
 import {criticMayCall,criticMayRead,criticRefusalDetail,readCriticCases,type CriticCase} from '../refutation'
+import {readPersona,readLeaveOutTools,type ToolFamily} from '../engines/contract'
 import {CriticSwitch,readCriticSettings,REQUEST_REVIEW,REQUEST_REVIEW_DESCRIPTION,REQUEST_REVIEW_SCHEMA,REVIEW_TAKEN,type CriticDecision,type CriticTier} from '../criticSwitch'
 import {GateViolation} from '../toolGate'
 import {TEST_TOOL} from '../toolGate'
@@ -186,10 +187,10 @@ export function requestSession<T extends EngineSession>(session:T,members:Policy
   return Object.freeze(Object.defineProperties({member:common.member,sameBinding:common.sameBinding,allowsTool:common.allowsTool,agent:Object.freeze({...requestCopy(binding.agent),run:'agent'in session?session.agent.run:binding.agent.run}),...(context?.turnRoute?{get reasoning(){return (context.turnRoute?.tier(role)??value) as import('../agent').CodexEffort|undefined}}:value===undefined?{}:{reasoning:value as import('../agent').CodexEffort}),forRole:(next:string)=>view(next) as import('../engine').RequestAgentValues},descriptors)) as unknown as import('../engine').RequestAgentValues
  }
  if(context)requestViews.set(context,view)
- const {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,interactive,callTool,signal}=session
+ const {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,persona,interactive,callTool,signal}=session
  const contextInput=session.context
  const safeContext=contextInput?{currentRequest:requestCopy(contextInput.currentRequest),currentState:contextInput.currentState,phase:contextInput.phase,objective:contextInput.objective,artifactProposals:contextInput.artifactProposals}:undefined
- return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,interactive,callTool,signal,context:safeContext,values:view('author')} as RequestSessionFor<T>
+ return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined?{}:{persona}),interactive,callTool,signal,context:safeContext,values:view('author')} as RequestSessionFor<T>
 }
 
 export class SessionContext {
@@ -199,7 +200,7 @@ export class SessionContext {
 
  readonly resolvedPolicy:PolicyMembers;readonly paceWarning?:string
  requestValues:RequestValues
- readonly policy;readonly ledger;readonly execution:ExecutionController;private compactions=0
+ readonly policy;readonly ledger;readonly execution:ExecutionController;readonly leftOut:ReadonlySet<ToolFamily>;private compactions=0
  /** The model's capability record (agent#4), resolved once for the run; none for an agent session. */
  readonly capabilities?:ModelCapabilities
  /**
@@ -424,6 +425,8 @@ export class SessionContext {
   try{this.criticCases=readCriticCases(session.criticCases??[])}catch(cause){throw authoredFailure('configuration',(cause as Error).message,'context')}
   // ADR-0010: the session's critic members, read closed before any request.
   try{readCriticSettings(session,'agent'in session)}catch(cause){if(cause instanceof PolicyRefusal)throw cause;throw authoredFailure('configuration',(cause as Error).message,'context')}
+  // agent#412, agent#413: the persona and the tool families left out, read closed before any request.
+  try{readPersona(session.persona);this.leftOut=readLeaveOutTools(session.leaveOutTools)}catch(cause){throw authoredFailure('configuration',(cause as Error).message,'context')}
   const admission=resolveSessionPolicy(session,engine)
   this.identity=admission.identity
   this.existingPack=session.existingPack===true
@@ -1129,7 +1132,8 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   else{await session.context?.checkpoint?.(state);context.memoryNotice(event)}
  }
  await context.execution.publishPlanDecision()
- const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition?[]:[rememberTool(()=>context.execution.state,context.policy,detail=>context.refuse(REMEMBER,detail,'memory refused'),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered?[context.reviewTool()]:[]),...(session.allowConversation?[context.execution.tool(),context.execution.completionTool(),context.execution.budgetTool()]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));await session.context?.authorize?.(signal);await stands(tool,signal);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>executeHost(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
+ context.execution.planLeftOut=context.leftOut.has('plan')
+ const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,detail=>context.refuse(REMEMBER,detail,'memory refused'),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));await session.context?.authorize?.(signal);await stands(tool,signal);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>executeHost(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
  const routePolicy=routingPolicyFromMembers(context.resolvedPolicy)
  if(routePolicy&&!session.childDefinition&&!session.context?.objective)context.turnRoute=new TurnRouteOwner(context,session,routePolicy,hostTools)
  // ADR-0008: the act call the person approved runs through the host's own execute, as every call of it would.

@@ -130,6 +130,8 @@ func Run(ctx context.Context, run *adapter.Run) error {
 		Context:           run.Context,
 		Purpose:           run.Purpose,
 		AllowConversation: run.AllowConversation,
+		Persona:           run.Persona,
+		LeaveOutTools:     run.LeaveOutTools,
 		Interactive:       run.Interactive,
 		CallTool:          r.gatedCall,
 		RuntimeCalls:      run.Gate,
@@ -226,7 +228,7 @@ func (r *runState) systemFor() string {
 	case r.run.Purpose == "test-design":
 		return turn.TestDesignSystem
 	case r.session.AllowConversation:
-		return turn.ConversationSystem
+		return turn.ConversationSystemFor(r.run.Persona)
 	}
 	return turn.System
 }
