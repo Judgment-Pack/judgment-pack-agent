@@ -42,3 +42,7 @@ The optional fallbackTiers capability member supplies Anthropic enabled budgets 
 | codex | false | openai-effort | false | false |
 
 The host may override a connection’s tiers and endpoint capabilities. Model loops retain off/on/ultra as their existing vocabulary; on uses medium and ultra uses high. Agent capability tiers are passed by their host binding. The matrix describes the default model wires, not the properties of every model served behind them.
+
+## The lowest effort on the openai-compatible wire
+
+Off is omission there: the request carries no reasoning_effort, because several endpoints refuse reasoning_effort: "none". An endpoint that omission leaves at its own default reasoning (some do) is asked for less by a tier, not by off. Leave thinking on and override the model’s tiers in the connection’s capabilities (Capabilities in Go, endpointCapabilities in TypeScript), for example {"tiers":{"low":"minimal","medium":"minimal","high":"minimal"}}. Each setting is sent as written, so use a value the endpoint accepts: check it against the endpoint before relying on it. The tiers member must name all three settings. Off still sends nothing.
