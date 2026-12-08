@@ -583,9 +583,11 @@ once), the run closure (`wait.closure.*`: the lease and the unfenced commit, `wa
 `wait.unsettled.*`), the commit-time approval binding and its settlement (`wait.approval.binding*`,
 `wait.approval.settled`), and each of them after a restart (`wait.restart.*`). A store with the deadline
 reader (`readRunDeadline`, Go `RunDeadlineReader`, which a successor reads) reads the earliest deadline it holds
-after the restart, and none for a run without one (`wait.deadline.read`, #368). The memory kind passes
-it with a restart over a copy of its state, and the tests show a kind that leaves one guarantee out
-failing the property that names it.
+after the restart, and none for a run without one (`wait.deadline.read`, #368). The kit does not require
+the reader of a store that has `limitRun`: a store that holds deadlines and cannot read them back is
+already refused by name where it matters, since a successor of its runs is `deadlined`, so the kit leaves
+the reader optional and checks it where it is there. The memory kind passes it with a restart over a copy
+of its state, and the tests show a kind that leaves one guarantee out failing the property that names it.
 
 `MemoryRunStore` implements the port within its process (`waitLifetime` `process`), so `parkRun`
 on it refuses `store-lifetime`; the callback kind and a store without the port refuse

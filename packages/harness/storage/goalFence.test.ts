@@ -94,8 +94,12 @@ describe('#315 L-3: a goal command through a worker\'s view carries its fence',(
   // #361 LOW: an asynchronous checker is a check the table cannot wait for, so it refuses, whether the check would pass or not.
   // #368: any answer at all is a check not made: a thenable of any shape, a false, a null.
   const thenable=Object.assign(()=>undefined,{then:(resolve:(value:unknown)=>void)=>resolve(undefined)})
-  for(const check of [async()=>undefined,async()=>{throw new LeaseRefused('stale-epoch')},()=>thenable,()=>({then:1}),()=>false,()=>null,()=>true] as ((fence:LeaseFence)=>void)[]){const table=new GoalTable(now,check);expect(()=>table.command({version:1,command:create,fence:held.a},context)).toThrow(expect.objectContaining({name:'GoalCapabilityRefused',reason:'store-unsupported'}));expect(table.read(RUN)).toBeUndefined()}
+  for(const check of [async()=>undefined,async()=>{throw new LeaseRefused('stale-epoch')},()=>thenable,()=>({then:1}),()=>false,()=>null,()=>true] as unknown as ((fence:LeaseFence)=>undefined)[]){const table=new GoalTable(now,check);expect(()=>table.command({version:1,command:create,fence:held.a},context)).toThrow(expect.objectContaining({name:'GoalCapabilityRefused',reason:'store-unsupported'}));expect(table.read(RUN)).toBeUndefined()}
   for(const fence of [{...held.a,epoch:'0'},{...held.a,version:2},{...held.a,extra:true},'fence',null])expect(()=>new GoalTable(now,()=>undefined).command({version:1,command:create,fence} as never,context)).toThrow(expect.objectContaining({name:'GoalRefused',reason:'invalid'}))
+  // #368: the checker's type says it answers nothing, so a host wiring one that answers, as `fence=>leases.check(fence)` does, fails to compile.
+  const answering=(fence:LeaseFence)=>fence.resource
+  // @ts-expect-error a checker that returns something is not one the table takes
+  expect(()=>new GoalTable(now,answering)).not.toThrow()
   const checked:LeaseFence[]=[],table=new GoalTable(now,fence=>{checked.push(fence)})
   expect(table.command({version:1,command:create,fence:held.a},context).entry.outcome).toBe('accepted');expect(checked).toEqual([held.a])
   expect(table.read(RUN)!.journal).toHaveLength(1)

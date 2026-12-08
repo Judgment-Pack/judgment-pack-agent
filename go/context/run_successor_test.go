@@ -853,6 +853,49 @@ func TestAHeadWhoseQuestionHasItsSuccessorResumesNoOtherWay(t *testing.T) {
 	}
 }
 
+// reauthCheckpoint is a complete head whose last dispatch is a host call a trusted re-authorization refusal never
+// admitted, as a re-authorization claim's continuation finds it (#226, #328).
+const reauthRequestDigest = "sha256:cf175bce52f95f7aa6f44ea30afe781290b5d7060403b47a4010b4867a0944be"
+
+func reauthCheckpoint(c map[string]any) {
+	c["version"] = 2
+	c["durable"] = map[string]any{"observations": []any{}, "children": []any{}, "dispatches": []any{map[string]any{
+		"id": "dispatch-1", "kind": "host", "read": false, "state": "unknown", "source": "tracker", "tool": "create_issue", "requestDigest": reauthRequestDigest, "fingerprint": "sha256:75f7b28630b176e48e6a125d3398c4d1d18973b80b4240e8b45dd0f46334831b", "request": `{"title":"Mileage"}`,
+		"scope":   map[string]any{"execution": successorPredecessor, "role": "author"},
+		"failure": map[string]any{"version": 1, "code": "authentication", "source": "tool", "outcome": "not-started", "detail": "ReauthorizationRequired: the connection needs re-authorization; the operation was not admitted."},
+	}}}
+}
+
+// #368: a re-authorization claim's continuation of a complete head is refused the same way: its view is admitted while the
+// head's last question has no successor, and refused `succeeded` once it has one.
+func TestAReauthorizationClaimsContinuationOfAHeadWhoseQuestionHasItsSuccessorIsRefused(t *testing.T) {
+	ctx := context.Background()
+	s := successorStore(t, reauthCheckpoint)
+	lease := leaseAcquire(t, s.store.MemoryRunStore, successorPredecessor, "worker-b")
+	view := leaseView(t, s.store, FenceOf(lease), nil)
+	operation := EffectOperation{Run: successorPredecessor, Operation: "dispatch-1", Source: "tracker", Tool: "create_issue", RequestDigest: reauthRequestDigest}
+	if err := attachReauthorizedDispatch(view, operation, FenceOf(lease)); err != nil {
+		t.Fatal(err)
+	}
+	continuation := func(store RunStore) *Input {
+		return &Input{RunStore: &DurableRunInput{Store: store, ID: successorPredecessor, Resume: true}}
+	}
+	// Through a plain store a complete head is RunComplete; through the claim's view it is admitted.
+	if _, err := prepare(ctx, continuation(s.store)); !errors.As(err, new(*RunComplete)) {
+		t.Fatal(err)
+	}
+	if _, err := prepare(ctx, continuation(view)); err != nil {
+		t.Fatalf("not admitted: %v", err)
+	}
+	s.clock.advance(leaseMinute)
+	if _, err := prepare(ctx, s.input(s.store, "question-1", false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepare(ctx, continuation(view)); successorRefusal(t, err) != successorFailure("succeeded") {
+		t.Fatal(err)
+	}
+}
+
 // HIGH-1 and #355: an admitted continuation of the predecessor and its successor do not both spend its allowance. The
 // continuation is a claimed job wait's, admitted only through its claim's own view, so each of its commits is fenced
 // by the claim's lease of the head.

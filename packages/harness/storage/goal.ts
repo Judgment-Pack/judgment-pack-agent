@@ -236,7 +236,7 @@ export interface GoalContext {head?:{revision:string;checkpoint:Uint8Array|null}
  * among them, refuses store-unsupported (#361, #368). A table with none refuses every fenced transition store-unsupported, never decides it unchecked. */
 export class GoalTable {
  private rows=new Map<string,RunGoal>()
- constructor(private readonly clock:()=>Date=()=>new Date(),private readonly checkFence?:(fence:LeaseFence)=>void){}
+ constructor(private readonly clock:()=>Date=()=>new Date(),private readonly checkFence?:(fence:LeaseFence)=>undefined){}
  private now():string{const t=this.clock();const ms=t instanceof Date?t.getTime():NaN;return Number.isSafeInteger(ms)?new Date(ms).toISOString():invalid()}
  read(resource:string):RunGoal|undefined{const row=this.rows.get(id(resource));return row?structuredClone(row):undefined}
  /** M8: a paused objective's run is leased by no acquisition and no resume. A held lease runs on. */
