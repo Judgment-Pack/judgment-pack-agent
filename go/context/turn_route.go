@@ -44,7 +44,8 @@ type RouteLabel struct {
 // which a pointer would otherwise read as absent, and a description whose text holds a lone UTF-16
 // surrogate escape, which Go's decoder would read as U+FFFD where JSON.parse keeps the surrogate, so
 // the classifier's prompt would differ between the languages (#429). A policy a Go host holds as typed
-// values has no escape left to see; its strings hold U+FFFD, which is well-formed text.
+// values has no escape left to see; its strings hold U+FFFD, which routeDescription refuses (#435), so
+// both readers hold one rule: no lone surrogate and no U+FFFD in a description.
 func (l *RouteLabel) UnmarshalJSON(b []byte) error {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(b, &members); err != nil {
@@ -145,13 +146,14 @@ func routeName(s string) bool {
 
 // routeDescription bounds the host text shown to the classifier: one to 200 UTF-16 code units, one
 // line. A line holds no C0 control, DEL, C1 control, U+2028 or U+2029 (some tokenizers read the last
-// two as a line break). A lone surrogate is refused where the JSON text is read (RouteLabel.UnmarshalJSON).
+// two as a line break), and no U+FFFD: a lone surrogate is refused where the JSON text is read
+// (RouteLabel.UnmarshalJSON), and a policy decoded before it is read holds one as U+FFFD (#435).
 func routeDescription(s string) bool {
 	if s == "" || U16Length(s) > 200 || !utf8.ValidString(s) {
 		return false
 	}
 	for _, c := range s {
-		if c < 32 || c >= 0x7f && c <= 0x9f || c == 0x2028 || c == 0x2029 {
+		if c < 32 || c >= 0x7f && c <= 0x9f || c == 0x2028 || c == 0x2029 || c == 0xfffd {
 			return false
 		}
 	}

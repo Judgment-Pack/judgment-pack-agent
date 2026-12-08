@@ -1,5 +1,5 @@
 {
-  "source": "Handwritten #426 and #429 cases: a classifier label's optional description is one to 200 UTF-16 code units on a single line (no control character, DEL, C1 control, U+2028 or U+2029); a lone surrogate is refused; anything else is refused like any other bad policy value. A refusal marked lone is read from the JSON text only: Go's generic decoder turns a lone surrogate escape into U+FFFD, so its reader holds it where it reads the text (RouteLabel.UnmarshalJSON), and a policy held as typed values cannot. A refusal marked shape is also refused by the record readers, which check member names and types but not string bounds.",
+  "source": "Handwritten #426 and #429 cases: a classifier label's optional description is one to 200 UTF-16 code units on a single line (no control character, DEL, C1 control, U+2028 or U+2029); a lone surrogate and U+FFFD are refused (#435); a backslash followed by the text ud800 is no surrogate; anything else is refused like any other bad policy value. A refusal marked lone is refused from the JSON text by the reader that sees the escape (RouteLabel.UnmarshalJSON), and as typed values by the U+FFFD rule, since Go's generic decoder turns a lone surrogate escape into U+FFFD. A refusal marked shape is also refused by the record readers, which check member names and types but not string bounds.",
   "label": "small",
   "accept": [
     {
@@ -43,9 +43,9 @@
       }
     },
     {
-      "id": "well-formed-replacement-character",
+      "id": "escaped-backslash-then-surrogate-spelling",
       "member": {
-        "description": "bad \ufffd text"
+        "description": "a\\ud800b"
       }
     }
   ],
@@ -189,6 +189,19 @@
       "id": "low-surrogate-then-high-surrogate",
       "member": {
         "description": "\ude00\ud83d"
+      },
+      "lone": true
+    },
+    {
+      "id": "replacement-character",
+      "member": {
+        "description": "bad \ufffd text"
+      }
+    },
+    {
+      "id": "upper-case-high-surrogate-then-a-letter",
+      "member": {
+        "description": "\uD83Dx"
       },
       "lone": true
     },

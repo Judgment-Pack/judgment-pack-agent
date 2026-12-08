@@ -146,10 +146,8 @@ func TestRouteLabelDescriptionBounds(t *testing.T) {
 			if _, err := readRoutingPolicyText(routingPolicyText(t, policy, v.Label, c.Member)); !errors.Is(err, ErrTurnRouteInvalid) {
 				t.Fatalf("the JSON text is accepted or the error is wrong: %v", err)
 			}
-			// A policy held as typed values has no lone surrogate escape left to see (U+FFFD is well-formed text).
-			if c.Lone {
-				return
-			}
+			// A policy held as typed values has no lone surrogate escape left to see, only the U+FFFD that
+			// Go's decoder put there, which the reader refuses (#435).
 			if _, err := ReadRoutingPolicy(typed(t, c)); !errors.Is(err, ErrTurnRouteInvalid) {
 				t.Fatalf("accepted or wrong error: %v", err)
 			}
