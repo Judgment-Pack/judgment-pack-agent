@@ -594,6 +594,13 @@ func (r *runState) tool(invCtx context.Context, offered map[string]bool, recorde
 		if (known && held.name == runcontext.RequestReview || !known && call.Name == runcontext.RequestReview) && (!known || !offered[call.Name] || !r.sc.ReviewAdmitted()) {
 			return r.refuseReview(call, args)
 		}
+		// agent#430: a history reader the host left out is refused with that reason, and never runs.
+		if (!known || !offered[call.Name]) && r.sc.HistoryLeftOut(editName) {
+			r.deliver(callEvent(call.ID, editName, args, ""))
+			text := gate.UnofferedRefusal(runcontext.LeftOutRefusal(editName))
+			r.deliver(resultEvent(call.ID, editName, textResult(text, true), ""))
+			return adapter.AgentToolAnswer{Text: text, IsError: true}, nil
+		}
 		if !known || !offered[call.Name] {
 			return r.refuseUnoffered(ctx, call, held, known, args)
 		}

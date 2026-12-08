@@ -8,7 +8,7 @@ import { afterPolicy } from './testing/afterPolicy'
 import { vercel as admittedEngine } from './engines/vercel/index'
 import { deepagents as admittedDeepagents } from './engines/deepagents/index'
 import { reviewRefusal } from './criticSwitch'
-import { CONVERSATION_SYSTEM, HOST_SYSTEM, TOOL_FAMILIES, leftOutRefusal, readLeaveOutTools, readPersona } from './engines/contract'
+import { CONVERSATION_SYSTEM, HISTORY_READERS, HOST_SYSTEM, TOOL_FAMILIES, leftOutRefusal, readLeaveOutTools, readPersona } from './engines/contract'
 import { createHash } from 'node:crypto'
 import { EXECUTION_INSTRUCTIONS, EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET } from './execution/controller'
 import { DATA_RULE } from './framing'
@@ -111,14 +111,16 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
     remember: ['remember'],
     review: ['request_review'],
     plan: ['update_plan', 'complete_plan_step'],
-    budget: ['request_budget_increase']
+    budget: ['request_budget_increase'],
+    history: [...HISTORY_READERS]
   }
   const PROBES: Record<string, { name: string; args: unknown }> = {
     edits: { name: 'propose_edit', args: { document: 'x', find: 'a', replace: 'b' } },
     remember: { name: 'remember', args: { content: 'a fact' } },
     review: { name: 'request_review', args: { reason: 'look again' } },
     plan: { name: 'update_plan', args: { explanation: 'Inspect.', plan: [{ step: 'Inspect', status: 'pending' }] } },
-    budget: { name: 'request_budget_increase', args: { reason: 'more', nextStep: 'finish' } }
+    budget: { name: 'request_budget_increase', args: { reason: 'more', nextStep: 'finish' } },
+    history: { name: 'read_window', args: { id: 'x' } }
   }
 
   /** What the refusal of a call to a tool left out says: the unoffered path's own sentence, which the gate behind it does not word the same way. */
@@ -127,7 +129,8 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
     remember: leftOutRefusal('remember'),
     review: reviewRefusal('left-out'),
     plan: 'the call did not leave the page and nothing was written',
-    budget: 'the call did not leave the page and nothing was written'
+    budget: 'the call did not leave the page and nothing was written',
+    history: leftOutRefusal('read_window')
   }
 
   it('offers today’s tools and system text with nothing left out', async () => {
@@ -168,6 +171,18 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
     expect((result as { text: string }).text).toContain(REFUSALS[family]!)
     // The budget sentence goes with the budget family, and the paragraph stays (agent#419).
     expect(asked[0]!.system.includes('request_budget_increase')).toBe(family !== 'budget' && family !== 'plan')
+  })
+
+  it('keeps the data rule word for word and a delegated child’s readers when history is left out (agent#430)', async () => {
+    const today = (await conversation({}, hello)).asked[0]!
+    const left = (await conversation({ leaveOutTools: ['history'] }, hello)).asked[0]!
+    expect(left.system).toBe(today.system)
+    expect(left.system).toContain(DATA_RULE)
+    for (const name of HISTORY_READERS) expect(left.tools).not.toContain(name)
+    // A delegated child inherits the family and keeps read_window and search, which it reads its references with.
+    const child = { currentRequest: { message: 'Check the claim.', input: 'Check the claim.' }, objective: 'Check the claim.' }
+    const asChild = (await conversation({ leaveOutTools: ['history'], context: child } as Partial<AssistantSession>, hello)).asked[0]!
+    for (const name of ['read_window', 'search']) expect(asChild.tools).toContain(name)
   })
 
   it('ends at its request limit without budget as it does when an increase is refused', async () => {

@@ -28,7 +28,7 @@ import {failureError,AIFailureError,authoredFailure,normalizeFailure} from '../f
 import {PRINCIPAL_CHANGED,admitStanding,openRunPrincipal,principalsChanged,refusalDetail,type OpenedPrincipal,type PrincipalRefusal,type RunPrincipal} from '../principal'
 import {holdLeasePrincipal} from '../storage/lease'
 import {criticMayCall,criticMayRead,criticRefusalDetail,readCriticCases,type CriticCase} from '../refutation'
-import {readPersona,readLeaveOutTools,leftOutRefusal,type ToolFamily} from '../engines/contract'
+import {readPersona,readLeaveOutTools,leftOutRefusal,HISTORY_READERS,type ToolFamily} from '../engines/contract'
 import {CriticSwitch,readCriticSettings,REQUEST_REVIEW,REQUEST_REVIEW_DESCRIPTION,REQUEST_REVIEW_SCHEMA,REVIEW_TAKEN,type CriticDecision,type CriticTier} from '../criticSwitch'
 import {GateViolation} from '../toolGate'
 import {TEST_TOOL} from '../toolGate'
@@ -174,9 +174,11 @@ export function requestSession<T extends EngineSession>(session:T,members:Policy
   const binding=admitted.binding(role)??initial
   const common={member:(name:string)=>admitted.member(name),allowsTool:(name:string,kind:'runtime'|'host',phase:'author'|'critic'|'reformat')=>{
    if(phase==='reformat')return false
+   // agent#430: the history readers the host left out are not in the author's offer; the critic's are drawn from every tool the run holds.
+   if(phase==='author'&&kind==='host'&&context?.historyLeftOut(name))return false
    const offered=kind==='runtime'?tools:hostTools
    return offered.some(tool=>tool.name===name)&&(context?.turnRoute?.offers(name,role)??true)&&(phase!=='critic'||(kind==='runtime'?criticMayCall(name):criticMayRead(name)))
-  },get tools(){return requestCopy(tools.filter(t=>context?.turnRoute?.offers(t.name,role)??true))},get hostTools(){return requestCopy(hostTools.filter(t=>context?.turnRoute?.offers(t.name,role)??true))},get provider(){return context?.provider(role)??{connection:String(admitted.value(`models.${role}.provider`)??''),family:'model'in binding?(binding.model.family==='openai-compatible'?'openai':binding.model.family):binding.agent.family??'codex'}},sameBinding:(other:string)=>binding===context?.connection(other)}
+  },get tools(){return requestCopy(tools.filter(t=>context?.turnRoute?.offers(t.name,role)??true))},get hostTools(){return requestCopy(hostTools.filter(t=>(context?.turnRoute?.offers(t.name,role)??true)&&!context?.historyLeftOut(t.name)))},get servedHostTools(){return requestCopy(hostTools.filter(t=>context?.turnRoute?.offers(t.name,role)??true))},get provider(){return context?.provider(role)??{connection:String(admitted.value(`models.${role}.provider`)??''),family:'model'in binding?(binding.model.family==='openai-compatible'?'openai':binding.model.family):binding.agent.family??'codex'}},sameBinding:(other:string)=>binding===context?.connection(other)}
   const value=admitted.reasoning(role)
   const descriptors=Object.getOwnPropertyDescriptors(common)
   if(context?.turnRoute)descriptors.reasoning={get:()=>{const tier=context.turnRoute?.tier(role)??admitted.reasoning(role);return tier===undefined?undefined:'model'in binding?normalize(tier as import('../host').ThinkingTier,binding.model.family):tier},enumerable:true}
@@ -582,6 +584,7 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
  refuseUnoffered(name:string,args:Record<string,unknown>={}):GateViolation{
   if(isEdit(name)){const detail=this.leftOut.has('edits')?leftOutRefusal(name):'Only the author may edit a proposal draft.';this.notices.push(editRefusal(args.document,detail));return this.refuse(name,detail,'edit refused')}
   if(name===REMEMBER)return this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'This run may not propose memory.','memory refused')
+  if(this.historyLeftOut(name))return this.refuse(name,leftOutRefusal(name))
   // ADR-0010: request_review where it is not offered is refused with the switch's own guardrail.
   if(name==='delegate_tasks'&&this.objective)return this.refuse(name,'A child cannot delegate.','subagent refused')
   if(name===REQUEST_REVIEW)return this.refuse(name,this.review.ask(false)!,'review refused')
@@ -602,6 +605,9 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   if(!this.execution.approvalAsked)this.turnRoute?.require(name,args)
   if(isEdit(name)&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuseUnoffered(name,args)
   if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'Only the author may propose memory.','memory refused')
+  // agent#430: a history reader the host left out of the author's offer is refused with that reason, and never runs: as a host
+  // call, and as the unoffered call an engine puts through the runtime's boundary.
+  if(this.historyLeftOut(name))throw this.refuse(name,leftOutRefusal(name))
   // ADR-0010: request_review reaches the author's run only, where the switch offers it; a call
   if(name==='delegate_tasks'&&this.objective)throw this.refuse(name,'A child cannot delegate.','subagent refused')
   // anywhere else (the critic, the reformat run, a run it is not offered to) is refused here with the
@@ -612,6 +618,12 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   if(this.narrowed==='critic'&&(kind==='runtime'?criticMayCall(name):criticMayRead(name)))return
   throw this.refuse(name,this.narrowed==='critic'?criticRefusalDetail(name):`${name} is not offered to the reformat run, which is offered no tool; the call did not leave the page and nothing was written`)
  }
+ /**
+  * agent#430: whether `name` is a history reader the host left out of the author's offer. Only the author loses
+  * them: a delegated child keeps the readers it reads its references with, and the critic keeps `read_window` and
+  * `search`. The data rule, which names two of them, stays word for word.
+  */
+ historyLeftOut(name:string):boolean{return this.leftOut.has('history')&&!this.memoryChild&&this.narrowed===null&&(HISTORY_READERS as readonly string[]).includes(name)}
  /** The guardrail events the critic's refusals earned since the last read. */
  memoryNotice(event:AssistantEvent){this.notices.push(event)}
  takeNotices():AssistantEvent[]{const taken=this.notices;this.notices=[];return taken}

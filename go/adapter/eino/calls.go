@@ -417,6 +417,13 @@ func (t *turnState) dispatch(ctx context.Context, name string, args json.RawMess
 	if name == runcontext.RequestReview && (!offered[name] || !t.r.sc.ReviewAdmitted()) {
 		return bare(t.refuseReview(name, args)), nil
 	}
+	// agent#430: a history reader the host left out is refused with that reason, and never runs.
+	if !offered[name] && t.r.sc.HistoryLeftOut(name) {
+		t.r.deliver(t.callEvent("", name, nonEmpty(args), ""))
+		result := textResult(gate.UnofferedRefusal(runcontext.LeftOutRefusal(name)), true)
+		t.r.deliver(t.resultEvent("", name, result, ""))
+		return bare(result), nil
+	}
 	if !offered[name] {
 		if rejected := t.rejectToolStep(name, args); rejected != nil {
 			return bare(*rejected), nil

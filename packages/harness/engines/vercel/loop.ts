@@ -1037,7 +1037,8 @@ export function runVercelLoop(
       schemaOf,
       session.values.tools,
       (name, input, toolCallId) => sdkCall(() => runRuntime(name, input), name, toolCallId),
-      session.values.hostTools,
+      // agent#430: every host tool the run holds, so the critic's readers stay when the author's offer goes without them.
+      session.values.servedHostTools,
       (tool, input, toolCallId) => sdkCall(() => runHost(tool, input), tool.name, toolCallId),
       (callId, output) => {
         const data = framed.get(callId)
@@ -1056,6 +1057,8 @@ export function runVercelLoop(
       await deliver({ type: 'tool_result', name: unoffered, isError: true, text })
       return { content: [{ type: 'text', text }], isError: true }
     }
+    /** The author's tools: every one but a history reader its host left out (agent#430). */
+    const authorTools = context.leftOut.has('history') ? Object.fromEntries(Object.entries(tools).filter(([name]) => !context.historyLeftOut(name))) as typeof tools : tools
     /**
      * One tool call made in text, for an endpoint that takes no native tool calls
      * (agent#4): run through the same dispatch, and so the same gate, as a native
@@ -1064,7 +1067,7 @@ export function runVercelLoop(
      */
     const runText = async (name: string, args: Record<string, unknown>, offeredHere: ReadonlySet<string>): Promise<Ran> => {
       if (!offeredHere.has(name)) return bare(await refuseUnoffered(name, args))
-      const host = session.values.hostTools.find((tool) => tool.name === name)
+      const host = session.values.servedHostTools.find((tool) => tool.name === name)
       return host !== undefined ? runHost(host, args) : runRuntime(name, args)
     }
     /** The messages that carry a text call's answer, and its result, back to the model. */
@@ -1115,7 +1118,7 @@ export function runVercelLoop(
     // endpoint without native tool calls they are in the system text instead.
     const schemas=nativeTools?[...session.values.tools,...session.values.hostTools].map(({name,description,inputSchema})=>({name,description,inputSchema})):[]
     /** The tools described in text, for an endpoint without native tool calls (agent#4): host tools first, as natively. */
-    const described=(names:ReadonlySet<string>)=>textToolInstructions([...session.values.hostTools,...session.values.tools].filter(tool=>names.has(tool.name)).map(tool=>({name:tool.name,description:tool.description,schema:schemaOf(tool)})))
+    const described=(names:ReadonlySet<string>)=>textToolInstructions([...session.values.servedHostTools,...session.values.tools].filter(tool=>names.has(tool.name)).map(tool=>({name:tool.name,description:tool.description,schema:schemaOf(tool)})))
     const toolSection=nativeTools?'':'\n\n'+described(offered)
     tier=sdkThinking(session.values.model.family,slot.members())
     context.reserveOutput(tier.maxOutputTokens)
@@ -1181,7 +1184,7 @@ export function runVercelLoop(
         instructions: cachedSystem,
         // An endpoint without native tool calls is sent none: they are described
         // in the system text, and a call is read out of the answer (agent#4).
-        ...(nativeTools?{tools}:{}),
+        ...(nativeTools?{tools:authorTools}:{}),
         messages,
         maxOutputTokens:context.policy.outputTokens,
         stopWhen: [stepCountIs(synthesis?1:turnLimit),()=>toolsClosed],

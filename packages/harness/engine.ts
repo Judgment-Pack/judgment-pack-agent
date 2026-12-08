@@ -269,7 +269,10 @@ export interface AssistantSession {
    * Built-in tool families the run does not offer (agent#413): `edits`, `remember`, `review`, `plan`, `budget`. A call to
    * a tool left out is refused as an unoffered one; `plan` also leaves out the TASK EXECUTION paragraph, and without
    * `budget` a run at its request limit pauses as it does when an increase is refused. Unknown names are refused at
-   * open; nothing named is today's offer.
+   * open; nothing named is today's offer. `history` (agent#430) leaves `list_context`, `read_context`, `read_window` and
+   * `search` out of the author's offer only, refused with the left-out reason: a delegated child and the critic keep
+   * their readers, and previews, overflow and compaction notices and the chat index still point at a reader, so it
+   * suits a host whose whole chat fits in the prompt.
    */
   leaveOutTools?: readonly import('./engines/contract').ToolFamily[]
   /** Optional presentation events; adapters without them still deliver final messages. */
@@ -471,6 +474,8 @@ export interface RequestValueView {
  readonly member:(name:string)=>import('./policy').PolicyMember|undefined
  readonly tools:AssistantSession['tools']
  readonly hostTools:AssistantSession['hostTools']
+ /** agent#430: every host tool the run holds, the history readers its host left out of the author's offer among them: what the critic's readers are drawn from, and a dispatch looks a name up in once its phase offered it. */
+ readonly servedHostTools:AssistantSession['hostTools']
  readonly provider:import('./policy').ProviderRecord
  readonly sameBinding:(role:string)=>boolean
  readonly allowsTool:(name:string,kind:'runtime'|'host',phase:'author'|'critic'|'reformat')=>boolean
