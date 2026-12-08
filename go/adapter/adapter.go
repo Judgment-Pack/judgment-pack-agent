@@ -89,6 +89,17 @@ type Run struct {
 	// AllowConversation permits a prose-only answer; Interactive asks for the presentation events.
 	AllowConversation bool
 	Interactive       bool
+	// Persona selects the persona a conversation run opens with (agent#412): "" is the Desk's own and
+	// "host" a short neutral line, for a host whose assistant does something else. The host's identity and
+	// rules go in Host's project instructions; the data rule and the layers are unchanged. A delegated
+	// child's run inherits it. Any other value is refused when the run opens.
+	Persona string
+	// LeaveOutTools names built-in tool families the run does not offer (agent#413): edits, remember,
+	// review, plan and budget. A call to a tool left out is refused as an unoffered one; plan also leaves
+	// out the TASK EXECUTION paragraph, and without budget a run at its request limit pauses as it does
+	// when an increase is refused. Unknown names are refused when the run opens; nothing named is
+	// today's offer.
+	LeaveOutTools []string
 	// Critic is the run's word on the critic (ADR-0010): off, auto or on, the person's per-run
 	// control, over CriticProject and the policy table's criticDefault (auto). "" states none.
 	Critic string

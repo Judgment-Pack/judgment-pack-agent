@@ -378,6 +378,35 @@ function explicitRoot(body: string, member: string): boolean {
     return false
   }
 }
+/**
+ * HOST_SYSTEM: the persona a conversation run opens with when its host names the host persona (agent#412),
+ * in place of CONVERSATION_SYSTEM. It names no product, pack or graph; the host's identity and rules arrive in
+ * the project instructions, and the data rule follows it as for every run.
+ */
+export const HOST_SYSTEM = 'You are the host’s assistant. Answer the person’s request using the host’s instructions and tools.'
+/** The personas a run may name besides the Desk's own (absent): a closed set. */
+export const PERSONAS = ['host'] as const
+export type Persona = (typeof PERSONAS)[number]
+/** The built-in tool families a run may leave out of its offer (agent#413): a closed set. */
+export const TOOL_FAMILIES = ['edits', 'remember', 'review', 'plan', 'budget'] as const
+export type ToolFamily = (typeof TOOL_FAMILIES)[number]
+/** The conversation run's persona text: the Desk's, or the host's where the run names it. */
+export const conversationSystem = (persona?: Persona): string => (persona === 'host' ? HOST_SYSTEM : CONVERSATION_SYSTEM)
+/** The session's persona, closed before any request: absent or one of PERSONAS. */
+export function readPersona(persona: unknown): void {
+  if (persona !== undefined && !(PERSONAS as readonly unknown[]).includes(persona)) {
+    throw new Error(`The session's persona must be ${PERSONAS.join(' or ')}, or absent for the Desk's own.`)
+  }
+}
+/** The families the run leaves out, as a set, each one of the closed names; an unknown name is refused, never ignored. */
+export function readLeaveOutTools(names: unknown): ReadonlySet<ToolFamily> {
+  if (names === undefined) return new Set()
+  if (!Array.isArray(names) || names.some((name) => !(TOOL_FAMILIES as readonly unknown[]).includes(name))) {
+    throw new Error(`The session's leaveOutTools names a tool family that is none of ${TOOL_FAMILIES.join(', ')}.`)
+  }
+  return new Set(names as ToolFamily[])
+}
+
 export interface Proposal { edits?:import('../edits').Edit[]; document: unknown; unknowns: string[] }
 /** Trim surrounding blank lines without changing Markdown indentation. */
 const trimProse = (text: string) => text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd()

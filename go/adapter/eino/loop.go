@@ -23,7 +23,7 @@ func (r *runState) systemFor() string {
 	case r.run.Purpose == "test-design":
 		return turn.TestDesignSystem
 	case r.session.AllowConversation:
-		return turn.ConversationSystem
+		return turn.ConversationSystemFor(r.run.Persona)
 	}
 	return turn.System
 }
@@ -140,7 +140,7 @@ func (r *runState) runOnce(ctx, caller context.Context) error {
 	t.instructions = instructions
 	// The stable prefix (ADR-0005): the package's guidance with the execution instructions, then
 	// the host's parts, then the tools described in text where the endpoint takes no native calls.
-	t.system = r.sc.System(instructions+"\n"+runcontext.ExecutionInstructions, toolSection)
+	t.system = r.sc.System(instructions+r.sc.Execution.StableInstructions(), toolSection)
 	var currentRequest *runcontext.CurrentRequest
 	if r.run.RequestContext() != nil {
 		currentRequest = r.run.RequestContext().CurrentRequest
