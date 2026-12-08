@@ -104,6 +104,18 @@ describe('thinking settings read the record', () => {
     expect(sent[0]!.body.reasoning_effort).toBe('high')
   })
 
+  it('sends an overridden tier as written: the lowest effort an endpoint takes (agent#414)', async () => {
+    const lowest = { tiers: { low: 'minimal', medium: 'minimal', high: 'minimal' } }
+    for (const tier of ['on', 'ultra'] as const) {
+      const { call, sent } = scripted([text(PROPOSAL)])
+      await drain(vercel.start(session('openai-compatible', call, lowest, { tier })))
+      expect(sent[0]!.body.reasoning_effort).toBe('minimal')
+    }
+    const { call, sent } = scripted([text(PROPOSAL)])
+    await drain(vercel.start(session('openai-compatible', call, lowest, { tier: 'off' })))
+    expect(sent[0]!.body).not.toHaveProperty('reasoning_effort')
+  })
+
   it('sends no member where the record names no reasoning parameter, and says so once before the first request', async () => {
     const { call, sent } = scripted([native('validate'), text(PROPOSAL)])
     const events = await drain(vercel.start(session('openai-compatible', call, { reasoning: { kind: 'none' } }, { tier: 'on' })))
