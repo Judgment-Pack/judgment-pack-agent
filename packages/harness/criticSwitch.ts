@@ -188,12 +188,13 @@ export const REVIEW_TAKEN = 'A review was asked for: the critic will check the p
  * Why an ask was refused: the guardrail's detail and the failed result's text (reason
  * `review refused`).
  */
-export function reviewRefusal(why: 'asked' | 'off' | 'on' | 'outside' | CriticForcedOff): string {
+export function reviewRefusal(why: 'asked' | 'off' | 'on' | 'outside' | 'left-out' | CriticForcedOff): string {
   switch (why) {
     case 'asked': return `${REQUEST_REVIEW} was already called in this response, and a response asks for one review; nothing more was recorded.`
     case 'off': return `${REQUEST_REVIEW} is refused: the critic is off for this run, and the model's ask cannot turn it on; nothing was recorded.`
     case 'on': return `${REQUEST_REVIEW} is not needed: the critic is on for this run and checks every proposal; nothing was recorded.`
     case 'outside': return `${REQUEST_REVIEW} is offered only to the author's run, not to the critic or the reformat run; nothing was recorded.`
+    case 'left-out': return `${REQUEST_REVIEW} is left out of this run by its host; nothing was recorded.`
     case 'child': return `${REQUEST_REVIEW} is not offered to a delegated child; nothing was recorded.`
     case 'phase': return `${REQUEST_REVIEW} is not offered in Plan mode, where no critic runs; nothing was recorded.`
     case 'purpose': return `${REQUEST_REVIEW} is not offered on a graph-purpose run, where no critic runs; nothing was recorded.`
@@ -212,6 +213,8 @@ export class CriticSwitch {
   readonly mode: CriticMode
   readonly layer: CriticLayer
   readonly forced: CriticForcedOff | undefined
+  /** Set where the run left the review family out (agent#413): a call is then refused with its own sentence, not the one for a call outside the author's run. */
+  leftOut = false
   constructor(
     private readonly settings: CriticSettings,
     private readonly table: CriticTable,
@@ -236,6 +239,7 @@ export class CriticSwitch {
   ask(authorPhase: boolean): string | null {
     if (this.forced !== undefined) return reviewRefusal(this.forced)
     if (this.mode !== 'auto') return reviewRefusal(this.mode)
+    if (this.leftOut) return reviewRefusal('left-out')
     if (!authorPhase) return reviewRefusal('outside')
     if (this.asked) return reviewRefusal('asked')
     this.record.set({ mode: this.mode, trigger: 'model-asked' })
