@@ -170,3 +170,29 @@ func TestRouteLabelDescriptionNeverChangesTheDecisionOnlyTheBinding(t *testing.T
 		t.Fatal("digest is not stable")
 	}
 }
+
+// #425: the classifier's output ceiling is at most 256 tokens and its deadline at most 30000 milliseconds; the minimums are one.
+func TestRouteClassifierCaps(t *testing.T) {
+	policy, _, _, _, _ := classifierDecisionInput(t)
+	with := func(member string, value int) map[string]any {
+		raw, _ := json.Marshal(policy)
+		var copy map[string]any
+		if err := json.Unmarshal(raw, &copy); err != nil {
+			t.Fatal(err)
+		}
+		copy["classifier"].(map[string]any)[member] = value
+		return copy
+	}
+	for _, c := range []struct {
+		member string
+		value  int
+		ok     bool
+	}{
+		{"maxOutputTokens", 256, true}, {"maxOutputTokens", 257, false}, {"maxOutputTokens", 1, true}, {"maxOutputTokens", 0, false},
+		{"timeoutMilliseconds", 30000, true}, {"timeoutMilliseconds", 30001, false}, {"timeoutMilliseconds", 1, true}, {"timeoutMilliseconds", 0, false},
+	} {
+		if _, err := ReadRoutingPolicy(with(c.member, c.value)); (err == nil) != c.ok {
+			t.Fatalf("%s %d: accepted=%v, wanted %v", c.member, c.value, err == nil, c.ok)
+		}
+	}
+}

@@ -278,7 +278,7 @@ func ValidRoutingPolicy(p RoutingPolicy) bool {
 		}
 	}
 	if c := p.Classifier; c != nil {
-		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 64 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 5000 {
+		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 {
 			return false
 		}
 		for label, r := range c.Labels {
