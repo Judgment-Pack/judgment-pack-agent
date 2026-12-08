@@ -4402,8 +4402,8 @@
   {
    "name": "records redaction skipped on store",
    "file": "records.ts",
-   "find": "if(policy.redactOnStore&&guard)guardRecord(record,guard,figures)",
-   "replace": "if(false&&guard)guardRecord(record,guard,figures)",
+   "find": "if(policy.redactOnStore&&guard){",
+   "replace": "if(false&&guard){",
    "tests": [
     "records.test.ts",
     "certification/records.test.ts"
