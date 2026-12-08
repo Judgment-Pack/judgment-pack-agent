@@ -376,6 +376,16 @@ describe('the words a source’s schemas keep as written (#308)', () => {
     })
   }
 
+  // #357: Go holds a tool's name and description as Go strings, which cannot hold a lone surrogate, so this is not a shared vector.
+  it('withholds a tool whose name or description holds a lone surrogate, and offers the one beside it', async () => {
+    const tool = (name: string, description: string) => ({ name, description, inputSchema: { type: 'object' }, taxonomy: { operation: 'read', effect: 'read' }, source: { kind: 'custom', id: 'odd', trust: 'person', version: '1' }, effectClass: 'read' })
+    const out = await declareSources(declared(pinnedLocal([tool('fine', 'A fine one \u{1F600}.'), tool('bad\ud800', 'A bad name.'), tool('worse', 'A bad \udc00 description.')])), [])
+    expect([...out.entries.keys()]).toEqual([expect.stringMatching(/^odd__/)])
+    expect(out.hostTools.map((shown) => shown.description)).toEqual(['A fine one \u{1F600}.'])
+    expect(out.withheld).toHaveLength(2)
+    for (const held of out.withheld ?? []) expect(held.detail).toBe('odd serves a tool whose name or description holds a lone UTF-16 surrogate; it is not offered')
+  })
+
   it('offers an adversarial schema past the bounds only as a catalogue entry, and the model reads it only in load_tool’s data block: the contract’s vector', async () => {
     const out = await declareSources(declared(sourceSchemaBounds.declared), [])
     const offer = offerSources(out.hostTools, out.entries, CONTEXT_DEFAULTS, sourceSchemaBounds.marker)

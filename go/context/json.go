@@ -43,7 +43,8 @@ const (
 // what JSON.stringify counts and writes: an object keeps its members in the order a JavaScript
 // object enumerates them (integer-like names first, ascending, then the order they were written;
 // a repeated name keeps its first place and its last value), a number is a float64, and a string
-// is UTF-8 (a lone surrogate, which a JavaScript string may hold, cannot occur in one).
+// is UTF-8 (a lone surrogate, which a JavaScript string may hold, cannot occur in one: a reader of
+// raw JSON marks it, parseMarkedJSON, and refuses the text it sits in, #357).
 //
 // It is the Go reading of the value JSON.parse makes and JSON.stringify writes, the same reading
 // go/gate holds for a frame (go/gate/json.go), repeated here because that one is the gate's own.
@@ -59,6 +60,10 @@ type Value struct {
 	// hold a string that is not well-formed (#308). Bytes that are not UTF-8 are not marked: this
 	// reading holds them as U+FFFD, as a host that decodes them to a JavaScript string does (#357).
 	unscalar bool
+	// unscalarNames is set only by parseMarkedJSON, on an object one of whose own member names held a
+	// lone UTF-16 surrogate escape. Two such names read as one (each is U+FFFD here), so a reader
+	// that refuses a name refuses the whole object, as the TypeScript does (#357).
+	unscalarNames bool
 }
 
 type member struct {
@@ -177,7 +182,9 @@ func readValue(decoder *json.Decoder, raw []byte) (*Value, error) {
 				if err != nil {
 					return nil, err
 				}
-				out.unscalar = out.unscalar || unscalar()
+				if unscalar() {
+					out.unscalar, out.unscalarNames = true, true
+				}
 				key, _ := keyToken.(string)
 				item, err := readValue(decoder, raw)
 				if err != nil {
