@@ -382,8 +382,9 @@ class Configuration(unittest.TestCase):
                 self.assertEqual(spec['checks'], [])
                 self.assertEqual(spec['job_id'], 'full')
                 self.assertEqual(spec['name'], 'every row (shard %d of %d)' % (shard, SHARDS))
-        self.assertEqual(mutation['skipped_jobs'], ['rows of the files this pull request changes, and a sample',
-                                                    'report a failed nightly table'])
+        # The pull request's rows run in mutation-affected.yml since agent#400: a dispatch run of the table has
+        # no pull request job to skip.
+        self.assertEqual(mutation['skipped_jobs'], ['report a failed nightly table'])
         self.assertNotIn('pull_request_reuse', mutation)
         # Only a dispatch run is evidence (#299): a push does not run the table, and a schedule is not trusted.
         self.assertEqual(mutation['events'], ['workflow_dispatch'])
@@ -535,9 +536,8 @@ class Workflows(unittest.TestCase):
         self.assertNotIn('  push:', triggers)
         self.assertIn("  schedule:\n    - cron: '23 4 * * *'\n", triggers)
         self.assertIn('  workflow_dispatch:\n', triggers)
-        # A pull request still runs its own rows and its sample, and never the table.
-        self.assertIn("  pull_request:\n    paths:\n      - 'packages/harness/**'\n      - '.github/workflows/mutation.yml'\n", triggers)
-        self.assertIn("    if: github.event_name == 'pull_request'\n", job_block(mutation, 'sample'))
+        # A pull request never runs the table: its affected rows are mutation-affected.yml's (agent#400).
+        self.assertNotIn('pull_request', triggers)
         self.assertIn("    if: github.event_name != 'pull_request'\n", job_block(mutation, 'full'))
         main = "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
         conditions = re.findall(r'^        if: (.*)$', job_block(mutation, 'full'), re.M)
@@ -597,14 +597,14 @@ class Workflows(unittest.TestCase):
         self.assertTrue(all(shards))
         self.assertEqual(sorted(name for shard in shards for name in shard), sorted(every))
 
-    def test_a_pull_request_runs_the_rows_it_always_ran(self):
-        """Its sample is the same two commands, and a selection with no shard keeps the table's order:
-        the seed names the same rows whatever the shards do."""
-        sample = job_block(read('.github/workflows/mutation.yml'), 'sample')
-        self.assertEqual(re.findall(r'mutation-check\.mjs[^\n]*', sample),
-                         ['mutation-check.mjs --changed "$BASE" --sample 15 --seed "$SEED"',
-                          'mutation-check.mjs --sample 5 --seed "$SEED"'])
-        self.assertNotIn('--shard', sample)
+    def test_the_table_workflow_has_no_pull_request_sample(self):
+        """agent#400: a pull request runs every row its change can affect, in mutation-affected.yml, with
+        no cap and no sample. The runner keeps --sample, and a selection with no shard keeps the table's
+        order: the seed names the same rows whatever the shards do."""
+        mutation = read('.github/workflows/mutation.yml')
+        self.assertEqual(re.findall(r'^  ([A-Za-z0-9_-]+):$', mutation[mutation.index('\njobs:\n'):], re.M), ['full', 'report'])
+        self.assertNotIn('--sample', mutation)
+        self.assertNotIn('--sample', read('.github/workflows/mutation-affected.yml'))
         every = self.mutation_rows()
         chosen = self.mutation_rows('--sample', '5', '--seed', '277')
         self.assertEqual(len(chosen), 5)
@@ -986,8 +986,8 @@ class Workflows(unittest.TestCase):
         sets up no Node since #336 (below)."""
         node = json.loads(read('dev.json'))['toolchains']['node']['version']
         found = self.node_releases()
-        self.assertLessEqual({('ci.yml', 'check'), ('ci.yml', 'go-race'), ('mutation.yml', 'sample'),
-                              ('mutation.yml', 'full'), ('release.yml', 'package'),
+        self.assertLessEqual({('ci.yml', 'check'), ('ci.yml', 'go-race'), ('mutation-affected.yml', 'plan'),
+                              ('mutation-affected.yml', 'rows'), ('mutation.yml', 'full'), ('release.yml', 'package'),
                               ('dependency-audit.yml', 'dependency-audit')},
                              {(workflow, job) for workflow, job, _ in found})
         self.assertEqual([entry for entry in found if entry[2] != node], [])
