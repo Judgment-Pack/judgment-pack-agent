@@ -132,6 +132,24 @@ func (e *Error) Error() string { return Message(e.Failure) }
 type RecordedError struct {
 	Failure contract.Failure
 	Cause   error
+	// whole is the record guard's form of the whole detail Failure's was cut from, as far as
+	// WholeDetailMargin past the cut, where it is longer than the cut (#371). WholeDetail reads it, so a
+	// second writer given this error is guarded over the whole, as TypeScript's restated error is; like
+	// Error's, it is never encoded, printed or given to the model.
+	whole *string
+}
+
+// Recorded is the error a durable call fails with where its record guard changed the failure's detail
+// (#352): f, the recorded form, over cause. guarded is the guard's form of the whole detail f's was cut
+// from; the error keeps it, as far as WholeDetailMargin past the cut, only while it cuts to f's detail and
+// is longer than it (#371).
+func Recorded(f contract.Failure, cause error, guarded *string) *RecordedError {
+	held := &RecordedError{Failure: f, Cause: cause}
+	if guarded != nil && f.Detail != nil && *guarded != *f.Detail && cutUTF16(*guarded, 1000) == *f.Detail {
+		whole := cutUTF16(*guarded, 1000+WholeDetailMargin)
+		held.whole = &whole
+	}
+	return held
 }
 
 func (e *RecordedError) Error() string { return Message(e.Failure) }
@@ -301,31 +319,32 @@ func Normalize(cause error, source string, now time.Time) contract.Failure {
 // The error keeps it, so every use of the same error is guarded alike; it is read only while it still cuts
 // to the failure's detail.
 func WholeDetail(cause error, source string, now time.Time) (contract.Failure, *string) {
-	f, from := normalize(cause, source, now)
-	if from != nil && from.whole != nil && f.Detail != nil && cutUTF16(*from.whole, 1000) == *f.Detail {
-		return f, from.whole
+	f, whole := normalize(cause, source, now)
+	if whole != nil && f.Detail != nil && cutUTF16(*whole, 1000) == *f.Detail {
+		return f, whole
 	}
 	return f, f.Detail
 }
 
-// normalize is Normalize, and the *Error it read the failure from, where it read one.
-func normalize(cause error, source string, now time.Time) (contract.Failure, *Error) {
+// normalize is Normalize, and the whole detail the *Error or *RecordedError it read the failure from keeps,
+// where it read one that keeps one.
+func normalize(cause error, source string, now time.Time) (contract.Failure, *string) {
 	if source == "" {
 		source = "desk"
 	}
-	var classify func(err error, depth int) (contract.Failure, *Error)
-	classify = func(err error, depth int) (contract.Failure, *Error) {
+	var classify func(err error, depth int) (contract.Failure, *string)
+	classify = func(err error, depth int) (contract.Failure, *string) {
 		if err == nil || depth > 4 {
 			return New("unknown", source, "unknown"), nil
 		}
 		if held, ok := err.(*RecordedError); ok {
 			if f, ok := Read(held.Failure); ok {
-				return f, nil
+				return f, held.whole
 			}
 		}
 		if held, ok := err.(*Error); ok {
 			if f, ok := Read(held.Failure); ok {
-				return f, held
+				return f, held.whole
 			}
 		}
 		if err == Cancelled || err == context.Canceled {

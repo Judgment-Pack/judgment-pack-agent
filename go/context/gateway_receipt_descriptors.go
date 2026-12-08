@@ -1,6 +1,9 @@
 package runcontext
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -33,7 +36,7 @@ const (
 	GatewayDescriptorPairNotRun = "descriptor-pair-not-run"
 	// GatewayDescriptorRunNotApproved: the run's own capture is not among its binding's approved
 	// ones. This is the host's error: GatewayTrustProblem gives it, and VerifyGatewayResult refuses
-	// with it before it reads the response.
+	// with it after it reads its input and before it reads the response.
 	GatewayDescriptorRunNotApproved = "descriptor-run-not-approved"
 	// GatewayDescriptorStatementDiffers: the binding's pin is marked Customer and the receipt's
 	// statement is not the customer statement of this call: the call, the approved binding
@@ -76,6 +79,42 @@ func (e *GatewayDescriptorRefusal) Error() string {
 	return "Gateway receipt verification failed: " + e.Reason
 }
 
+// Unwrap is the refusal as a GatewayReceiptRefusal whose Check is the Reason (#403), so errors.As with a
+// *GatewayReceiptRefusal reads the check of every refusal VerifyGatewayResult gives.
+func (e *GatewayDescriptorRefusal) Unwrap() error { return &GatewayReceiptRefusal{Check: e.Reason} }
+
+// gatewayDescriptorPinMalformed is the problem of a pin that is not of its form.
+const gatewayDescriptorPinMalformed = "invalid pinned Gateway descriptor provenance"
+
+// UnmarshalJSON reads a pin's entry as the TypeScript verifier reads one (#403): only approved, run and
+// customer, and customer, where present, true or false. An entry of any other member, or whose customer
+// is null or not a boolean, is refused with the malformed pin's text, so "customer": null is never read as
+// false.
+func (p *GatewayDescriptorPin) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for name, value := range members {
+		switch name {
+		case "approved", "run":
+		case "customer":
+			if v := bytes.TrimSpace(value); !bytes.Equal(v, []byte("true")) && !bytes.Equal(v, []byte("false")) {
+				return errors.New(gatewayDescriptorPinMalformed)
+			}
+		default:
+			return errors.New(gatewayDescriptorPinMalformed)
+		}
+	}
+	type entry GatewayDescriptorPin
+	var read entry
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*p = GatewayDescriptorPin(read)
+	return nil
+}
+
 // gatewayBindingName is the gateway's binding name: nonempty, neither "." nor "..", and without
 // slash, backslash or "@".
 func gatewayBindingName(name string) bool {
@@ -111,7 +150,7 @@ func gatewayDescriptorPinProblem(pin map[string]GatewayDescriptorPin) string {
 	if pin == nil {
 		return ""
 	}
-	const malformed = "invalid pinned Gateway descriptor provenance"
+	const malformed = gatewayDescriptorPinMalformed
 	if len(pin) == 0 {
 		return malformed
 	}

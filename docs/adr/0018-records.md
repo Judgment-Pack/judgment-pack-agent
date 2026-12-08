@@ -140,6 +140,24 @@ detail was cut from (bounded as before), or dropped where there is none, so the 
 second writer given that error reads the first guard's form, not the host's raw detail, so a pattern of
 its own guard that overlaps one of the first guard's redactions can leave part of its match. Go does not
 restate the host's error: a second writer given the host's own error reads its raw whole detail, and one
-given the `failure.RecordedError` the call returned reads only the recorded form, with no whole detail
-(#371). A model's own failure is only stored in that form. If the guard refuses the detail, the call ends as `StorageOutcomeUnknown` and
+given the `failure.RecordedError` the call returned reads the guarded whole detail its recorded detail was
+cut from, which the error keeps as an unexported field bounded as above (`failure.Recorded`), so it reads
+what a second writer given TypeScript's restated error reads (#371). A model's own failure is only stored in that form. If the guard refuses the detail, the call ends as `StorageOutcomeUnknown` and
 nothing of the failure is stored.
+
+Known limits of this pass, from its reviews (#371). A second writer given TypeScript's restated error
+reads the first guard's form, not the host's raw detail, as described above; Go's host error keeps its
+raw detail. The stored detail is not always a fixed point of the guard: for the two built-in patterns
+that end at a word boundary (`aws-access-key`, `google-api-key`), a token glued to the text after it is
+no match in the whole detail, but where its last unit is the thousandth the cut ends it at a boundary,
+so the guard run again on the stored detail would redact it; nothing the whole detail's guard did not
+already leave is stored. An all-items search guards each chat entry on every search, one pass per entry,
+bounded by the chat's retained bytes, and one oversized or refused entry fails every all-items search
+of the run, whatever its terms. Two cuts to a thousand units outside the failure path are made before
+any guard reads the text, a delegated task's problem and a failed edit's result text, so a match that
+crosses the cut is not found there. A stopped TypeScript writer rethrows the call's own error where Go's
+returns the cancelled failure; neither stores anything of it. Events are stored without this pass, so a
+stored error event can hold the detail of a failure a host's model transport authored. A host
+`outputPatterns` entry can still reach the guard's work bound within the roughly 17,000 units the pass
+reads of a detail; the call then fails closed, as any refusal does, and nothing of the failure is
+stored.

@@ -1550,9 +1550,9 @@ func (w *RunWriter) RecordedResult(result ToolResult) (ToolResult, bool, error) 
 // guard reads whole: the detail the failure was authored with, before Authored cut it, as far as
 // failure.WholeDetailMargin past the cut (failure.WholeDetail), so that a match the cut would split is still
 // found. A guard refusal is returned with no failure.
-func (w *RunWriter) recordedFailureLocked(f contract.Failure, whole *string) (contract.Failure, bool, error) {
+func (w *RunWriter) recordedFailureLocked(f contract.Failure, whole *string) (contract.Failure, *string, bool, error) {
 	if f.Detail == nil {
-		return f, false, nil
+		return f, nil, false, nil
 	}
 	if whole == nil {
 		whole = f.Detail
@@ -1563,24 +1563,25 @@ func (w *RunWriter) recordedFailureLocked(f contract.Failure, whole *string) (co
 	}
 	raw, err := json.Marshal(*whole)
 	if err != nil {
-		return contract.Failure{}, false, err
+		return contract.Failure{}, nil, false, err
 	}
 	clean, changed, err := recordedForm(w.policy, guard, raw)
 	if err != nil {
-		return contract.Failure{}, false, err
+		return contract.Failure{}, nil, false, err
 	}
-	var detail string
+	var guarded string
 	if !changed {
-		return f, false, nil
+		return f, nil, false, nil
 	}
-	if err := json.Unmarshal(clean, &detail); err != nil {
-		return contract.Failure{}, false, err
+	if err := json.Unmarshal(clean, &guarded); err != nil {
+		return contract.Failure{}, nil, false, err
 	}
-	if detail = failure.CutDetail(detail); detail == *f.Detail {
-		return f, false, nil
+	detail := failure.CutDetail(guarded)
+	if detail == *f.Detail {
+		return f, nil, false, nil
 	}
 	f.Detail = &detail
-	return f, true, nil
+	return f, &guarded, true, nil
 }
 
 // RecordedValueForm is the form this writer records a value in and whether it differs (#352), as the
@@ -2134,13 +2135,15 @@ func invokeDurable[T any](ctx context.Context, binding *RunBinding, kind, source
 				// #352: the failure is recorded in the form the record guard leaves of its detail, read whole
 				// before the cut, and the call fails with that same form, so the record and what the model is
 				// given agree. A guard refusal is an unknown outcome, and nothing of the failure is stored.
-				held, changed, guardErr := w.recordedFailureLocked(failure.WholeDetail(runErr, "tool", time.Now()))
+				held, guarded, changed, guardErr := w.recordedFailureLocked(failure.WholeDetail(runErr, "tool", time.Now()))
 				if guardErr != nil {
 					w.fatal = &StorageOutcomeUnknown{cause: guardErr}
 					return zero, w.fatal
 				}
 				if changed {
-					runErr = &failure.RecordedError{Failure: held, Cause: runErr}
+					// #371: the error keeps the guarded whole its detail was cut from, so a second writer given
+					// it is guarded over the whole, as TypeScript's restated error is.
+					runErr = failure.Recorded(held, runErr, guarded)
 				}
 				updated.State = "unknown"
 				if w.budget != nil && (kind == "model" || kind == "agent") && !(kind == "agent" && admitted && ctx.Err() == nil) {
