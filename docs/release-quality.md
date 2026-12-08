@@ -271,3 +271,18 @@ reverse this before the tag. Issue #169 stays on milestone v0.17.0.
 
 No live comparison has passed for this release, and no answer-quality, token-saving or
 monetary-cost result is claimed. Routing remains off by default.
+
+## v0.17.0 scope decision
+
+v0.17.0 adds two opt-in run options, a neutral persona (#412) and leaving out built-in tool
+families (#413), and makes the record guard scan only what changed (#415). With neither option set,
+a run sends the same system text and the same tool offer as v0.16.2, byte for byte; tests in both
+languages hold the default text to v0.16.2's. The record guard change alters no stored record. The
+evaluation corpus replay therefore compares nothing this release changed for a host on the
+defaults, and v0.17.0 ships without it as a release gate, under the release owner's standing
+authority for routine release decisions. A host that sets the options changes its own prompt and
+owns that comparison. The maintainer can reverse this before the tag. Issue #169 moves to milestone
+v0.18.0.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.

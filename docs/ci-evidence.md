@@ -4,8 +4,8 @@ A release takes the evidence main CI and the full mutation table already produce
 release commit (for the table, or at an ancestor of it with the affected rows since:
 [the ancestor route](#the-ancestor-route-400)), instead of running them again, and refuses when that
 evidence is missing, partial, stale, unreadable or different. The gate is the devkit's
-[release evidence gate](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.16.0/docs/ci-evidence.md),
-vendored unchanged from devkit v0.16.0 as `scripts/dev/release_evidence.py` (line 2 names the kit
+[release evidence gate](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.16.1/docs/ci-evidence.md),
+vendored unchanged from devkit v0.16.1 as `scripts/dev/release_evidence.py` (line 2 names the kit
 file and release), with this repository's configuration in
 [`.github/ci-evidence.json`](../.github/ci-evidence.json), schema 2. The kit's document is the
 contract; this one records what the agent configures, why, and what changed.
@@ -453,7 +453,7 @@ A dispatch of the full table holds 28 runners for about two hours, for a release
 last nightly table may touch a few rows or none. So a release may take instead the newest full table in
 its commit's history together with the rows every change since that table can affect, run at the
 release commit: the gate's ancestor route (`workflows.mutation.ancestor` in the configuration; the kit's
-[ancestor route](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.16.0/docs/ci-evidence.md#the-ancestor-route)).
+[ancestor route](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.16.1/docs/ci-evidence.md#the-ancestor-route)).
 
 **When it is taken.** Only when the release commit has no dispatch or nightly run of the table at all
 (`run-missing` there, kept in the decision record as `release_commit`). A table at the commit is verified
@@ -462,13 +462,18 @@ exactly as before, and any other refusal there stands.
 **The table.** The `CI at the tag` job checks the commit out with its whole history (`fetch-depth: 0`);
 the gate refuses a shallow checkout (`ancestor-history`). It lists the table's runs on `main` created in
 the last 30 days (GitHub re-runs a run up to 30 days after it was created) and keeps those at the commit
-or one of its ancestors, by `git merge-base --is-ancestor`. A run at a commit the release does not hold,
+or on its first-parent line (`git rev-list --first-parent`), the commits `main` itself passed through. A
+commit reached only through a merge's other parent does not count. A run at a commit the release does not hold,
 such as a nightly after `main` moved on, tests code the release does not have: it is neither evidence nor
-a block, and the record lists its commit. Over the rest the rule at one commit holds: none may be
-running (`run-unfinished`), the newest attempt is taken whatever its result (`run-result` if it did not
-pass), and none newer may have failed. None at all is `ancestor-missing`. The table's run is verified at
-its own commit as a run at the release commit is: every shard, its evidence of that commit and of the
-inputs that commit holds, the 48-hour limit (`run-age`), the mutation profile's pins and the release
+a block, and the record lists its commit. None of the rest may be running (`run-unfinished`). The table is
+taken at the latest commit of the line that has one, and there the run whose latest attempt started last,
+whatever its result (`run-result` if it did not pass): an attempt's time orders runs at one commit only,
+so a re-run of an older table cannot pass over a later commit's (devkit v0.16.1). Any run at a later
+commit of the line up to the release commit that did not succeed refuses (`run-newer-failed`), whenever
+it started; a run at an earlier commit blocks nothing. None at all is `ancestor-missing`. The table's
+run is verified at its own commit as a run at the release commit is: every shard, its evidence of that
+commit and of the inputs that commit holds, the 48-hour limit counted from when the run was created, so
+a re-run does not renew it (`run-age`), the mutation profile's pins and the release
 runner's image name, platform and OS release, the identity policy at that commit.
 
 **The planner.** `.github/workflows/mutation-affected.yml` and

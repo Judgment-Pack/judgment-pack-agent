@@ -141,7 +141,7 @@ jobs:
             || { echo "The release environment could not be read; create it with a required reviewer (docs/releasing.md)" >&2; exit 1; }
           [ "${reviewers}" -ge 1 ] || { echo "The release environment requires no reviewer" >&2; exit 1; }
 
-  # The release evidence gate (scripts/dev/release_evidence.py, devkit v0.16.0; docs/ci-evidence.md):
+  # The release evidence gate (scripts/dev/release_evidence.py, devkit v0.16.1; docs/ci-evidence.md):
   # reuse only the complete evidence main CI and the full mutation table produced at this exact
   # commit, or, for the table, the newest one in the commit's history with the affected rows since,
   # dispatched at this commit from that table's commit (agent#400), or refuse: every job (main CI's since #336, the table's shards since #332) on a runner

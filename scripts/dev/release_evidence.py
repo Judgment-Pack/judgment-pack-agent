@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# from judgment-pack-devkit v0.16.0 (lib/release_evidence.py)
+# from judgment-pack-devkit v0.16.1 (lib/release_evidence.py)
 """release_evidence.py capture|verify|reuse: reuse the CI evidence main produced at the release commit.
 
 capture  Runs in a CI job on the trusted branch, after the job's checks. Writes evidence.json for
@@ -1671,6 +1671,13 @@ def is_ancestor(sha, of):
     need(code in (0, 1), 'ancestor-history', 'git merge-base --is-ancestor exited %d' % code)
     if code != 0:
         return False
+    return sha in first_parent_line(of)
+
+
+def first_parent_line(of):
+    """The commit of and its first-parent line, newest first (git rev-list --first-parent): the order
+    the trusted branch passed through them."""
+    need(isinstance(of, str) and SHA.fullmatch(of), 'ancestor-history', 'not a commit id: %r' % (of,))
     try:
         line = subprocess.run(['git', 'rev-list', '--first-parent', of], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=False,
@@ -1678,16 +1685,20 @@ def is_ancestor(sha, of):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Refusal('git-unavailable', 'git did not run') from error
     need(line.returncode == 0, 'ancestor-history', 'git rev-list --first-parent exited %d' % line.returncode)
-    return sha in line.stdout.split()
+    return line.stdout.split()
 
 
 def history_select(api, source, workflow, workflow_id, branch, now, trail=None):
     """select() over the commit's history instead of the commit: the workflow's runs on the trusted
     branch created in the re-run window, at the commit or one of its ancestors. An applicable one is
     evidence; every one not of a pull request or merge queue event takes part in the scan: none may be
-    unfinished, the selected run is the applicable one whose latest attempt started last, whatever its
-    result, and none whose latest attempt started after it may have failed. A run at a commit outside
-    the history tests code the release does not hold: it is neither evidence nor a block."""
+    unfinished. The selected run is at the latest commit of the first-parent line that has an
+    applicable run, and there the applicable one whose latest attempt started last, whatever its
+    result: an attempt's time orders runs at one commit only, so a re-run of an older table cannot
+    pass over a later commit's. None at a later commit of the line may have failed, whenever it
+    started, and none at the selected commit whose latest attempt started after it; a run at an
+    earlier commit blocks nothing. A run at a commit outside the history tests code the release does
+    not hold: it is neither evidence nor a block."""
     since = (now - dt.timedelta(days=RERUN_DAYS)).strftime('%Y-%m-%dT%H:%M:%SZ')
     runs = api.pages('actions/workflows/%d/runs?branch=%s&created=%s' % (
         workflow_id, quote(branch, safe=''), quote('>=' + since, safe=':')), 'workflow_runs')
@@ -1712,10 +1723,19 @@ def history_select(api, source, workflow, workflow_id, branch, now, trail=None):
     unfinished = [run['id'] for run in scanned if run['status'] != 'completed']
     need(not unfinished, 'run-unfinished', 'runs %s of %s in the history of %s have not completed' % (
         unfinished, workflow['path'], source['source']))
-    chosen = max(applicable, key=attempt_order)
-    newer = ['%s (%s, %s)' % (run['id'], run['event'], run['conclusion']) for run in scanned
-             if attempt_order(run) > attempt_order(chosen) and run['conclusion'] != 'success']
-    need(not newer, 'run-newer-failed', 'runs %s started after run %s and did not succeed' % (newer, chosen['id']))
+    # The line's order, not an attempt's time, orders commits: 0 is the release commit, and a smaller
+    # place a later commit.
+    place = {sha: number for number, sha in enumerate(first_parent_line(source['source']))}
+    missing = sorted({run['head_sha'] for run in history} - set(place))
+    need(not missing, 'ancestor-history', '%s not on the first-parent line of %s' % (missing, source['source']))
+    chosen = max(applicable, key=lambda run: (-place[run['head_sha']], attempt_order(run)))
+    at = place[chosen['head_sha']]
+    newer = ['%s (%s, %s, at %s)' % (run['id'], run['event'], run['conclusion'], run['head_sha']) for run in scanned
+             if run['conclusion'] != 'success' and
+             (place[run['head_sha']] < at or
+              (place[run['head_sha']] == at and attempt_order(run) > attempt_order(chosen)))]
+    need(not newer, 'run-newer-failed', 'runs %s, at a later commit than run %s at %s or started after it '
+         'there, did not succeed' % (newer, chosen['id'], chosen['head_sha']))
     return chosen
 
 
@@ -1732,6 +1752,13 @@ def verify_ancestor(api, config, source, key, now, here, trail, drift, identity,
     chosen = history_select(api, source, workflow, resolved['id'], branch, now, trail['history'])
     ancestor = chosen['head_sha']
     trail['ancestor'] = ancestor
+    # The table's age is its run's: from when it was created, the first attempt, not from its latest
+    # attempt. A re-run tests the ancestor's code again, but cannot make an old table new.
+    age = (now - timestamp(chosen['created_at'])).total_seconds()
+    need(0 <= age <= config['max_age_hours'] * 3600, 'run-age',
+         'table run %d at the ancestor %s was created %.1f hours ago; the limit is %d (a re-run does not '
+         'renew it)' % (chosen['id'], ancestor, age / 3600, config['max_age_hours']))
+    trail['created_at'] = chosen['created_at']
     # The plan is the release commit's planner's, which must be the one the ancestor's table ran
     # under: a change to it is planned by what it changed, so the full table at the commit is due.
     planner = sorted(route['planner'])
