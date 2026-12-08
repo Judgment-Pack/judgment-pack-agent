@@ -1,0 +1,198 @@
+package runcontext
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func readRouteFixture(t *testing.T, name string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile("../../contract/fixtures/turn-route/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first classifier case of the decision fixture is the base: one label, one rule, one catalogue.
+func classifierDecisionInput(t *testing.T) (policy map[string]any, catalogue RouteCatalogue, facts RouteFacts, binding any, record *RouteClassifierRecord) {
+	t.Helper()
+	var v struct {
+		Cases []struct {
+			ID    string `json:"id"`
+			Input struct {
+				Policy     map[string]any         `json:"policy"`
+				Catalogue  RouteCatalogue         `json:"catalogue"`
+				Facts      RouteFacts             `json:"facts"`
+				Binding    any                    `json:"binding"`
+				Classifier *RouteClassifierRecord `json:"classifier"`
+			} `json:"input"`
+		} `json:"cases"`
+	}
+	readRouteFixture(t, "decision.json", &v)
+	for _, c := range v.Cases {
+		if c.ID == "classifier-third" {
+			return c.Input.Policy, c.Input.Catalogue, c.Input.Facts, c.Input.Binding, c.Input.Classifier
+		}
+	}
+	t.Fatal("classifier-third missing")
+	return
+}
+
+func withLabelMember(t *testing.T, policy map[string]any, label string, member map[string]any) map[string]any {
+	t.Helper()
+	raw, _ := json.Marshal(policy)
+	var copy map[string]any
+	if err := json.Unmarshal(raw, &copy); err != nil {
+		t.Fatal(err)
+	}
+	labels := copy["classifier"].(map[string]any)["labels"].(map[string]any)
+	for k, v := range member {
+		labels[label].(map[string]any)[k] = v
+	}
+	return copy
+}
+
+func TestRouteLabelDescriptionBounds(t *testing.T) {
+	policy, _, _, _, _ := classifierDecisionInput(t)
+	var v struct {
+		Label  string `json:"label"`
+		Accept []struct {
+			ID     string         `json:"id"`
+			Member map[string]any `json:"member"`
+		} `json:"accept"`
+		Refuse []struct {
+			ID     string         `json:"id"`
+			Member map[string]any `json:"member"`
+		} `json:"refuse"`
+	}
+	readRouteFixture(t, "label-description.json", &v)
+	if len(v.Accept) == 0 || len(v.Refuse) == 0 {
+		t.Fatal("fixture has no cases")
+	}
+	for _, c := range v.Accept {
+		t.Run("accept/"+c.ID, func(t *testing.T) {
+			if _, err := ReadRoutingPolicy(withLabelMember(t, policy, v.Label, c.Member)); err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+		})
+	}
+	for _, c := range v.Refuse {
+		t.Run("refuse/"+c.ID, func(t *testing.T) {
+			if _, err := ReadRoutingPolicy(withLabelMember(t, policy, v.Label, c.Member)); !errors.Is(err, ErrTurnRouteInvalid) {
+				t.Fatalf("accepted or wrong error: %v", err)
+			}
+		})
+	}
+	// A policy built in process is held to the same bounds as one read from JSON.
+	empty, long := "", strings.Repeat("a", 201)
+	for name, d := range map[string]*string{"empty": &empty, "long": &long} {
+		p, err := ReadRoutingPolicy(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		label := p.Classifier.Labels[v.Label]
+		label.Description = d
+		p.Classifier.Labels[v.Label] = label
+		if ValidRoutingPolicy(p) {
+			t.Fatalf("%s description accepted", name)
+		}
+	}
+}
+
+func TestRouteClassifierGuidanceFixture(t *testing.T) {
+	var v struct {
+		Instructions string `json:"instructions"`
+		Cases        []struct {
+			ID       string             `json:"id"`
+			Labels   map[string]*string `json:"labels"`
+			Expected string             `json:"expected"`
+		} `json:"cases"`
+	}
+	readRouteFixture(t, "classifier-guidance.json", &v)
+	for _, c := range v.Cases {
+		t.Run(c.ID, func(t *testing.T) {
+			labels := map[string]RouteLabel{}
+			for name, d := range c.Labels {
+				labels[name] = RouteLabel{Description: d}
+			}
+			if got := RouteClassifierGuidance(labels); got != c.Expected {
+				t.Fatalf("guidance\n%q\nwanted\n%q", got, c.Expected)
+			}
+		})
+	}
+	// Byte-identical to the instruction line v0.17.0 sent: no description, nothing added.
+	if got := RouteClassifierGuidance(map[string]RouteLabel{"a": {}, "b": {}}); got != v.Instructions {
+		t.Fatalf("undescribed guidance changed: %q", got)
+	}
+}
+
+func TestRouteLabelDescriptionNeverChangesTheDecisionOnlyTheBinding(t *testing.T) {
+	policy, catalogue, facts, binding, record := classifierDecisionInput(t)
+	plain, err := ReadRoutingPolicy(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	described, err := ReadRoutingPolicy(withLabelMember(t, policy, "small", map[string]any{"description": "Short lookups."}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if described.Classifier.Labels["small"].Description == nil {
+		t.Fatal("description not read")
+	}
+	decide := func(p RoutingPolicy) (TurnRoute, string) {
+		r, e := DecideTurnRoute(p, catalogue, facts, binding, nil, record)
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, _ := json.Marshal(r)
+		return r, string(b)
+	}
+	want, wantJSON := decide(plain)
+	got, gotJSON := decide(described)
+	if want.DecidedBy != "classifier" || want.Reason != "small" || strings.Contains(gotJSON, "description") || gotJSON != wantJSON || !reflect.DeepEqual(want, got) {
+		t.Fatalf("a description changed the decision:\n%s\n%s", wantJSON, gotJSON)
+	}
+	if !ValidTurnRoute(got) {
+		t.Fatal("decision with a described label is not a valid route")
+	}
+	// The description is policy text: the digest of a binding that holds the policy moves with it.
+	if RouteDigest(map[string]any{"policy": plain}) == RouteDigest(map[string]any{"policy": described}) {
+		t.Fatal("a changed description left the policy binding unchanged")
+	}
+	if RouteDigest(map[string]any{"policy": plain}) != RouteDigest(map[string]any{"policy": plain}) {
+		t.Fatal("digest is not stable")
+	}
+}
+
+// #425: the classifier's output ceiling is at most 256 tokens and its deadline at most 30000 milliseconds; the minimums are one.
+func TestRouteClassifierCaps(t *testing.T) {
+	policy, _, _, _, _ := classifierDecisionInput(t)
+	with := func(member string, value int) map[string]any {
+		raw, _ := json.Marshal(policy)
+		var copy map[string]any
+		if err := json.Unmarshal(raw, &copy); err != nil {
+			t.Fatal(err)
+		}
+		copy["classifier"].(map[string]any)[member] = value
+		return copy
+	}
+	for _, c := range []struct {
+		member string
+		value  int
+		ok     bool
+	}{
+		{"maxOutputTokens", 256, true}, {"maxOutputTokens", 257, false}, {"maxOutputTokens", 1, true}, {"maxOutputTokens", 0, false},
+		{"timeoutMilliseconds", 30000, true}, {"timeoutMilliseconds", 30001, false}, {"timeoutMilliseconds", 1, true}, {"timeoutMilliseconds", 0, false},
+	} {
+		if _, err := ReadRoutingPolicy(with(c.member, c.value)); (err == nil) != c.ok {
+			t.Fatalf("%s %d: accepted=%v, wanted %v", c.member, c.value, err == nil, c.ok)
+		}
+	}
+}

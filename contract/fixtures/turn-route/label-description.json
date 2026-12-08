@@ -1,0 +1,96 @@
+{
+  "source": "Handwritten #426 cases: a classifier label's optional description is one to 200 characters on a single line; anything else is refused like any other bad policy value. A refusal marked shape is also refused by the record readers, which check member names and types but not string bounds.",
+  "label": "small",
+  "accept": [
+    {
+      "id": "absent",
+      "member": {}
+    },
+    {
+      "id": "one-character",
+      "member": {
+        "description": "x"
+      }
+    },
+    {
+      "id": "two-hundred-characters",
+      "member": {
+        "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "id": "punctuation-quotes-and-accents",
+      "member": {
+        "description": "Settings, sign-in; \"quoted\" text and café - one line."
+      }
+    }
+  ],
+  "refuse": [
+    {
+      "id": "empty",
+      "member": {
+        "description": ""
+      }
+    },
+    {
+      "id": "two-hundred-and-one-characters",
+      "member": {
+        "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "id": "line-feed",
+      "member": {
+        "description": "first\nsecond"
+      }
+    },
+    {
+      "id": "carriage-return",
+      "member": {
+        "description": "first\rsecond"
+      }
+    },
+    {
+      "id": "tab",
+      "member": {
+        "description": "first\tsecond"
+      }
+    },
+    {
+      "id": "nul",
+      "member": {
+        "description": "first\u0000second"
+      }
+    },
+    {
+      "id": "explicit-null",
+      "member": {
+        "description": null
+      },
+      "shape": true
+    },
+    {
+      "id": "number",
+      "member": {
+        "description": 7
+      },
+      "shape": true
+    },
+    {
+      "id": "list",
+      "member": {
+        "description": [
+          "a"
+        ]
+      },
+      "shape": true
+    },
+    {
+      "id": "unknown-member",
+      "member": {
+        "colour": "red"
+      },
+      "shape": true
+    }
+  ]
+}

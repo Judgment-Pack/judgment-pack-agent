@@ -9,7 +9,7 @@ import {encodeRequest,readAnswer,humanText,type WireAnswer} from '../engines/dee
 import {modelCompletion} from '../completion'
 import {authoredFailure} from '../failures'
 import {durableOwner} from './writer'
-import {validRoutingPolicy,decideTurnRoute,restoreTurnRoute,routeOffers,routeDigest,widenedTurnRoute,matchesRouteRule,type RoutingPolicy,type TurnRoute,type RouteCatalogue,type RouteClassifierRecord} from '../turnRoute'
+import {validRoutingPolicy,decideTurnRoute,restoreTurnRoute,routeOffers,routeDigest,widenedTurnRoute,matchesRouteRule,routeClassifierGuidance,type RoutingPolicy,type TurnRoute,type RouteCatalogue,type RouteClassifierRecord} from '../turnRoute'
 
 const needs=new WeakSet<object>()
 class RouteCapabilityNeeded extends Error {constructor(){super('TurnRouteCapabilityNeeded');needs.add(this)}}
@@ -120,7 +120,7 @@ export class TurnRouteOwner {
  }
  async #classify(values:RequestModelValues,identity:string):Promise<RouteClassifierRecord>{
   const c=this.policy.classifier!,labels=Object.keys(c.labels).sort(),context=this.context,signal=AbortSignal.any([this.session.signal,AbortSignal.timeout(c.timeoutMilliseconds)])
-  const instructions=context.system('Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {"label":"<declared label>"}. This selects cost and focus only, never authority.')
+  const instructions=context.system(routeClassifierGuidance(c.labels))
   const tools=[{name:'choose_turn_route',description:'Choose one declared route label.',schema:{type:'object',properties:{label:{type:'string',enum:labels}},required:['label'],additionalProperties:false}}]
   const opening=await context.opening(this.session.prompt,instructions,tools,this.session.context?.currentRequest)
   const slot=openThinking({...values,reasoning:normalize(this.policy.tiers[0] as import('../host').ThinkingTier,values.model.family)})

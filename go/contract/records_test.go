@@ -277,3 +277,45 @@ func TestPublishedRecordGraphFrozen(t *testing.T) {
 		}
 	}
 }
+
+// #426: the policy record shape carries a classifier label's optional description and refuses a wrongly typed or unknown member.
+func TestPolicyRecordShapeCarriesLabelDescription(t *testing.T) {
+	raw, err := os.ReadFile("../../contract/fixtures/turn-route/label-description.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Label  string `json:"label"`
+		Accept []struct {
+			ID     string         `json:"id"`
+			Member map[string]any `json:"member"`
+		} `json:"accept"`
+		Refuse []struct {
+			ID     string         `json:"id"`
+			Member map[string]any `json:"member"`
+			Shape  bool           `json:"shape"`
+		} `json:"refuse"`
+	}
+	if err = json.Unmarshal(raw, &v); err != nil || len(v.Accept) == 0 || len(v.Refuse) == 0 {
+		t.Fatalf("fixture: %v", err)
+	}
+	record := func(member map[string]any) []byte {
+		label := map[string]any{"route": "agent", "tier": "off", "skills": []any{}, "tools": []any{}, "operations": []any{"read"}, "planning": "withheld"}
+		for k, x := range member {
+			label[k] = x
+		}
+		b, _ := json.Marshal(map[string]any{"version": 2, "routing": map[string]any{"mode": "auto", "tiers": []any{"off"}, "classifier": map[string]any{"labels": map[string]any{v.Label: label}, "maxOutputTokens": 32, "timeoutMilliseconds": 1000}}})
+		return b
+	}
+	for _, c := range v.Accept {
+		if err := CheckRecord("policy", record(c.Member)); err != nil {
+			t.Fatalf("accept %s: %v", c.ID, err)
+		}
+	}
+	for _, c := range v.Refuse {
+		// The record reader checks member names and types, not string bounds; the policy validator holds those.
+		if c.Shape && CheckRecord("policy", record(c.Member)) == nil {
+			t.Fatalf("refuse %s: accepted", c.ID)
+		}
+	}
+}
