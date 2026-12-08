@@ -165,6 +165,7 @@ $pkg/testing/scenarioDriver.ts
 $pkg/certification/recorder.test.ts
 $pkg/scripts/mutation-check.mjs
 $pkg/scripts/mutation-rows.json
+$pkg/scripts/mutation-costs.json
 $pkg/scripts/record-conformance.mjs
 $pkg/scripts/scripted-server.mjs
 $pkg/scripts/packed-smoke.mjs

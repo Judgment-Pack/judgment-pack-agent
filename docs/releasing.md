@@ -186,8 +186,10 @@ fails: release a new version.
 
 ### The mutation table and exact-source CI evidence
 
-The full mutation table runs nightly and by dispatch, not on a push to `main`; pull requests run a
-sample. The release takes every full shard, all 28, of a dispatch run on main at the commit
+The full mutation table runs nightly and by dispatch, not on a push to `main`. A pull request runs
+every row its change can affect (`.github/workflows/mutation-affected.yml`, the `every affected row`
+check; the rule is in `packages/harness/scripts/mutation-check.mjs`), with no cap and no sample. That
+check is not yet release evidence (#400). The release takes every full shard, all 28, of a dispatch run on main at the commit
 ([step 5](#prepare-the-release)),
 with `contract`, `check`, `go-race-a`, `go-race-b`, `go-race-c` and `go-race-d`, through the [release evidence gate](ci-evidence.md). It selects the
 newest dispatch attempt on main whatever its result; a newer failed, cancelled or running attempt
