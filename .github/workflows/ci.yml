@@ -132,13 +132,13 @@ jobs:
       # Unconditionally, before the first step that runs Node (#334): the check profile records `node`
       # only at the end of the job, so a setup-node skipped or moved later would record the pin for steps
       # that ran on the image's own Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.dev.outputs.node }}
       # The Go release is the manifest's (toolchains.go.version), not a pin here. The Go module's
       # own version, go/go.mod's `go` line, is the lowest the module builds with; CI runs the
       # release the module was measured on (ADR-0004), which is newer.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.dev.outputs.go == 'true'
         with:
           go-version: ${{ steps.dev.outputs.goversion }}
@@ -273,10 +273,10 @@ jobs:
           steps = [row["name"] for row in m["checks"]] + (["parity"] if "parity" in m else [])
           print("others=" + ",".join(name for name in steps if name != os.environ["RACE_STEP"]))
           PY
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.dev.outputs.node }}
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ steps.dev.outputs.goversion }}
           cache: false
