@@ -97,18 +97,19 @@ rule.
    be pointed at an older commit. There are two routes
    ([the gate document](ci-evidence.md#the-ancestor-route-400)):
 
-   - **The rows since the last table** (#400). Take this route when the newest full table on `main` in
-     the commit's history passed, started within the last 48 hours, and nothing newer than it there failed
+   - **The rows since the last table** (#400). Take this route when the full table at the latest commit of `main`'s
+     first-parent line that has one passed, was created (first attempt) within the last 48 hours, and no run
+     at a later commit there failed
      or is running; and when neither `.github/workflows/mutation-affected.yml` nor
      `packages/harness/scripts/mutation-check.mjs` changed since its commit. Find that commit (the
-     `headSha` of the newest run listed, whatever its result; it must be an ancestor of the merge
-     commit), then dispatch the rows every change since it can affect:
+     `headSha` of the newest run listed, whatever its result; it must be on the first-parent line of
+     `main` at the release commit), then dispatch the rows the planner selects for the changes since it (the gate document names what it does not select):
 
      ```sh
      git fetch origin
      gh run list --repo Judgment-Pack/judgment-pack-agent --workflow mutation.yml --branch main \
        --limit 5 --json headSha,event,status,conclusion,createdAt
-     git merge-base --is-ancestor <the table's commit> origin/main && echo ancestor
+     git rev-list --first-parent origin/main | grep -qx <the table's commit> && echo on-the-line
      gh workflow run mutation-affected.yml --repo Judgment-Pack/judgment-pack-agent --ref main -f base=<the table's commit>
      gh run list --repo Judgment-Pack/judgment-pack-agent --workflow mutation-affected.yml \
        --event workflow_dispatch --commit "$(git rev-parse origin/main)"
@@ -172,7 +173,7 @@ Every job works on the commit the run was started for, by its digest, not on the
    link are also required before draft/publication. If a `go/<tag>` tag already exists it must name that same commit, or the
    run is refused: a `go/` tag never points anywhere but at a `v` release commit.
 2. **Verifies trusted exact-source CI evidence.** The devkit's
-   [release evidence gate](ci-evidence.md) (v0.16.0, vendored as `scripts/dev/release_evidence.py`)
+   [release evidence gate](ci-evidence.md) (v0.16.1, vendored as `scripts/dev/release_evidence.py`)
    requires complete successful `contract`, `check`, `go-race-a`, `go-race-b`, `go-race-c` and `go-race-d` jobs and every full mutation shard of
    trusted main runs at the exact release commit, with the inputs the commit holds (or, for the table,
    every shard of the newest one in the commit's history, with the affected rows since at the commit,
