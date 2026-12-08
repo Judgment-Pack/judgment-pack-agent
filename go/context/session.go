@@ -1435,6 +1435,14 @@ func ContextualSession(ctx context.Context, session Session) (*Run, error) {
 // trusted-host callback receives detached final declarations before approval continuation
 // can dispatch a host action. It carries no executable registry or new authority.
 func ContextualSessionWithEnrollment(ctx context.Context, session Session, enroll func(context.Context, string, []contract.ToolOfferHostTool) error) (*Run, error) {
+	// agent#412, agent#413: the persona and the tool families left out, read closed before anything is offered.
+	if err := ReadPersona(session.Persona); err != nil {
+		return nil, failure.Authored("configuration", err.Error(), "context")
+	}
+	left, err := ReadLeaveOutTools(session.LeaveOutTools)
+	if err != nil {
+		return nil, failure.Authored("configuration", err.Error(), "context")
+	}
 	for _, tool := range session.Tools {
 		if wire.RuntimeTaxonomyProblem(tool.Meta, tool.Name) != "" {
 			return nil, failure.Authored("configuration", "Runtime tool taxonomy refused. Nothing was sent.", "context")
@@ -1895,10 +1903,10 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 		}
 	}
 	tools := append([]HostTool{}, session.HostTools...)
-	if held.MemoryAdmitted() && held.ContextPhase() != "plan" {
+	if held.MemoryAdmitted() && held.ContextPhase() != "plan" && !left[FamilyEdits] {
 		tools = append(tools, held.Drafts.Tools()...)
 	}
-	if held.MemoryAdmitted() {
+	if held.MemoryAdmitted() && !left[FamilyRemember] {
 		tools = append(tools, held.Memories.Tool())
 	}
 	tools = append(tools, held.Ledger.Tools()...)
@@ -1913,7 +1921,7 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 	}
 	// ADR-0010: request_review where the critic's mode is auto and nothing forces it off, after the
 	// loaders; a call outside the author's phase is refused by the switch.
-	if held.Review.Offered() {
+	if held.Review.Offered() && !left[FamilyReview] {
 		tools = append(tools, held.Review.ReviewHost(func() bool { return !held.CriticReading && !held.Reformatting }))
 	}
 	held.Execution.PlanRefused = func() {
@@ -2080,8 +2088,14 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 	if err := held.Execution.PublishPlanDecision(ctx); err != nil {
 		return nil, err
 	}
+	held.Execution.PlanLeftOut = left[FamilyPlan]
 	if session.AllowConversation {
-		tools = append(tools, held.Execution.Tool(), held.Execution.CompletionTool(), held.Execution.BudgetTool())
+		if !left[FamilyPlan] {
+			tools = append(tools, held.Execution.Tool(), held.Execution.CompletionTool())
+		}
+		if !left[FamilyBudget] {
+			tools = append(tools, held.Execution.BudgetTool())
+		}
 	}
 	wrapped := make([]HostTool, 0, len(tools))
 	for _, tool := range tools {
