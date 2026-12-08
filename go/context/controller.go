@@ -17,8 +17,19 @@ import (
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
 )
 
+const (
+	executionBeforeBudget          = "TASK EXECUTION: For work requiring several stages, use update_plan to track concrete pending and in_progress steps. Close the active step with complete_plan_step and exact planRevision, using acknowledged operation ids or artifact observations; use not-needed with a reason for unnecessary work. update_plan may carry existing terminal rows unchanged. A plan decision applies only to its proposed task-list change and cannot approve a host action. Skip planning overhead for simple replies. Use the current accepted plan when present; do not repeatedly re-plan or ask the user to repeat an already authorized request. Update progress at meaningful boundaries, and preserve completed work across continuation. A task list is working state, not approval or proof: mark a step complete only when its required result exists, and distinguish a proposed change from a saved change. Keep a multi-stage task plan current; it estimates work but cannot grant more requests. An unsaved working object remains in the exact arguments of its completed operations. Continue from those retained arguments after validation or evaluation; rereading the saved workspace does not retrieve an unsaved proposal. Recheck the saved revision before applying changes. Use tool results already obtained; do not reread unchanged instructions or schemas or scan the entire conversation. On continuation, inspect the latest completed result and its exact arguments before doing more work. A newer saved workspace object takes precedence over an older chat draft when editing that object; preserve its identity. For a focused change, inspect the relevant contract once, make the smallest proposal, verify the affected behavior and return it. Do not restart discovery after context compaction. Before repeating a failed read, correct its arguments using the current context index. If blocked, state the exact missing information. "
+	executionBudgetSentence        = "When requests run low, finish the concrete result or call request_budget_increase with the reason and next concrete step. Desk owns budget extensions; this tool requests but never grants one."
+	executionWithoutBudgetSentence = "When requests run low, finish the concrete result."
+	executionAfterBudget           = " Never modify expected tests merely to match actual results. Current user instructions and host permissions remain authoritative."
+)
+
 // ExecutionInstructions is the stable part of the execution guidance (EXECUTION_INSTRUCTIONS).
-const ExecutionInstructions = "TASK EXECUTION: For work requiring several stages, use update_plan to track concrete pending and in_progress steps. Close the active step with complete_plan_step and exact planRevision, using acknowledged operation ids or artifact observations; use not-needed with a reason for unnecessary work. update_plan may carry existing terminal rows unchanged. A plan decision applies only to its proposed task-list change and cannot approve a host action. Skip planning overhead for simple replies. Use the current accepted plan when present; do not repeatedly re-plan or ask the user to repeat an already authorized request. Update progress at meaningful boundaries, and preserve completed work across continuation. A task list is working state, not approval or proof: mark a step complete only when its required result exists, and distinguish a proposed change from a saved change. Keep a multi-stage task plan current; it estimates work but cannot grant more requests. An unsaved working object remains in the exact arguments of its completed operations. Continue from those retained arguments after validation or evaluation; rereading the saved workspace does not retrieve an unsaved proposal. Recheck the saved revision before applying changes. Use tool results already obtained; do not reread unchanged instructions or schemas or scan the entire conversation. On continuation, inspect the latest completed result and its exact arguments before doing more work. A newer saved workspace object takes precedence over an older chat draft when editing that object; preserve its identity. For a focused change, inspect the relevant contract once, make the smallest proposal, verify the affected behavior and return it. Do not restart discovery after context compaction. Before repeating a failed read, correct its arguments using the current context index. If blocked, state the exact missing information. When requests run low, finish the concrete result or call request_budget_increase with the reason and next concrete step. Desk owns budget extensions; this tool requests but never grants one. Never modify expected tests merely to match actual results. Current user instructions and host permissions remain authoritative."
+const ExecutionInstructions = executionBeforeBudget + executionBudgetSentence + executionAfterBudget
+
+// ExecutionInstructionsWithoutBudget is the same paragraph for a run that left the budget family out
+// (agent#413): the sentence that names request_budget_increase gives way to one that does not.
+const ExecutionInstructionsWithoutBudget = executionBeforeBudget + executionWithoutBudgetSentence + executionAfterBudget
 
 // ToolAllowance is a tool-call cap as the request state states it (agent#13): response, a parent's
 // and its children's together; task, one child's.
@@ -391,6 +402,9 @@ type ExecutionController struct {
 	// PlanLeftOut is set where the run left the plan family out (agent#413): the TASK EXECUTION paragraph
 	// is then in neither the system text nor the guidance.
 	PlanLeftOut bool
+	// BudgetLeftOut is set where the run left the budget family out: the paragraph then does not name
+	// request_budget_increase.
+	BudgetLeftOut bool
 	// ToolAllowance is the tool-call cap this run works under, where a delegation coordinator holds
 	// one (agent#13): the response's, shared by a parent and its children, or a child's own budget.
 	// Stated in the request state as toolCalls.
@@ -949,7 +963,16 @@ func (c *ExecutionController) Guidance() string {
 	if c.PlanLeftOut {
 		return c.RequestState()
 	}
-	return ExecutionInstructions + "\n" + c.RequestState()
+	return c.instructions() + "\n" + c.RequestState()
+}
+
+// instructions is the execution paragraph this run carries: without the budget sentence where the budget
+// family is left out.
+func (c *ExecutionController) instructions() string {
+	if c.BudgetLeftOut {
+		return ExecutionInstructionsWithoutBudget
+	}
+	return ExecutionInstructions
 }
 
 // StableInstructions is what a model loop appends to its instructions for the stable system text: a line
@@ -958,7 +981,7 @@ func (c *ExecutionController) StableInstructions() string {
 	if c.PlanLeftOut {
 		return ""
 	}
-	return "\n" + ExecutionInstructions
+	return "\n" + c.instructions()
 }
 
 // RequestState is the part of the guidance that changes between requests: the repetition note,

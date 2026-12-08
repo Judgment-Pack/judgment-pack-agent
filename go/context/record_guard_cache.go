@@ -165,6 +165,9 @@ func (c *recordGuardCache) fresh(entry *recordGuardEntry) bool {
 			return false
 		}
 	}
+	// Redundant defence: a member whose scan emitted a label held it unemitted when it was scanned, so the
+	// label is already in the set when no pending label has been emitted since (the guard's set only grows).
+	// It is kept so that the cache never leaves the guard's set short of what a full scan leaves.
 	for name := range entry.figures {
 		g.emittedLabels["[redacted: "+name+"]"] = true
 	}

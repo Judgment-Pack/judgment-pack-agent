@@ -257,3 +257,51 @@ func TestRecordGuardCacheRescansOnGuardOrPolicyChange(t *testing.T) {
 		t.Fatalf("a guard in another mode scanned %d of %d bytes", got, whole)
 	}
 }
+
+// A work-bound refusal partway through a pass: the full scan and the cached scan refuse alike, the entries made
+// before the refusal are kept, and the next pass over a record without the member that refused agrees with a full
+// scan and is served from them.
+func TestRecordGuardCacheKeepsTheEntriesMadeBeforeARefusalPartway(t *testing.T) {
+	incremental, full := recordCacheGuard(t), recordCacheGuard(t)
+	rows := func(bomb string) *Value {
+		items := []string{}
+		for i, text := range []string{"first", "second", bomb, "third"} {
+			result := strings.Repeat("row "+text+" of the result; ", 60)
+			if len(text) > 1000 {
+				result = text // a member past the guard's work bound
+			}
+			raw, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("d%d", i), "result": result})
+			items = append(items, string(raw))
+		}
+		return MustParseJSON(`{"id":"run-1","status":"running","text":"start","durable":{"dispatches":[` + strings.Join(items, ",") + `]}}`)
+	}
+	cache := &recordGuardCache{}
+	refusedRecord := rows(strings.Repeat("x", 200000))
+	_, errCached := writeRecord(CheckpointSchema, refusedRecord, RecordDefaults, incremental, recordCacheNow, "", cache)
+	_, errFull := writeRecord(CheckpointSchema, refusedRecord, RecordDefaults, full, recordCacheNow, "", nil)
+	if errCached == nil || errFull == nil || errCached.Error() != errFull.Error() {
+		t.Fatalf("the passes did not refuse alike: cached %v, full %v", errCached, errFull)
+	}
+	if len(cache.entries) == 0 {
+		t.Fatal("the entries made before the refusal were dropped")
+	}
+	if !reflect.DeepEqual(emittedLabelsOf(incremental), emittedLabelsOf(full)) {
+		t.Fatal("emitted labels differ after the refusal")
+	}
+	next := rows("fourth")
+	before := cache.scanned
+	got, err := writeRecord(CheckpointSchema, next, RecordDefaults, incremental, recordCacheNow, "", cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := writeRecord(CheckpointSchema, next, RecordDefaults, full, recordCacheNow, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.JSON(), want.JSON()) || !reflect.DeepEqual(emittedLabelsOf(incremental), emittedLabelsOf(full)) {
+		t.Fatalf("after the refusal the cached pass wrote\n%s\nwhere a full scan writes\n%s", got.JSON(), want.JSON())
+	}
+	if scanned := cache.scanned - before; scanned > len(next.JSON())/2 {
+		t.Fatalf("the pass after the refusal scanned %d of %d bytes: the entries made before it were not served", scanned, len(next.JSON()))
+	}
+}

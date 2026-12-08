@@ -83,4 +83,20 @@ describe('record guard cache (#415)',()=>{
   expect(JSON.stringify(got)).toBe(JSON.stringify(writeRecord(CRITIQUE_SCHEMA,value,RECORD_DEFAULTS,guardWith(),now)))
   expect(cache.scanned).toBe(0)
  })
+ it('keeps the entries made before a work-bound refusal partway through a pass, and agrees with a full scan after it',()=>{
+  const incremental=guardWith(),full=guardWith()
+  const rows=(bomb:string)=>({id:'run-1',status:'running',text:'start',durable:{dispatches:['first','second',bomb,'third'].map((text,i)=>({id:`d${i}`,result:text.length>1000?text:`row ${text} of the result; `.repeat(60)}))}})
+  const cache=new RecordGuardCache()
+  const refused=rows('x'.repeat(200000))
+  const failure=(run:()=>unknown)=>{try{run();return undefined}catch(error){return (error as Error).message}}
+  const cached=failure(()=>writeCachedRecord(cache,CHECKPOINT_SCHEMA,refused,{...RECORD_DEFAULTS},incremental,now))
+  const scanned=failure(()=>writeRecord(CHECKPOINT_SCHEMA,refused,{...RECORD_DEFAULTS},full,now))
+  expect(cached).toBeDefined();expect(cached).toBe(scanned)
+  expect(emitted(incremental)).toEqual(emitted(full))
+  const next=rows('fourth'),before=cache.scanned
+  const got=writeCachedRecord(cache,CHECKPOINT_SCHEMA,next,{...RECORD_DEFAULTS},incremental,now)
+  const want=writeRecord(CHECKPOINT_SCHEMA,next,{...RECORD_DEFAULTS},full,now)
+  expect(JSON.stringify(got)).toBe(JSON.stringify(want));expect(emitted(incremental)).toEqual(emitted(full))
+  expect(cache.scanned-before).toBeLessThanOrEqual(JSON.stringify(next).length/2)
+ })
 })

@@ -3,11 +3,14 @@
  * conversation run's system text, and the built-in tool families a run leaves out of its offer. The Go adapter
  * reads the same words (go/adapter/eino/persona_test.go, go/context/persona_test.go).
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { afterPolicy } from './testing/afterPolicy'
 import { vercel as admittedEngine } from './engines/vercel/index'
+import { deepagents as admittedDeepagents } from './engines/deepagents/index'
+import { reviewRefusal } from './criticSwitch'
 import { CONVERSATION_SYSTEM, HOST_SYSTEM, TOOL_FAMILIES, readLeaveOutTools, readPersona } from './engines/contract'
-import { EXECUTION_INSTRUCTIONS } from './execution/controller'
+import { createHash } from 'node:crypto'
+import { EXECUTION_INSTRUCTIONS, EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET } from './execution/controller'
 import { DATA_RULE } from './framing'
 import { PROJECT_INSTRUCTIONS_HEADER } from './prompt'
 import { configureHarness } from './host'
@@ -15,6 +18,9 @@ import { normalize } from './thinking'
 import type { AssistantEvent, AssistantSession, McpToolResult, ModelCall } from './engine'
 
 const vercel = afterPolicy(admittedEngine)
+const deepagents = afterPolicy(admittedDeepagents)
+/** The engine the conversations below run on: each engine's own suite sets it. */
+let engine = vercel
 
 afterEach(() => configureHarness({ brief: () => undefined, memoryFor: () => undefined, projectInstructions: () => undefined }))
 
@@ -53,7 +59,7 @@ async function conversation(overrides: Partial<AssistantSession>, script: (n: nu
     signal: new AbortController().signal, ...overrides
   }
   const events: AssistantEvent[] = []
-  for await (const event of vercel.start(input)) if (event.type !== 'usage') events.push(event)
+  for await (const event of engine.start(input)) if (event.type !== 'usage') events.push(event)
   return { asked, events }
 }
 
@@ -93,7 +99,9 @@ describe('the host persona (agent#412)', () => {
   })
 })
 
-describe('built-in tool families left out of the offer (agent#413)', () => {
+describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-in tool families left out of the offer on %s (agent#413, agent#419)', (_name, under) => {
+  beforeEach(() => { engine = under })
+  afterEach(() => { engine = vercel })
   const FAMILY_TOOLS: Record<string, string[]> = {
     edits: ['propose_edit', 'propose_delete', 'propose_insert', 'undo_edit'],
     remember: ['remember'],
@@ -109,6 +117,15 @@ describe('built-in tool families left out of the offer (agent#413)', () => {
     budget: { name: 'request_budget_increase', args: { reason: 'more', nextStep: 'finish' } }
   }
 
+  /** What the refusal of a call to a tool left out says: the unoffered path's own sentence, which the gate behind it does not word the same way. */
+  const REFUSALS: Record<string, string> = {
+    edits: 'Only the author may edit a proposal draft.',
+    remember: 'Only the author may propose memory.',
+    review: reviewRefusal('left-out'),
+    plan: 'the call did not leave the page and nothing was written',
+    budget: 'the call did not leave the page and nothing was written'
+  }
+
   it('offers today’s tools and system text with nothing left out', async () => {
     const today = (await conversation({}, hello)).asked[0]!
     for (const names of Object.values(FAMILY_TOOLS)) for (const name of names) expect(today.tools).toContain(name)
@@ -117,6 +134,15 @@ describe('built-in tool families left out of the offer (agent#413)', () => {
       expect(again).toEqual(today)
     }
     expect(today.system).toContain('TASK EXECUTION')
+    expect(today.system).toContain(EXECUTION_INSTRUCTIONS)
+  })
+
+  it('words the paragraph without the budget sentence as the default with that one sentence replaced', () => {
+    const budget = 'When requests run low, finish the concrete result or call request_budget_increase with the reason and next concrete step. Desk owns budget extensions; this tool requests but never grants one.'
+    expect(EXECUTION_INSTRUCTIONS).toContain(budget)
+    expect(EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET).toBe(EXECUTION_INSTRUCTIONS.replace(budget, 'When requests run low, finish the concrete result.'))
+    expect(EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET).not.toContain('request_budget_increase')
+    expect(createHash('sha256').update(EXECUTION_INSTRUCTIONS).digest('hex')).toBe('b915635244403b40b659fa24008bcf06fd8be3a3cfe4953f3d6c55bef5d11a6c')
   })
 
   it.each(TOOL_FAMILIES)('leaves %s out alone: its tools and, for plan, the TASK EXECUTION paragraph', async (family) => {
@@ -125,12 +151,15 @@ describe('built-in tool families left out of the offer (agent#413)', () => {
     expect(asked.length).toBeGreaterThanOrEqual(2)
     expect(asked[0]!.tools).toEqual(today.tools.filter((name) => !FAMILY_TOOLS[family]!.includes(name)))
     expect(asked[0]!.system.includes('TASK EXECUTION')).toBe(family !== 'plan')
-    if (family !== 'plan') expect(asked[0]!.system).toBe(today.system)
+    if (family === 'budget') expect(asked[0]!.system).toBe(today.system.replace(EXECUTION_INSTRUCTIONS, EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET))
+    else if (family !== 'plan') expect(asked[0]!.system).toBe(today.system)
     else expect(asked[0]!.system).toBe(today.system.replace('\n' + EXECUTION_INSTRUCTIONS, ''))
     // A call to a tool left out is refused as an unoffered one, never run.
     const result = events.find((event) => event.type === 'tool_result' && event.name === PROBES[family]!.name)
     expect(result, family).toMatchObject({ type: 'tool_result', isError: true })
-    expect((result as { text: string }).text).toMatch(/refused/i)
+    expect((result as { text: string }).text).toContain(REFUSALS[family]!)
+    // The budget sentence goes with the budget family, and the paragraph stays (agent#419).
+    expect(asked[0]!.system.includes('request_budget_increase')).toBe(family !== 'budget' && family !== 'plan')
   })
 
   it('ends at its request limit without budget as it does when an increase is refused', async () => {

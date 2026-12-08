@@ -144,6 +144,7 @@ export class RecordGuardCache {
   const entry=this.entries.get(key)
   if(entry){
    if(entry.pending.every(label=>!emitted.has(label))){
+    // Redundant defence: a member whose scan emitted a label held it unemitted when it was scanned, so the label is already in the set when no pending label has been emitted since (the guard's set only grows). Kept so that the cache never leaves the guard's set short of what a full scan leaves.
     for(const name of Object.keys(entry.figures))emitted.add(`[redacted: ${name}]`)
     this.used!.add(key);addFigures(figures,entry.figures)
     return entry.clean===undefined?value:JSON.parse(entry.clean) as T

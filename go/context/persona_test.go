@@ -2,6 +2,8 @@ package runcontext
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -77,6 +79,11 @@ func TestEachFamilyLeftOutAloneChangesOnlyItsToolsAndItsText(t *testing.T) {
 			if stable != "" || strings.Contains(guidance, "TASK EXECUTION") {
 				t.Errorf("plan left out but the TASK EXECUTION paragraph stayed")
 			}
+		} else if family == FamilyBudget {
+			// The paragraph stays, without the sentence that names the tool left out (agent#419).
+			if stable != "\n"+ExecutionInstructionsWithoutBudget || !strings.HasPrefix(guidance, ExecutionInstructionsWithoutBudget+"\n") || strings.Contains(stable+guidance, "request_budget_increase") {
+				t.Errorf("budget left out, and the TASK EXECUTION paragraph still names the tool")
+			}
 		} else if stable != "\n"+ExecutionInstructions || !strings.HasPrefix(guidance, ExecutionInstructions+"\n") {
 			t.Errorf("%s left out changed the TASK EXECUTION paragraph", family)
 		}
@@ -103,5 +110,32 @@ func TestAnUnknownPersonaOrFamilyEndsTheRunBeforeAnyRequest(t *testing.T) {
 	}
 	if ReadPersona("") != nil {
 		t.Fatal("the Desk's own persona was refused")
+	}
+}
+
+// agent#419: the paragraph without the budget sentence is the default's with that one sentence replaced, and
+// the default's bytes are what they were.
+func TestTheBudgetSentenceIsTheOnlyDifferenceBetweenTheTwoParagraphs(t *testing.T) {
+	const budget = "When requests run low, finish the concrete result or call request_budget_increase with the reason and next concrete step. Desk owns budget extensions; this tool requests but never grants one."
+	if !strings.Contains(ExecutionInstructions, budget) || strings.Contains(ExecutionInstructionsWithoutBudget, "request_budget_increase") {
+		t.Fatal("the budget sentence is not where the default has it, or the other paragraph still names the tool")
+	}
+	if strings.Replace(ExecutionInstructions, budget, "When requests run low, finish the concrete result.", 1) != ExecutionInstructionsWithoutBudget {
+		t.Fatal("the two paragraphs differ by more than the budget sentence")
+	}
+	if !strings.HasPrefix(ExecutionInstructions, "TASK EXECUTION: For work requiring several stages, use update_plan") || !strings.HasSuffix(ExecutionInstructions, "Current user instructions and host permissions remain authoritative.") || fmt.Sprintf("%x", sha256.Sum256([]byte(ExecutionInstructions))) != "b915635244403b40b659fa24008bcf06fd8be3a3cfe4953f3d6c55bef5d11a6c" {
+		t.Fatalf("the default paragraph changed: %d bytes", len(ExecutionInstructions))
+	}
+}
+
+// agent#419: a call to request_review with the review family left out is refused with its own sentence.
+func TestARequestReviewLeftOutIsRefusedWithItsOwnSentence(t *testing.T) {
+	_, run := offerOf(t, func(s *Session) { s.LeaveOutTools = []string{FamilyReview} })
+	if run.Context.RefuseReview() != ReviewRefusal("left-out") || ReviewRefusal("left-out") == ReviewRefusal("outside") {
+		t.Fatal("a request_review left out was not refused with its own sentence")
+	}
+	_, today := offerOf(t, nil)
+	if today.Context.RefuseReview() != ReviewRefusal("outside") {
+		t.Fatal("the refusal outside the author's run changed")
 	}
 }
