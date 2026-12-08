@@ -1430,8 +1430,9 @@ set ends the run with a `configuration` failure and nothing is sent.
   request using the host's instructions and tools. Everything after it is the run's as before: the data rule
   (`DATA_RULE`, byte for byte), the language instructions, the execution paragraph and the order of the layers. The
   host's identity and rules reach the model only through `projectInstructions()`, framed as instructions to
-  follow where they do not contradict the rules above them. A host never supplies free-form system text. A
-  `purpose` run keeps its own system text, and a delegated child inherits the persona.
+  follow where they do not contradict the rules above them. A host never supplies free-form system text. The
+  persona applies only to conversation runs: a `purpose` run keeps its own system text and ignores `persona`. A
+  delegated child inherits the persona.
 - **`leaveOutTools`** (Go `Run.LeaveOutTools`, TypeScript `leaveOutTools`). Names built-in tool families the run
   does not offer: `edits` (`propose_edit`, `propose_delete`, `propose_insert`, `undo_edit`), `remember`, `review`
   (`request_review`), `plan` (`update_plan`, `complete_plan_step`) and `budget` (`request_budget_increase`). A tool
@@ -1439,7 +1440,13 @@ set ends the run with a `configuration` failure and nothing is sent.
   tool before anything runs (the gate refuses it again behind that). Leaving out `plan` also leaves out the
   `TASK EXECUTION` paragraph (`EXECUTION_INSTRUCTIONS`), from the stable system text and from the guidance. Without
   `budget`, a run that reaches its request limit pauses as it does when an increase is refused: `budget_paused`,
-  then `end`. With nothing left out the offer and the system text are byte for byte as before.
+  then `end`. Leaving out `budget` also drops, from the `TASK EXECUTION` paragraph, the sentence that names
+  `request_budget_increase` (`EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET`); a call to a `request_review` left out is
+  refused with its own sentence, not the one for a call outside the author's run. With nothing left out the offer
+  and the system text are byte for byte as before.
+
+`persona` and `leaveOutTools` are run options, not run state: neither is stored in a checkpoint. A host that
+resumes a run must send them again; a host that does not gets the default persona and the full offer back.
 
 ## The chat-scoped context
 
