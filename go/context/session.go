@@ -2089,6 +2089,8 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 		return nil, err
 	}
 	held.Execution.PlanLeftOut = left[FamilyPlan]
+	held.Execution.BudgetLeftOut = left[FamilyBudget]
+	held.Review.LeftOut = left[FamilyReview]
 	if session.AllowConversation {
 		if !left[FamilyPlan] {
 			tools = append(tools, held.Execution.Tool(), held.Execution.CompletionTool())

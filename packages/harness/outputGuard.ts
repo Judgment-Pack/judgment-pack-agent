@@ -22,6 +22,7 @@ export function readOutputAllow(value:unknown):string[]{
  return [...value]
 }
 export class RecordsRefused extends OutputRefused {}
+/** The record guard cache (`records.ts`, RecordGuardCache) depends on two things here: `emittedLabels` only grows, and the patterns never change after construction. A change to either must change the cache with it. */
 export class OutputGuard {
  declaredNames:ReadonlySet<string>=new Set()
  readonly mode:'off'|'redact'|'refuse'

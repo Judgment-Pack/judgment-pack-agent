@@ -90,6 +90,11 @@ type outputCompiled struct {
 	name    string
 	pattern *CompiledPattern
 }
+
+// OutputGuard is the output guard.
+//
+// The record guard cache (record_guard_cache.go) depends on two things here: the set of emitted labels only
+// grows, and the patterns never change after construction. A change to either must change the cache with it.
 type OutputGuard struct {
 	DeclaredNames map[string]bool
 	mu            sync.Mutex
