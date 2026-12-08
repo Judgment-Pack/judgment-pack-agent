@@ -908,78 +908,22 @@
       "additionalProperties": false,
       "properties": {
         "route": {
-          "enum": [
-            "direct",
-            "agent"
-          ]
+          "$ref": "#/$defs/routeSelection/properties/route"
         },
         "tier": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "pattern": "^[^\\u0000-\\u001f]+$"
+          "$ref": "#/$defs/routeSelection/properties/tier"
         },
         "skills": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[^\\u0000-\\u001f]+$"
-          },
-          "uniqueItems": true,
-          "maxItems": 128
+          "$ref": "#/$defs/routeSelection/properties/skills"
         },
         "tools": {
-          "oneOf": [
-            {
-              "const": "all"
-            },
-            {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 100,
-                "pattern": "^[^\\u0000-\\u001f]+$"
-              },
-              "uniqueItems": true,
-              "maxItems": 128
-            }
-          ]
+          "$ref": "#/$defs/routeSelection/properties/tools"
         },
         "operations": {
-          "oneOf": [
-            {
-              "const": "all"
-            },
-            {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "discover",
-                  "read",
-                  "answer",
-                  "check",
-                  "transform",
-                  "evaluate",
-                  "propose",
-                  "act",
-                  "run",
-                  "own-state",
-                  "ask"
-                ]
-              },
-              "uniqueItems": true,
-              "maxItems": 128
-            }
-          ]
+          "$ref": "#/$defs/routeSelection/properties/operations"
         },
         "planning": {
-          "enum": [
-            "offered",
-            "withheld"
-          ]
+          "$ref": "#/$defs/routeSelection/properties/planning"
         },
         "description": {
           "description": "Host text shown to the classifier with the label's name; never part of a route decision. One line.",

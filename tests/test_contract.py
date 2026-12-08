@@ -2218,7 +2218,7 @@ class VectorTests(unittest.TestCase):
                     held = held[step]
                 held["enum"] = [other for other in held["enum"] if other != value]
                 if not any_vector_problems(changed, vectors_.values(), witness=(name, path)):
-                    unused.append(f"{name} {'/'.join(path)} {value}")
+                    unused.append(f"{name} {'/'.join(map(str, path))} {value}")
         changed = copy.deepcopy(schemas_)
         changed["tool-offer.json"]["$defs"]["reservedName"]["enum"].remove("request_review")
         changed["tool-offer.json"]["$defs"]["requestReview"]["allOf"][1]["properties"]["name"] = {"$ref": "#/$defs/reservedName"}
