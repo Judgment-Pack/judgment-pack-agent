@@ -2,8 +2,11 @@ package eino_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -207,6 +210,99 @@ func TestTurnRouteEinoClassifierShowsLabelDescriptions(t *testing.T) {
 			route, _ := json.Marshal(saved.TurnRoute)
 			if strings.Contains(string(route), "description") || saved.TurnRoute.Classifier == nil || saved.TurnRoute.Classifier.PromptDigest != "sha256:"+saved.Prompts[0].Sha256 {
 				t.Fatalf("route record carries the description or lost the prompt digest: %s", route)
+			}
+		})
+	}
+}
+
+// #429: the classifier's instruction text and the digest of the whole request are the contract's
+// vector. The instruction text is the same in both languages, and so is its digest; the whole request
+// is each engine's own bytes (the Go engine streams and writes a schema's members sorted), so each
+// engine holds to its own, and the TypeScript engines to theirs. The undescribed case is the request
+// v0.17.0 built, before label descriptions.
+func TestTurnRouteEinoClassifierRequestIsTheContractsVector(t *testing.T) {
+	raw, err := os.ReadFile("../../../contract/fixtures/turn-route/classifier-request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type request struct {
+		Body         string `json:"body"`
+		PromptDigest string `json:"promptDigest"`
+	}
+	var vector struct {
+		Run struct {
+			Prompt          string   `json:"prompt"`
+			Model           string   `json:"model"`
+			Wire            string   `json:"wire"`
+			MaxOutputTokens int      `json:"maxOutputTokens"`
+			Tiers           []string `json:"tiers"`
+		} `json:"run"`
+		Cases []struct {
+			ID           string  `json:"id"`
+			Description  *string `json:"description"`
+			System       string  `json:"system"`
+			SystemSha256 string  `json:"systemSha256"`
+			Go           request `json:"go"`
+		} `json:"cases"`
+	}
+	if err = json.Unmarshal(raw, &vector); err != nil || len(vector.Cases) < 3 {
+		t.Fatalf("vector: %v", err)
+	}
+	for _, c := range vector.Cases {
+		t.Run(c.ID, func(t *testing.T) {
+			store := runcontext.NewMemoryRunStore(runcontext.MemoryRunStoreOptions{})
+			run := observationRun(store)
+			run.Context.RunStore.ID = "route-eino-request"
+			run.Prompt, run.ModelName, run.Wire = vector.Run.Prompt, vector.Run.Model, vector.Run.Wire
+			choice := map[string]any{"route": "agent", "tier": "off", "skills": []string{}, "tools": []string{}, "operations": "all", "planning": "withheld"}
+			cheap := map[string]any{}
+			for k, v := range choice {
+				cheap[k] = v
+			}
+			if c.Description != nil {
+				cheap["description"] = *c.Description
+			}
+			run.Policy = runcontext.PolicyLayer{"version": 2, "routing": map[string]any{"mode": "auto", "tiers": vector.Run.Tiers, "classifier": map[string]any{"labels": map[string]any{"cheap": cheap, "general": choice}, "maxOutputTokens": vector.Run.MaxOutputTokens, "timeoutMilliseconds": 1000}}}
+			bodies := []string{}
+			run.Model = func(_ context.Context, _ string, request relay.Request) (*http.Response, error) {
+				bodies = append(bodies, string(request.Body))
+				if len(bodies) == 1 {
+					return observationReply(`{"label":"cheap"}`, nil), nil
+				}
+				return observationReply("Done.", nil), nil
+			}
+			if err := eino.New().Run(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+			if len(bodies) != 2 {
+				t.Fatalf("physical calls=%d, wanted 2", len(bodies))
+			}
+			head, err := store.Load(context.Background(), "route-eino-request")
+			if err != nil || head == nil {
+				t.Fatal(err)
+			}
+			value, err := runcontext.ParseJSON(head.Checkpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := runcontext.ReadExecution(value)
+			if err != nil || saved == nil || saved.TurnRoute == nil || saved.TurnRoute.Classifier == nil || len(saved.Prompts) == 0 {
+				t.Fatalf("classifier route not recorded: %v", err)
+			}
+			var sent struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal([]byte(bodies[0]), &sent); err != nil || len(sent.Messages) == 0 {
+				t.Fatalf("the request: %v", err)
+			}
+			system := sent.Messages[0].Content
+			if sum := sha256.Sum256([]byte(system)); system != c.System || hex.EncodeToString(sum[:]) != c.SystemSha256 {
+				t.Fatalf("the classifier's instruction text is\n%q\nnot\n%q", system, c.System)
+			}
+			if bodies[0] != c.Go.Body || saved.TurnRoute.Classifier.PromptDigest != c.Go.PromptDigest || c.Go.PromptDigest != "sha256:"+saved.Prompts[0].Sha256 {
+				t.Fatalf("the classifier's request is\n%s\nwith prompt digest %s, not\n%s\n%s", bodies[0], saved.TurnRoute.Classifier.PromptDigest, c.Go.Body, c.Go.PromptDigest)
 			}
 		})
 	}

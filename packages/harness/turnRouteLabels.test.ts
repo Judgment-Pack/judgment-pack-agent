@@ -1,10 +1,12 @@
 import {describe,it,expect} from 'vitest'
 import decision from '../../contract/fixtures/turn-route/decision.json'
-import descriptions from '../../contract/fixtures/turn-route/label-description.json'
+import {readFileSync} from 'node:fs'
 import guidance from '../../contract/fixtures/turn-route/classifier-guidance.json'
 import {checkRecord} from './recordReader'
 import {decideTurnRoute,routeClassifierGuidance,routeDigest,validRoutingPolicy,validTurnRoute,type RoutingPolicy,type RouteCatalogue,type RouteFacts,type RouteClassifierRecord,type RouteLabel} from './turnRoute'
 
+// Read with JSON.parse, which keeps a lone surrogate escape; the bundler's JSON reader refuses one.
+const descriptions=JSON.parse(readFileSync('../../contract/fixtures/turn-route/label-description.json','utf8')) as {label:string;accept:{id:string;member:Record<string,unknown>}[];refuse:{id:string;member:Record<string,unknown>;shape?:boolean;lone?:boolean}[]}
 const base=decision.cases.find(c=>c.id==='classifier-third')!.input as unknown as {policy:RoutingPolicy;catalogue:RouteCatalogue;facts:RouteFacts;binding:unknown;classifier:RouteClassifierRecord}
 const withMember=(member:Record<string,unknown>)=>{const p=structuredClone(base.policy);Object.assign(p.classifier!.labels[descriptions.label]!,member);return p}
 

@@ -1,0 +1,60 @@
+{
+  "source": "Handwritten #429 cases: for a policy whose label cheap has the description given (none: the request v0.17.0 built before label descriptions, #428), the classifier's instruction text, its SHA-256, and each engine's whole request and the prompt digest its route record keeps. The instruction text and its digest are the same in both languages; the whole request is each engine's own bytes (the Go engine streams and writes a schema's members sorted), so the Go engine holds to go and the TypeScript engines to typescript. The undescribed requests were built by the code before label descriptions and are unchanged.",
+  "run": {
+    "prompt": "Answer this request.",
+    "model": "fixture",
+    "wire": "openai-compatible",
+    "maxOutputTokens": 32,
+    "tiers": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "cheap",
+      "general"
+    ]
+  },
+  "cases": [
+    {
+      "id": "undescribed",
+      "system": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.",
+      "systemSha256": "de316ea50da21f5cd5bc714a5c042b0d65cfdff4fffab0fed0f8478a83c3667c",
+      "typescript": {
+        "body": "{\"model\":\"fixture\",\"max_tokens\":32,\"messages\":[{\"role\":\"system\",\"content\":\"Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\\\"label\\\":\\\"<declared label>\\\"}. This selects cost and focus only, never authority.\"},{\"role\":\"user\",\"content\":\"Answer this request.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"choose_turn_route\",\"description\":\"Choose one declared route label.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"enum\":[\"cheap\",\"general\"]}},\"required\":[\"label\"],\"additionalProperties\":false}}}],\"tool_choice\":\"auto\",\"parallel_tool_calls\":false,\"stream\":false}",
+        "promptDigest": "sha256:89e07eae2f80e490e411efc9b4229f51d6af7342d67c3322e427d1b9f0c05dc1"
+      },
+      "go": {
+        "body": "{\"model\":\"fixture\",\"max_tokens\":32,\"messages\":[{\"role\":\"system\",\"content\":\"Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\\\"label\\\":\\\"<declared label>\\\"}. This selects cost and focus only, never authority.\"},{\"role\":\"user\",\"content\":\"Answer this request.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"choose_turn_route\",\"description\":\"Choose one declared route label.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"label\":{\"enum\":[\"cheap\",\"general\"],\"type\":\"string\"}},\"required\":[\"label\"],\"type\":\"object\"}}}],\"tool_choice\":\"auto\",\"stream\":true}",
+        "promptDigest": "sha256:08c63111209eac57eb2f2775db77575e6d4bfa2ef8790a363b08ed50044c5d25"
+      }
+    },
+    {
+      "id": "described",
+      "description": "Settings and account questions.",
+      "system": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.\n\nDeclared route labels:\n- cheap: Settings and account questions.\n- general",
+      "systemSha256": "89ebd980bbdeae85dc97da5a0af1083e450002e25be35204cdc037edc2ffe657",
+      "typescript": {
+        "body": "{\"model\":\"fixture\",\"max_tokens\":32,\"messages\":[{\"role\":\"system\",\"content\":\"Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\\\"label\\\":\\\"<declared label>\\\"}. This selects cost and focus only, never authority.\\n\\nDeclared route labels:\\n- cheap: Settings and account questions.\\n- general\"},{\"role\":\"user\",\"content\":\"Answer this request.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"choose_turn_route\",\"description\":\"Choose one declared route label.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"enum\":[\"cheap\",\"general\"]}},\"required\":[\"label\"],\"additionalProperties\":false}}}],\"tool_choice\":\"auto\",\"parallel_tool_calls\":false,\"stream\":false}",
+        "promptDigest": "sha256:3eb43ae2a6c8d6311ddc3a0c0c400bf2fc9ac51b1e326d6ebfde0e6064f22165"
+      },
+      "go": {
+        "body": "{\"model\":\"fixture\",\"max_tokens\":32,\"messages\":[{\"role\":\"system\",\"content\":\"Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\\\"label\\\":\\\"<declared label>\\\"}. This selects cost and focus only, never authority.\\n\\nDeclared route labels:\\n- cheap: Settings and account questions.\\n- general\"},{\"role\":\"user\",\"content\":\"Answer this request.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"choose_turn_route\",\"description\":\"Choose one declared route label.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"label\":{\"enum\":[\"cheap\",\"general\"],\"type\":\"string\"}},\"required\":[\"label\"],\"type\":\"object\"}}}],\"tool_choice\":\"auto\",\"stream\":true}",
+        "promptDigest": "sha256:482437a2757059a673599a4bc00c44d9fda511a16e509d282a9d2d2a4986606e"
+      }
+    },
+    {
+      "id": "described-special-characters",
+      "description": "Billing & \"refunds\" <fast> \\ back \ud83d\ude00 \ufffd caf\u00e9",
+      "system": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.\n\nDeclared route labels:\n- cheap: Billing & \"refunds\" <fast> \\ back \ud83d\ude00 \ufffd caf\u00e9\n- general",
+      "systemSha256": "363d6658ee080edc339988d5965904b1a9bea0117d712f8c07622b4be1cceab4",
+      "typescript": {
+        "body": "{\"model\":\"fixture\",\"max_tokens\":32,\"messages\":[{\"role\":\"system\",\"content\":\"Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\\\"label\\\":\\\"<declared label>\\\"}. This selects cost and focus only, never authority.\\n\\nDeclared route labels:\\n- cheap: Billing & \\\"refunds\\\" <fast> \\\\ back \ud83d\ude00 \ufffd caf\u00e9\\n- general\"},{\"role\":\"user\",\"content\":\"Answer this request.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"choose_turn_route\",\"description\":\"Choose one declared route label.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"enum\":[\"cheap\",\"general\"]}},\"required\":[\"label\"],\"additionalProperties\":false}}}],\"tool_choice\":\"auto\",\"parallel_tool_calls\":false,\"stream\":false}",
+        "promptDigest": "sha256:5be1bbe0e882de0d5e7d7c1122f1dd46909acfffab496f2f7b228cd661170c86"
+      },
+      "go": {
+        "body": "{\"model\":\"fixture\",\"max_tokens\":32,\"messages\":[{\"role\":\"system\",\"content\":\"Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\\\"label\\\":\\\"<declared label>\\\"}. This selects cost and focus only, never authority.\\n\\nDeclared route labels:\\n- cheap: Billing & \\\"refunds\\\" <fast> \\\\ back \ud83d\ude00 \ufffd caf\u00e9\\n- general\"},{\"role\":\"user\",\"content\":\"Answer this request.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"choose_turn_route\",\"description\":\"Choose one declared route label.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"label\":{\"enum\":[\"cheap\",\"general\"],\"type\":\"string\"}},\"required\":[\"label\"],\"type\":\"object\"}}}],\"tool_choice\":\"auto\",\"stream\":true}",
+        "promptDigest": "sha256:09acafb00812383d8810c6983cefaf3d8293e36c565c34a7529f2eb052afa366"
+      }
+    }
+  ]
+}
