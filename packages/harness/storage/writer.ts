@@ -1155,7 +1155,8 @@ export async function durableSession<T extends EngineSession>(session:T):Promise
  const input=session.context
  const config=input?.runStore
  // The two continuations are read once: an accessor that answers differently between reads cannot send a claimed question
- // continuation together with a job continuation (#368); the session opens with the values decided here.
+ // continuation together with a job continuation (#368); the session opens with the values decided here, set over the
+ // spread input so that a later read of its accessors cannot add one.
  const questionContinuation=input?.questionContinuation,jobContinuation=input?.jobContinuation
  // #341: a question wait's continuation is a run store's, and only of a head the store holds.
  if(questionContinuation!==undefined&&!config)throw new WaitRefused('invalid')
@@ -1224,7 +1225,7 @@ export async function durableSession<T extends EngineSession>(session:T):Promise
    if(await questionWaitHeld(store,successor.predecessor,successor.question,session.signal))throw new SuccessorRefused('parked')
   }finally{await release()}
  }
- return {...session,context:{...input,...(questionContinuation!==undefined?{questionContinuation}:{}),...(jobContinuation!==undefined?{jobContinuation}:{}),...(config?.context?.ledgerScope?{chat:undefined}:{}),execution,[durableOwner]:binding,[questionAnswers]:answers,checkpoint:state=>writer.save(binding,state,session.signal)}}
+ return {...session,context:{...input,questionContinuation,jobContinuation,...(config?.context?.ledgerScope?{chat:undefined}:{}),execution,[durableOwner]:binding,[questionAnswers]:answers,checkpoint:state=>writer.save(binding,state,session.signal)}}
 }
 export function childDurability<T extends EngineSession>(session:T,parent:EngineSession,task:string):T{
  const binding=parent.context?.[durableOwner];if(!binding)return session

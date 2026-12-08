@@ -409,6 +409,13 @@ describe('what a successor is made of, and what it is not (#340 review)',()=>{
   let reads=0
   await expect(open({runStore:{store:s.store,id:'run-fresh'},get questionContinuation(){return reads++===0?'wait-q':undefined}})).rejects.toEqual(waitRefused('invalid'))
  })
+ // #368: the opened session carries the continuations as first read, never a later read of the input's accessors.
+ it('the opened session carries each continuation as first read',async()=>{
+  const s=await scene()
+  let reads=0
+  const opened=await open({runStore:{store:s.store,id:'run-fresh'},get jobContinuation(){return reads++===0?undefined:'job-late'}})
+  expect(opened.context?.jobContinuation).toBeUndefined()
+ })
  // #368: a re-authorization claim's continuation of a complete head is refused the same way: its view is admitted while the
  // head's last question has no successor, and refused `succeeded` once it has one.
  it('a head whose question has its successor resumes no other way: a re-authorization claim\'s continuation',async()=>{
