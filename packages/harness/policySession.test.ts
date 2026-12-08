@@ -92,7 +92,7 @@ function rawReasoningReads(harness:string,files:string[],snapshot:Snapshot):stri
   }
   const rawOperational=(base:ts.Expression,name:string):boolean=>{
    const operational:Record<string,string[]>={
-    AssistantSession:['input','record','corpus','tools','childDefinition','route','routeFacts','prompt','testPrompt','purpose','replyLanguage','allowConversation','interactive','callTool','signal','context'],
+    AssistantSession:['input','record','corpus','tools','childDefinition','route','routeFacts','prompt','testPrompt','purpose','replyLanguage','allowConversation','persona','interactive','callTool','signal','context'],
     ContextInput:['currentRequest','currentState','phase','objective','artifactProposals','authorize','checkpoint','execution','approval','chat','runtime','memory','documents','acceptedDocuments','plan','link','delegationReuse','jobContinuation']
    }
    const type=checker.getTypeAtLocation(base),symbol=type&&checker.getPropertyOfType(type,name)

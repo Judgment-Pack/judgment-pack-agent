@@ -388,6 +388,9 @@ type ExecutionController struct {
 	recordedRead func(ToolResult) (ToolResult, bool, error)
 	// PauseRequested is set by request_budget_increase: the adapter pauses after the call's result.
 	PauseRequested bool
+	// PlanLeftOut is set where the run left the plan family out (agent#413): the TASK EXECUTION paragraph
+	// is then in neither the system text nor the guidance.
+	PlanLeftOut bool
 	// ToolAllowance is the tool-call cap this run works under, where a delegation coordinator holds
 	// one (agent#13): the response's, shared by a parent and its children, or a child's own budget.
 	// Stated in the request state as toolCalls.
@@ -943,7 +946,19 @@ func (c *ExecutionController) LimitTo(requests int) {
 
 // Guidance is the instructions and the state together, as an agent's prompt carries them.
 func (c *ExecutionController) Guidance() string {
+	if c.PlanLeftOut {
+		return c.RequestState()
+	}
 	return ExecutionInstructions + "\n" + c.RequestState()
+}
+
+// StableInstructions is what a model loop appends to its instructions for the stable system text: a line
+// break and ExecutionInstructions, or nothing where the run left the plan family out.
+func (c *ExecutionController) StableInstructions() string {
+	if c.PlanLeftOut {
+		return ""
+	}
+	return "\n" + ExecutionInstructions
 }
 
 // RequestState is the part of the guidance that changes between requests: the repetition note,
