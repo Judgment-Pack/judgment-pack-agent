@@ -669,7 +669,8 @@ a scratch copy of the repository, runs the row's tests, and fails on a row no te
 npm run mutation --workspace @judgment-pack/harness -- --list
 npm run mutation --workspace @judgment-pack/harness -- --check            # every row still applies and parses; no test run
 npm run mutation --workspace @judgment-pack/harness -- --row "any relay 401"
-npm run mutation --workspace @judgment-pack/harness -- --changed origin/main --sample 15
+npm run mutation --workspace @judgment-pack/harness -- --affected origin/main --plan  # what a pull request would run, without running it
+npm run mutation --workspace @judgment-pack/harness -- --affected origin/main         # every row the change can affect
 npm run mutation --workspace @judgment-pack/harness -- --shard 1/28        # the full table, in 28 parts
 ```
 
@@ -697,9 +698,11 @@ run of its own under the mutant. `--check` applies each row in memory and parses
 touches, as vitest's loader does (JSON with `JSON.parse`), so a replacement that no longer fits
 fails before any test runs; a mutant that only throws once its module runs is left to the run.
 `--no-mutant` runs the whole suite in the scratch copy and names what fails and what does not
-load. `.github/workflows/mutation.yml`
-runs the rows over the files a pull request changes (at most fifteen) and five more by the pull
-request's number, and the whole table nightly and by dispatch on `main`, in 28 shards, 14 at a time.
+load. `.github/workflows/mutation-affected.yml`
+runs every row a pull request's change can affect, with no cap and no sample, in parts of about ten
+minutes of measured rows (`scripts/mutation-costs.json`), and one check, `every affected row`, that
+passes only when every part did. `.github/workflows/mutation.yml` runs the whole table nightly and by
+dispatch on `main`, in 28 shards, 14 at a time.
 A run prints a `mutation-row` line with each row's seconds on the standard error stream as it ends.
 
 ### The certified scenarios (agent#13)
