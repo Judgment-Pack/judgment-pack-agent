@@ -48,7 +48,7 @@ import { descriptorSnapshotDigest, readDescriptorJSON, readDescriptorSnapshot, t
 import type { SourceIdentityState } from './execution/state'
 import { admitCall, refusalDetail, scopeIdentifier, type OpenedPrincipal, type PrincipalRefusal, type SkillRef } from './principal'
 import { REQUEST_REVIEW } from './criticSwitch'
-import { canonicalJSON, exactArgumentsText, exactlyHeld, namesFoldTogether, scalarValue } from './context/chat'
+import { canonicalJSON, exactArgumentsText, exactlyHeld, namesFoldTogether, scalarText, scalarValue } from './context/chat'
 import { readHistoryRequestJSON } from './history/codec'
 import { answer, contextDigest } from './context/ledger'
 import { prefix, utf8Bytes, type ContextPolicy } from './context/policy'
@@ -454,6 +454,11 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
     const id = tool.source!.id
     if (unapproved.has(id)) continue
     if(!taxonomyFits(tool.taxonomy!,tool.taxonomyLimit)){withheld.push({tool:'taxonomy',detail:'The host taxonomy limit withholds this tool.'});continue}
+    // #357: a tool whose name or description holds a lone UTF-16 surrogate is not offered. Go holds these as Go strings, which cannot hold one; a host that read them from JSON holds U+FFFD, and JSON.stringify would write the escape here.
+    if (!scalarText(tool.name) || !scalarText(tool.description ?? '')) {
+      withheld.push({ tool: wire, detail: `${id} serves a tool whose name or description holds a lone UTF-16 surrogate; it is not offered` })
+      continue
+    }
     if (HELD_NAMES.has(tool.name)) {
       withheld.push({ tool: wire, detail: `${id} serves a tool named ${tool.name}, a name the Runtime or the harness keeps; it is not offered, and a Runtime's tools reach the model only through the gate` })
       continue
@@ -565,7 +570,10 @@ export interface SchemaNote {
  * is cut to `bytes` and, where `frame` is given, framed as retrieved text. Every other keyword, its
  * value whatever it is, is not offered: `title`, `$comment`, `default`, `examples`, `pattern`, the
  * `x-` extensions and the rest. A branch deeper than `SCHEMA_DEPTH` is offered empty. What is dropped
- * that the model would need (an `enum`, a `const`, a name) is said in `notes`.
+ * that the model would need (an `enum`, a `const`, a name) is said in `notes`. A lone surrogate is
+ * refused at every other place the offer writes the source's text (#357): a `description` or a
+ * `required` entry holding one is not offered, nor is a `properties`, `$defs` or `definitions` map
+ * with a name holding one, with every name beside it, each with a note (`surrogate`).
  */
 export function describedSchema(node: unknown, bytes: number, frame?: (text: string) => string, notes?: SchemaNote[]): unknown {
   const note = (path: string, what: string) => notes?.push({ path, what })
@@ -576,7 +584,9 @@ export function describedSchema(node: unknown, bytes: number, frame?: (text: str
     for (const [key, member] of Object.entries(value)) {
       const at = `${path}/${key}`
       if (key === 'description') {
-        if (typeof member === 'string') {
+        // #357: a description holding a lone surrogate is not offered: JSON.stringify writes it as an escape where Go holds U+FFFD.
+        if (typeof member === 'string' && !scalarText(member)) note(at, 'surrogate')
+        else if (typeof member === 'string') {
           const cut = boundedDescription(member, bytes)
           kept.push([key, frame === undefined ? cut : frame(cut)])
         }
@@ -605,7 +615,11 @@ export function describedSchema(node: unknown, bytes: number, frame?: (text: str
       } else if (SCHEMA_LISTS.has(key)) {
         if (Array.isArray(member)) kept.push([key, member.map((item, index) => walk(item, depth + 1, `${at}/${index}`))])
       } else if (SCHEMA_MAPS.has(key)) {
-        if (object(member)) {
+        // #357: two lone surrogate names are one name in Go (each is U+FFFD), so a map holding one is not offered.
+        if (object(member) && !Object.keys(member).every(scalarText)) {
+          note(at, 'surrogate')
+          kept.push([key, {}])
+        } else if (object(member)) {
           const named: [string, unknown][] = []
           for (const [name, schema] of Object.entries(member)) {
             if (plainName(name)) named.push([name, walk(schema, depth + 1, `${at}/${name}`)])
@@ -615,8 +629,10 @@ export function describedSchema(node: unknown, bytes: number, frame?: (text: str
         }
       } else if (key === 'required') {
         if (Array.isArray(member)) {
-          const names = member.filter((name): name is string => typeof name === 'string' && plainName(name))
-          if (names.length < member.length) note(path, 'required')
+          const sound = member.filter((name) => typeof name !== 'string' || scalarText(name))
+          if (sound.length < member.length) note(at, 'surrogate')
+          const names = sound.filter((name): name is string => typeof name === 'string' && plainName(name))
+          if (names.length < sound.length) note(path, 'required')
           kept.push([key, names])
         }
       }
@@ -678,6 +694,7 @@ function schemaNoteDetail(wire: string, note: SchemaNote): string {
   const where = note.path === '' ? 'the schema' : note.path
   const what = note.what === 'name' ? `a property or definition name there is over ${NAME_BYTES} bytes or holds white space, and it is not offered with its schema`
     : note.what === 'required' ? `a required entry there is over ${NAME_BYTES} bytes or holds white space, and it is not offered`
+    : note.what === 'surrogate' ? 'text there (a property or definition name, with every name beside it and their schemas, a required entry, or a description) holds a lone UTF-16 surrogate, and it is not offered'
     : `its ${note.what} holds a string over ${ENUM_MEMBER_BYTES} bytes, a line break or a lone surrogate, or is no list, and it is not offered`
   return `in the input schema of ${wire}, at ${where}: ${what}; the host still validates the arguments it executes`
 }

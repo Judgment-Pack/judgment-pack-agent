@@ -1,6 +1,7 @@
 package runcontext
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -59,36 +60,103 @@ func withLabelMember(t *testing.T, policy map[string]any, label string, member m
 	return copy
 }
 
+// routingPolicyText is the policy as JSON text with the label's members set to the case's, each
+// written as the case wrote it: a lone surrogate escape stays one, which a map[string]any cannot keep.
+func routingPolicyText(t *testing.T, policy map[string]any, label string, member json.RawMessage) []byte {
+	t.Helper()
+	members := func(raw []byte) map[string]json.RawMessage {
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	text := func(value map[string]json.RawMessage) []byte {
+		out, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	base, _ := json.Marshal(policy)
+	top := members(base)
+	classifier := members(top["classifier"])
+	labels := members(classifier["labels"])
+	one := members(labels[label])
+	for k, v := range members(member) {
+		one[k] = v
+	}
+	labels[label] = text(one)
+	classifier["labels"] = text(labels)
+	top["classifier"] = text(classifier)
+	return text(top)
+}
+
+// readRoutingPolicyText reads a routing policy from its JSON text, as a Go host that decodes the
+// struct itself does: the label's own reader sees the text of each description.
+func readRoutingPolicyText(text []byte) (RoutingPolicy, error) {
+	var p RoutingPolicy
+	d := json.NewDecoder(bytes.NewReader(text))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil || !ValidRoutingPolicy(p) {
+		return p, ErrTurnRouteInvalid
+	}
+	return p, nil
+}
+
 func TestRouteLabelDescriptionBounds(t *testing.T) {
 	policy, _, _, _, _ := classifierDecisionInput(t)
+	type routeCase struct {
+		ID     string          `json:"id"`
+		Member json.RawMessage `json:"member"`
+		Lone   bool            `json:"lone"`
+	}
 	var v struct {
-		Label  string `json:"label"`
-		Accept []struct {
-			ID     string         `json:"id"`
-			Member map[string]any `json:"member"`
-		} `json:"accept"`
-		Refuse []struct {
-			ID     string         `json:"id"`
-			Member map[string]any `json:"member"`
-		} `json:"refuse"`
+		Label  string      `json:"label"`
+		Accept []routeCase `json:"accept"`
+		Refuse []routeCase `json:"refuse"`
 	}
 	readRouteFixture(t, "label-description.json", &v)
 	if len(v.Accept) == 0 || len(v.Refuse) == 0 {
 		t.Fatal("fixture has no cases")
 	}
+	typed := func(t *testing.T, c routeCase) map[string]any {
+		var member map[string]any
+		if err := json.Unmarshal(c.Member, &member); err != nil {
+			t.Fatal(err)
+		}
+		return withLabelMember(t, policy, v.Label, member)
+	}
+	lone := 0
 	for _, c := range v.Accept {
 		t.Run("accept/"+c.ID, func(t *testing.T) {
-			if _, err := ReadRoutingPolicy(withLabelMember(t, policy, v.Label, c.Member)); err != nil {
+			if _, err := readRoutingPolicyText(routingPolicyText(t, policy, v.Label, c.Member)); err != nil {
+				t.Fatalf("the JSON text is refused: %v", err)
+			}
+			if _, err := ReadRoutingPolicy(typed(t, c)); err != nil {
 				t.Fatalf("refused: %v", err)
 			}
 		})
 	}
 	for _, c := range v.Refuse {
+		if c.Lone {
+			lone++
+		}
 		t.Run("refuse/"+c.ID, func(t *testing.T) {
-			if _, err := ReadRoutingPolicy(withLabelMember(t, policy, v.Label, c.Member)); !errors.Is(err, ErrTurnRouteInvalid) {
+			if _, err := readRoutingPolicyText(routingPolicyText(t, policy, v.Label, c.Member)); !errors.Is(err, ErrTurnRouteInvalid) {
+				t.Fatalf("the JSON text is accepted or the error is wrong: %v", err)
+			}
+			// A policy held as typed values has no lone surrogate escape left to see (U+FFFD is well-formed text).
+			if c.Lone {
+				return
+			}
+			if _, err := ReadRoutingPolicy(typed(t, c)); !errors.Is(err, ErrTurnRouteInvalid) {
 				t.Fatalf("accepted or wrong error: %v", err)
 			}
 		})
+	}
+	if lone == 0 {
+		t.Fatal("the fixture holds no lone surrogate case")
 	}
 	// A policy built in process is held to the same bounds as one read from JSON.
 	empty, long := "", strings.Repeat("a", 201)

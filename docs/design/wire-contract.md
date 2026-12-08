@@ -323,7 +323,9 @@ What the contract states, and where:
   same way (an allowlist: each `description` cut and framed, only the structural keywords offered,
   every other keyword not; a name or `required` entry over 64 bytes or with white space, and an
   `enum` or `const` with a string over 64 bytes, a line break or a lone surrogate, or an `enum` that
-  is no list, dropped, each with a `guardrail` naming where; the vector `tool-offer/source-schema.json`; a source
+  is no list, dropped, each with a `guardrail` naming where; a `description`, a `required` entry or a
+  `properties`, `$defs` or `definitions` map name holding a lone surrogate not offered, the map with every
+  name beside it, each with a `guardrail` (ADR-0006, #357); the vector `tool-offer/source-schema.json`; a source
 whose schemas keep more words as written than 64 `enum` members, 64 names or `required` entries per
 object or 4,096 bytes allow is a catalogue, held to the catalogue's bounds below like any other, the
 vector `tool-offer/source-schema-bounds.json`), and narrowed on the Gemini family's wire,
@@ -1444,6 +1446,17 @@ set ends the run with a `configuration` failure and nothing is sent.
   `request_budget_increase` (`EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET`); a call to a `request_review` left out is
   refused with its own sentence, not the one for a call outside the author's run. With nothing left out the offer
   and the system text are byte for byte as before.
+
+  `history` (#430) leaves the four readers of what the run retains, `list_context`, `read_context`, `read_window` and
+  `search`, out of the author's offer only. A call to one from the author is refused with the left-out reason
+  (`<tool> is left out of this run by its host.`) and never runs. The run still holds the readers: the critic keeps
+  `read_window` and `search`, drawn from every tool the run holds rather than from the author's offer, and a
+  delegated child, which inherits the family, keeps the readers it reads its references with. The data rule names
+  `read_window` and `read_context` and stays word for word. The readers are the only way to reach what does not fit
+  in a request, so with `history` left out the preview of a large request, an overflowed result's notice, the
+  compaction notice and the chat index all still point at a reader the author is refused: the middle of a large
+  request and the rest of a large result cannot be read. Leave `history` out only where the whole chat fits in the
+  prompt.
 
 `persona` and `leaveOutTools` are run options, not run state: neither is stored in a checkpoint. A host that
 resumes a run must send them again; a host that does not gets the default persona and the full offer back.

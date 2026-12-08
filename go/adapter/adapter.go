@@ -98,7 +98,10 @@ type Run struct {
 	// review, plan and budget. A call to a tool left out is refused as an unoffered one; plan also leaves
 	// out the TASK EXECUTION paragraph, and without budget a run at its request limit pauses as it does
 	// when an increase is refused. Unknown names are refused when the run opens; nothing named is
-	// today's offer.
+	// today's offer. history (agent#430) leaves list_context, read_context, read_window and search out
+	// of the author's offer only, refused with the left-out reason: a delegated child and the critic keep
+	// their readers, and previews, overflow and compaction notices and the chat index still point at a
+	// reader, so it suits a host whose whole chat fits in the prompt.
 	LeaveOutTools []string
 	// Critic is the run's word on the critic (ADR-0010): off, auto or on, the person's per-run
 	// control, over CriticProject and the policy table's criticDefault (auto). "" states none.

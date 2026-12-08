@@ -22,10 +22,15 @@ const (
 	FamilyReview   = "review"   // request_review
 	FamilyPlan     = "plan"     // update_plan, complete_plan_step, and the TASK EXECUTION paragraph
 	FamilyBudget   = "budget"   // request_budget_increase
+	FamilyHistory  = "history"  // list_context, read_context, read_window, search, in the author's run only
 )
 
 // ToolFamilies is the closed set of names a run's LeaveOutTools may carry.
-var ToolFamilies = []string{FamilyEdits, FamilyRemember, FamilyReview, FamilyPlan, FamilyBudget}
+var ToolFamilies = []string{FamilyEdits, FamilyRemember, FamilyReview, FamilyPlan, FamilyBudget, FamilyHistory}
+
+// HistoryReaders are the four readers of what the run retains that the history family leaves out of the
+// author's offer (agent#430).
+var HistoryReaders = []string{"list_context", "read_context", ReadTool, SearchTool}
 
 // ReadPersona is readPersona: the run's persona, closed before any request. It answers the sentence a
 // configuration failure carries.
@@ -57,4 +62,12 @@ func LeftOutRefusal(tool string) string { return tool + " is left out of this ru
 // admitted when the run opened, never from the raw request value.
 func (c *SessionContext) familyLeftOut(family string) bool {
 	return c.leftOut[family]
+}
+
+// HistoryLeftOut reports whether name is a history reader the run's host left out of the author's offer
+// (agent#430). Only the author loses them: a delegated child keeps the readers it reads its references
+// with, and the critic keeps read_window and search, as both are offered them today. The data rule,
+// which names read_window and read_context, stays word for word.
+func (c *SessionContext) HistoryLeftOut(name string) bool {
+	return c.familyLeftOut(FamilyHistory) && c.objective == "" && !c.admittedChild && !c.CriticReading && !c.Reformatting && slices.Contains(HistoryReaders, name)
 }

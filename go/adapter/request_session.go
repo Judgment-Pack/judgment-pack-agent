@@ -204,6 +204,7 @@ type RequestSession struct {
 	tools                          []contract.ToolOfferRuntimeTool
 	hostTools                      []runcontext.HostTool
 	context                        *RequestContext
+	historyLeftOut                 func(string) bool
 	named                          func() (runcontext.RunModels, error)
 	child                          bool
 	values                         *runcontext.RequestValues
@@ -352,12 +353,13 @@ func NewRequestSession(run *Run, members runcontext.PolicyMembers, opened ...*ru
 		}
 		projection = &copy
 	}
-	var offered func(string) bool
+	var offered, historyLeftOut func(string) bool
 	if len(opened) > 0 {
 		offered = opened[0].Context.RouteOffers
+		historyLeftOut = opened[0].Context.HistoryLeftOut
 	}
 	prepared.offered = offered
-	return &RequestSession{offered: offered, physicalModel: run.physicalModel, outputCeiling: run.RequestOutputCeiling, openingProjection: projection, identityConnection: identityConnection, connections: connections, failover: run.Failover, connection: run.Connection, wire: run.Wire, modelName: run.ModelName, model: run.Model, agent: requestAgent(run.Agent), capabilities: copyCapabilities(run.Capabilities), tools: tools, hostTools: copyHostTools(run.HostTools), context: input, named: run.Models, child: run.ChildDefinition != nil, values: values, prepared: prepared, Gate: run.Gate, Prompt: run.Prompt, TestPrompt: run.TestPrompt, Purpose: run.Purpose, Persona: run.Persona, AllowConversation: run.AllowConversation, Interactive: run.Interactive, Cases: run.Cases, LanguageInstructions: run.LanguageInstructions, BeforeRuntimeCall: run.BeforeRuntimeCall, Emit: run.Emit}
+	return &RequestSession{offered: offered, historyLeftOut: historyLeftOut, physicalModel: run.physicalModel, outputCeiling: run.RequestOutputCeiling, openingProjection: projection, identityConnection: identityConnection, connections: connections, failover: run.Failover, connection: run.Connection, wire: run.Wire, modelName: run.ModelName, model: run.Model, agent: requestAgent(run.Agent), capabilities: copyCapabilities(run.Capabilities), tools: tools, hostTools: copyHostTools(run.HostTools), context: input, named: run.Models, child: run.ChildDefinition != nil, values: values, prepared: prepared, Gate: run.Gate, Prompt: run.Prompt, TestPrompt: run.TestPrompt, Purpose: run.Purpose, Persona: run.Persona, AllowConversation: run.AllowConversation, Interactive: run.Interactive, Cases: run.Cases, LanguageInstructions: run.LanguageInstructions, BeforeRuntimeCall: run.BeforeRuntimeCall, Emit: run.Emit}
 }
 
 // Reasoning is an admitted role's reasoning value; empty preserves omission.
@@ -426,6 +428,11 @@ func (s *RequestSession) AllowsTool(name string, host *runcontext.HostTool, phas
 			return turn.CriticMayCall(name)
 		}
 		return turn.CriticMayRead(name)
+	}
+	// agent#430: the history readers the host left out are not in the author's offer; the critic's
+	// readers above are drawn from every tool the run holds, not from this narrowed offer.
+	if s.historyLeftOut != nil && s.historyLeftOut(name) {
+		return false
 	}
 	if s.context != nil && s.context.Phase == "plan" {
 		contains := func(names []string) bool {
