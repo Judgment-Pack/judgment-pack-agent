@@ -403,7 +403,7 @@ func (t *turnState) dispatch(ctx context.Context, name string, args json.RawMess
 			Document string `json:"document"`
 		}
 		_ = json.Unmarshal(nonEmpty(args), &input)
-		err := t.r.sc.Drafts.Refuse(name, input.Document)
+		err := t.r.sc.RefuseEdit(name, input.Document)
 		result := textResult(err.Error(), true)
 		t.r.deliver(t.resultEvent("", name, result, ""))
 		return bare(result), nil

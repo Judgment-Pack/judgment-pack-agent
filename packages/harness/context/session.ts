@@ -28,7 +28,7 @@ import {failureError,AIFailureError,authoredFailure,normalizeFailure} from '../f
 import {PRINCIPAL_CHANGED,admitStanding,openRunPrincipal,principalsChanged,refusalDetail,type OpenedPrincipal,type PrincipalRefusal,type RunPrincipal} from '../principal'
 import {holdLeasePrincipal} from '../storage/lease'
 import {criticMayCall,criticMayRead,criticRefusalDetail,readCriticCases,type CriticCase} from '../refutation'
-import {readPersona,readLeaveOutTools,type ToolFamily} from '../engines/contract'
+import {readPersona,readLeaveOutTools,leftOutRefusal,type ToolFamily} from '../engines/contract'
 import {CriticSwitch,readCriticSettings,REQUEST_REVIEW,REQUEST_REVIEW_DESCRIPTION,REQUEST_REVIEW_SCHEMA,REVIEW_TAKEN,type CriticDecision,type CriticTier} from '../criticSwitch'
 import {GateViolation} from '../toolGate'
 import {TEST_TOOL} from '../toolGate'
@@ -190,7 +190,7 @@ export function requestSession<T extends EngineSession>(session:T,members:Policy
  const {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,persona,interactive,callTool,signal}=session
  const contextInput=session.context
  const safeContext=contextInput?{currentRequest:requestCopy(contextInput.currentRequest),currentState:contextInput.currentState,phase:contextInput.phase,objective:contextInput.objective,artifactProposals:contextInput.artifactProposals}:undefined
- return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined?{}:{persona}),interactive,callTool,signal,context:safeContext,values:view('author')} as RequestSessionFor<T>
+ return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined||persona===null||(persona as unknown)===''?{}:{persona}),interactive,callTool,signal,context:safeContext,values:view('author')} as RequestSessionFor<T>
 }
 
 export class SessionContext {
@@ -580,8 +580,8 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * before any call is made, whatever the phase, with its own guardrail event.
   */
  refuseUnoffered(name:string,args:Record<string,unknown>={}):GateViolation{
-  if(isEdit(name)){const detail='Only the author may edit a proposal draft.';this.notices.push(editRefusal(args.document,detail));return this.refuse(name,detail,'edit refused')}
-  if(name===REMEMBER)return this.refuse(name,'This run may not propose memory.','memory refused')
+  if(isEdit(name)){const detail=this.leftOut.has('edits')?leftOutRefusal(name):'Only the author may edit a proposal draft.';this.notices.push(editRefusal(args.document,detail));return this.refuse(name,detail,'edit refused')}
+  if(name===REMEMBER)return this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'This run may not propose memory.','memory refused')
   // ADR-0010: request_review where it is not offered is refused with the switch's own guardrail.
   if(name==='delegate_tasks'&&this.objective)return this.refuse(name,'A child cannot delegate.','subagent refused')
   if(name===REQUEST_REVIEW)return this.refuse(name,this.review.ask(false)!,'review refused')
@@ -601,7 +601,7 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   if(this.execution.state.planState?.pending)throw this.refuse(name,'PlanApprovalRequired: this run waits for its plan decision.','approval pending')
   if(!this.execution.approvalAsked)this.turnRoute?.require(name,args)
   if(isEdit(name)&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuseUnoffered(name,args)
-  if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,'Only the author may propose memory.','memory refused')
+  if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'Only the author may propose memory.','memory refused')
   // ADR-0010: request_review reaches the author's run only, where the switch offers it; a call
   if(name==='delegate_tasks'&&this.objective)throw this.refuse(name,'A child cannot delegate.','subagent refused')
   // anywhere else (the critic, the reformat run, a run it is not offered to) is refused here with the

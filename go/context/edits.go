@@ -325,6 +325,18 @@ func (g *Drafts) Refuse(name, document string) error {
 	defer g.mu.Unlock()
 	return g.refuse(name, document, "Only the author may edit a proposal draft; a child and the critic never edit.")
 }
+
+// RefuseEdit refuses a call to an edit tool this run does not offer (agent#423): with the reason
+// the host left the edits family out where it did, otherwise as Drafts.Refuse.
+func (c *SessionContext) RefuseEdit(name, document string) error {
+	if !c.familyLeftOut(FamilyEdits) {
+		return c.Drafts.Refuse(name, document)
+	}
+	g := c.Drafts
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refuse(name, document, LeftOutRefusal(name))
+}
 func (g *Drafts) TakeNotices() []contract.RunEvent {
 	g.mu.Lock()
 	defer g.mu.Unlock()
