@@ -250,6 +250,8 @@ func ReviewRefusal(why string) string {
 		return RequestReview + " is not needed: the critic is on for this run and checks every proposal; nothing was recorded."
 	case "outside":
 		return RequestReview + " is offered only to the author's run, not to the critic or the reformat run; nothing was recorded."
+	case "left-out":
+		return RequestReview + " is left out of this run by its host; nothing was recorded."
 	case "child":
 		return RequestReview + " is not offered to a delegated child; nothing was recorded."
 	case "phase":
@@ -270,6 +272,9 @@ type CriticSwitch struct {
 	Mode   string
 	Layer  string
 	Forced string
+	// LeftOut is set where the run left the review family out (agent#413): a call is then refused with
+	// its own sentence, not the one for a call outside the author's run.
+	LeftOut bool
 
 	// mu serialises admission, checkpoint access and refusal queue append/drain (#113).
 	mu       sync.Mutex
@@ -318,6 +323,8 @@ func (s *CriticSwitch) Ask(authorPhase bool) string {
 		return ReviewRefusal(s.Forced)
 	case s.Mode != "auto":
 		return ReviewRefusal(s.Mode)
+	case s.LeftOut:
+		return ReviewRefusal("left-out")
 	case !authorPhase:
 		return ReviewRefusal("outside")
 	case s.askedLocked():

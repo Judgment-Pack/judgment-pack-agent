@@ -134,47 +134,120 @@ func TestAnUnknownPersonaOrFamilyIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// probes is one call to a tool of each family, and what the refusal of it says where the family is left
+// out (agent#419): the sentence of the unoffered path, which a refusal by the gate behind it does not
+// word the same way.
+var probes = map[string]struct{ tool, args, refusal string }{
+	"edits":    {"propose_edit", `{"document":"x","find":"a","replace":"b"}`, "Only the author may edit a proposal draft"},
+	"remember": {"remember", `{"content":"a fact"}`, gate.UnofferedRefusal("Only the author may propose memory.")},
+	"review":   {"request_review", `{"reason":"look again"}`, gate.UnofferedRefusal(runcontext.ReviewRefusal("left-out"))},
+	"plan":     {"update_plan", `{"explanation":"Inspect.","plan":[{"step":"Inspect","status":"pending"}]}`, "update_plan is not one of the tools this assistant may call"},
+	"budget":   {"request_budget_increase", `{"reason":"more","nextStep":"finish"}`, "request_budget_increase is not one of the tools this assistant may call"},
+}
+
+// textTools is a run on an endpoint without native tool calls: the tools are described in the system
+// text, and a call is written in the answer's text.
+func textTools(run *adapter.Run) {
+	off := false
+	run.Capabilities = &contract.CapabilityEndpointCapabilities{NativeToolCalls: &off}
+}
+
+// textCall is the call a model writes where it has no native ones.
+func textCall(name, args string) *http.Response {
+	return observationReply("```json\n{\"tool\":\""+name+"\",\"arguments\":"+args+"}\n```", nil)
+}
+
+// offers is whether a request offered the tool: in its native tools, or described in its system text.
+func offers(request asked, tool string, text bool) bool {
+	if text {
+		return strings.Contains(request.system, "\n- "+tool+": ")
+	}
+	return request.tools[tool]
+}
+
 func TestACallToAToolLeftOutIsRefusedAsUnoffered(t *testing.T) {
-	today, _ := conversation(t, nil, say(""))
-	for family, probe := range map[string]struct{ tool, args string }{
-		"edits":    {"propose_edit", `{"document":"x","find":"a","replace":"b"}`},
-		"remember": {"remember", `{"content":"a fact"}`},
-		"review":   {"request_review", `{"reason":"look again"}`},
-		"plan":     {"update_plan", `{"explanation":"Inspect.","plan":[{"step":"Inspect","status":"pending"}]}`},
-		"budget":   {"request_budget_increase", `{"reason":"more","nextStep":"finish"}`},
-	} {
-		if !today[0].tools[probe.tool] {
-			t.Fatalf("%s is not in the default offer", probe.tool)
-		}
-		requests, events := conversation(t, func(run *adapter.Run) { run.LeaveOutTools = []string{family} }, func(n int, _ asked) *http.Response {
-			if n == 1 {
-				return call(probe.tool, probe.args)
-			}
-			return observationReply("Done.", nil)
-		})
-		if len(requests) < 2 {
-			t.Fatalf("%s: %d requests", family, len(requests))
-		}
-		if requests[0].tools[probe.tool] {
-			t.Errorf("%s left out, and %s is offered", family, probe.tool)
-		}
-		for name := range today[0].tools {
-			if !requests[0].tools[name] && !strings.Contains(familyOf(name), family) {
-				t.Errorf("%s left out took %s with it", family, name)
+	for _, text := range []bool{false, true} {
+		base := func(run *adapter.Run) {
+			if text {
+				textTools(run)
 			}
 		}
-		// The text of the system: the TASK EXECUTION paragraph goes with the plan family only.
-		if has := strings.Contains(requests[0].system, "TASK EXECUTION"); has == (family == "plan") {
-			t.Errorf("%s left out: the TASK EXECUTION paragraph present=%v", family, has)
+		reply := func(tool, args string) *http.Response {
+			if text {
+				return textCall(tool, args)
+			}
+			return call(tool, args)
 		}
-		refused := false
-		for _, event := range events {
-			if r := event.ToolResult; r != nil && r.Name == probe.tool {
-				refused = r.IsError && strings.Contains(strings.ToLower(r.Text), "refused") || r.IsError && family == "edits"
+		today, _ := conversation(t, base, say(""))
+		for family, probe := range probes {
+			if !offers(today[0], probe.tool, text) {
+				t.Fatalf("text=%v: %s is not in the default offer", text, probe.tool)
+			}
+			requests, events := conversation(t, func(run *adapter.Run) { base(run); run.LeaveOutTools = []string{family} }, func(n int, _ asked) *http.Response {
+				if n == 1 {
+					return reply(probe.tool, probe.args)
+				}
+				return observationReply("Done.", nil)
+			})
+			if len(requests) < 2 {
+				t.Fatalf("text=%v %s: %d requests", text, family, len(requests))
+			}
+			if offers(requests[0], probe.tool, text) {
+				t.Errorf("text=%v %s left out, and %s is offered", text, family, probe.tool)
+			}
+			for _, name := range []string{"propose_edit", "propose_delete", "propose_insert", "undo_edit", "remember", "request_review", "update_plan", "complete_plan_step", "request_budget_increase"} {
+				if offers(today[0], name, text) && !offers(requests[0], name, text) && familyOf(name) != family {
+					t.Errorf("text=%v %s left out took %s with it", text, family, name)
+				}
+			}
+			// The text of the system: the TASK EXECUTION paragraph goes with the plan family only, and
+			// the budget sentence with the budget family only.
+			if has := strings.Contains(requests[0].system, "TASK EXECUTION"); has == (family == "plan") {
+				t.Errorf("text=%v %s left out: the TASK EXECUTION paragraph present=%v", text, family, has)
+			}
+			if has := strings.Contains(requests[0].system, "request_budget_increase"); has && family == "budget" {
+				t.Errorf("text=%v budget left out, and the system text still names request_budget_increase", text)
+			}
+			// The call was refused by the unoffered path, with its own sentence, and never run.
+			refused := 0
+			for _, event := range events {
+				if r := event.ToolResult; r != nil && r.Name == probe.tool {
+					refused++
+					if !r.IsError || !strings.Contains(r.Text, probe.refusal) {
+						t.Errorf("text=%v %s left out: %s answered %q (error %v), want %q", text, family, probe.tool, r.Text, r.IsError, probe.refusal)
+					}
+				}
+			}
+			if refused != 1 {
+				t.Errorf("text=%v %s left out: %d results of %s", text, family, refused, probe.tool)
 			}
 		}
-		if !refused {
-			t.Errorf("%s left out, and a call to %s was not refused", family, probe.tool)
+	}
+}
+
+// With nothing left out the offer and the system text are today's, on both the native and the text wire.
+func TestNothingLeftOutIsTodaysOfferAndSystemText(t *testing.T) {
+	for _, text := range []bool{false, true} {
+		base := func(run *adapter.Run) {
+			if text {
+				textTools(run)
+			}
+		}
+		today, _ := conversation(t, base, say(""))
+		for _, set := range [][]string{nil, {}} {
+			again, _ := conversation(t, func(run *adapter.Run) { base(run); run.LeaveOutTools = set }, say(""))
+			if again[0].system != today[0].system || len(again[0].tools) != len(today[0].tools) {
+				t.Fatalf("text=%v: an empty LeaveOutTools changed the run", text)
+			}
+		}
+		want := turn.ConversationSystem + runcontext.DataRule + "\n" + runcontext.ExecutionInstructions
+		if !strings.HasPrefix(today[0].system, want) {
+			t.Fatalf("text=%v: the default system text changed: %.200s", text, today[0].system)
+		}
+		for _, probe := range probes {
+			if !offers(today[0], probe.tool, text) {
+				t.Errorf("text=%v: %s is not offered by default", text, probe.tool)
+			}
 		}
 	}
 }
