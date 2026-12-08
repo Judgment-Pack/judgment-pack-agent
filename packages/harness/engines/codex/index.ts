@@ -73,7 +73,8 @@ function runCodexLoop(session: RequestAgentAssistantSession): AsyncIterable<Assi
     const names = new Set<string>()
     const routes = new Map<string, { name: string; host?: CodexSession['hostTools'][number] }>()
     const tools: AgentTool[] = []
-    for (const [kind, offered] of [['runtime', session.values.tools], ['host', session.values.hostTools]] as const) {
+    // agent#430: every host tool the run holds, so the critic keeps its readers when the author's offer goes without them.
+    for (const [kind, offered] of [['runtime', session.values.tools], ['host', session.values.servedHostTools]] as const) {
       for (const tool of offered) {
         if (names.has(tool.name)) throw new Error('Assistant tool names must be unique')
         names.add(tool.name)
@@ -88,7 +89,7 @@ function runCodexLoop(session: RequestAgentAssistantSession): AsyncIterable<Assi
      * (agent#10, review row 6); to the reformat run none (agent#29).
      */
     const offeredTo = (phase: 'author' | 'critic' | 'reformat') =>
-      phase === 'author' ? tools
+      phase === 'author' ? tools.filter(tool => { const route = routes.get(tool.name); return route?.host === undefined || session.values.allowsTool(route.name, 'host', 'author') })
         : phase === 'reformat' ? []
           : tools.filter(tool => { const route = routes.get(tool.name); return route !== undefined && session.values.allowsTool(route.name,route.host===undefined?'runtime':'host','critic') })
     /**

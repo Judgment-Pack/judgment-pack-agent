@@ -137,3 +137,18 @@ func TestADelegatedChildInheritsThePersonaAndTheToolFamiliesLeftOut(t *testing.T
 		t.Fatalf("the child's call to a tool left out was not refused: %+v", last)
 	}
 }
+
+// agent#430: a delegated child inherits the history family and still keeps read_window and search, which
+// it reads the material given by reference with.
+func TestADelegatedChildKeepsItsReadersWhenTheHistoryFamilyIsLeftOut(t *testing.T) {
+	checked := func(int) *http.Response { return apiStream(map[string]any{"content": "Checked."}, "stop") }
+	children, _ := childRuns(t, func(run *adapter.Run) { run.LeaveOutTools = []string{"history"} }, checked)
+	if len(children) == 0 {
+		t.Fatal("no child request")
+	}
+	for _, name := range gate.CriticReaders {
+		if !children[0].tools[name] {
+			t.Errorf("history left out, and the child lost %s", name)
+		}
+	}
+}

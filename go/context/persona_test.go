@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
+	"github.com/Judgment-Pack/judgment-pack-agent/go/gate"
 )
 
 // The built-in tool families and what each holds (agent#413).
@@ -86,6 +87,33 @@ func TestEachFamilyLeftOutAloneChangesOnlyItsToolsAndItsText(t *testing.T) {
 			}
 		} else if stable != "\n"+ExecutionInstructions || !strings.HasPrefix(guidance, ExecutionInstructions+"\n") {
 			t.Errorf("%s left out changed the TASK EXECUTION paragraph", family)
+		}
+	}
+}
+
+// agent#430: the history family leaves the four readers out of the author's offer only. The run still holds
+// them, and the critic keeps read_window and search.
+func TestTheHistoryFamilyLeavesTheReadersOutOfTheAuthorsOfferOnly(t *testing.T) {
+	today, without := offerOf(t, nil)
+	names, run := offerOf(t, func(s *Session) { s.LeaveOutTools = []string{FamilyHistory} })
+	if !reflect.DeepEqual(names, today) {
+		t.Fatalf("the run no longer holds every tool: %v", names)
+	}
+	for _, name := range today {
+		if got, want := run.Context.HistoryLeftOut(name), slices.Contains(HistoryReaders, name); got != want {
+			t.Errorf("%s left out of the author's offer: %v, want %v", name, got, want)
+		}
+		if without.Context.HistoryLeftOut(name) {
+			t.Errorf("%s is left out with nothing named", name)
+		}
+	}
+	if len(HistoryReaders) != 4 || !slices.Contains(ToolFamilies, FamilyHistory) {
+		t.Fatalf("the history family: %v in %v", HistoryReaders, ToolFamilies)
+	}
+	run.Context.CriticReading = true
+	for _, name := range gate.CriticReaders {
+		if run.Context.HistoryLeftOut(name) {
+			t.Errorf("the critic lost %s", name)
 		}
 	}
 }
