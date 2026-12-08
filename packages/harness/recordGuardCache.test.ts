@@ -61,6 +61,16 @@ describe('record guard cache (#415)',()=>{
   expect(got.text).toBe('before [redacted: synth-key] after')
   expect(JSON.stringify(got)).toBe(JSON.stringify(writeRecord(CRITIQUE_SCHEMA,value,RECORD_DEFAULTS,full,now)))
  })
+ it('scans a member again once the guard emits a label that only a key holds (agent#423)',()=>{
+  const guard=guardWith(),full=guardWith(),cache=new RecordGuardCache()
+  const value={id:'run-1',status:'running',text:'start',durable:{dispatches:[{id:'d0',request:{'before [redacted: synth-key] after':1}}]}}
+  const first=writeCachedRecord(cache,CHECKPOINT_SCHEMA,value,RECORD_DEFAULTS,guard,now)
+  expect(Object.keys((first as {durable:{dispatches:{request:object}[]}}).durable.dispatches[0]!.request)).toEqual(['before [[redacted: label-word]: synth-key] after'])
+  for(const g of [guard,full])g.value('SYNTH-123456','message',false)
+  const got=writeCachedRecord(cache,CHECKPOINT_SCHEMA,value,RECORD_DEFAULTS,guard,now)
+  expect(Object.keys((got as {durable:{dispatches:{request:object}[]}}).durable.dispatches[0]!.request)).toEqual(['before [redacted: synth-key] after'])
+  expect(JSON.stringify(got)).toBe(JSON.stringify(writeRecord(CHECKPOINT_SCHEMA,value,RECORD_DEFAULTS,full,now)))
+ })
  it('keeps the guard work of save n flat in n',()=>{
   const guard=guardWith(),cache=new RecordGuardCache(),scanned:number[]=[]
   for(let n=1;n<=30;n++){const before=cache.scanned;writeCachedRecord(cache,CHECKPOINT_SCHEMA,members(n),RECORD_DEFAULTS,guard,now);scanned.push(cache.scanned-before)}

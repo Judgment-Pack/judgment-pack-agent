@@ -138,8 +138,8 @@ func TestAnUnknownPersonaOrFamilyIsRefusedBeforeAnyRequest(t *testing.T) {
 // out (agent#419): the sentence of the unoffered path, which a refusal by the gate behind it does not
 // word the same way.
 var probes = map[string]struct{ tool, args, refusal string }{
-	"edits":    {"propose_edit", `{"document":"x","find":"a","replace":"b"}`, "Only the author may edit a proposal draft"},
-	"remember": {"remember", `{"content":"a fact"}`, gate.UnofferedRefusal("Only the author may propose memory.")},
+	"edits":    {"propose_edit", `{"document":"x","find":"a","replace":"b"}`, runcontext.LeftOutRefusal("propose_edit")},
+	"remember": {"remember", `{"content":"a fact"}`, gate.UnofferedRefusal(runcontext.LeftOutRefusal("remember"))},
 	"review":   {"request_review", `{"reason":"look again"}`, gate.UnofferedRefusal(runcontext.ReviewRefusal("left-out"))},
 	"plan":     {"update_plan", `{"explanation":"Inspect.","plan":[{"step":"Inspect","status":"pending"}]}`, "update_plan is not one of the tools this assistant may call"},
 	"budget":   {"request_budget_increase", `{"reason":"more","nextStep":"finish"}`, "request_budget_increase is not one of the tools this assistant may call"},
