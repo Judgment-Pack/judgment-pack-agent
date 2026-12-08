@@ -200,6 +200,42 @@ func TestGatewayReceiptDescriptorPinOrder(t *testing.T) {
 	}
 }
 
+// The verification input is read before the pin's run capture (#398): an unapproved run capture with a
+// malformed session is refused as the input, as the TypeScript verifier refuses it. And the call verifies
+// under its own copy of the pin: a host that moves its run while a key's admission is looked up changes
+// nothing this call accepts.
+func TestGatewayReceiptDescriptorPinReadOnce(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	v := receiptVectors(t)
+	trust := &GatewayReceiptTrust{PublicKey: strings.Repeat("ab", 32), Authority: v.Authority, Descriptors: ticketsPin(previousCapture, currentCapture)}
+	for _, session := range []string{"", "agent-", "unbound"} {
+		_, _, err := VerifyGatewayResult(context.Background(), ToolResult{}, trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: session}, GatewayReceiptEnvelopeBytes)
+		var refusal *GatewayDescriptorRefusal
+		if err == nil || errors.As(err, &refusal) {
+			t.Fatalf("session %q: %v", session, err)
+		}
+	}
+	for _, path := range descriptorPaths[2:] {
+		t.Run(path.name, func(t *testing.T) {
+			receipt, trust := path.signedWith(t, provenanceOf(previousCapture))
+			trust.Descriptors = ticketsPin(currentCapture, previousCapture, currentCapture)
+			lookup := trust.Admission
+			trust.Admission = func(ctx context.Context, keyID string) ([]byte, error) {
+				entry := trust.Descriptors["tickets"]
+				entry.Run = previousCapture
+				trust.Descriptors["tickets"] = entry
+				return lookup(ctx, keyID)
+			}
+			if got := verdict(t, receipt, trust); got != GatewayDescriptorPairNotRun {
+				t.Fatalf("the pin moved during the lookup: %q", got)
+			}
+			if got := verdict(t, receipt, trust); got != "" {
+				t.Fatalf("the next call, under the moved pin: %q", got)
+			}
+		})
+	}
+}
+
 func TestGatewayReceiptDescriptorPinForm(t *testing.T) {
 	pinOf := func(change func(map[string]GatewayDescriptorPin)) map[string]GatewayDescriptorPin {
 		pin := ticketsPin(currentCapture, previousCapture, currentCapture)
@@ -361,6 +397,7 @@ func TestGatewayReceiptCustomerStatement(t *testing.T) {
 		{"customer pin, the earlier capture's receipt: the pin's reason first", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(previousCapture), customerPin(currentCapture, previousCapture, currentCapture), GatewayDescriptorPairNotRun},
 		{"customer pin, a run on the earlier capture", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(previousCapture), customerPin(previousCapture, previousCapture, currentCapture), ""},
 		{"plain pin, the customer statement", onRun, provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), GatewayDescriptorStatementCustomer},
+		{"plain pin, customer false, the customer statement", onRun, provenanceOf(currentCapture), map[string]GatewayDescriptorPin{"tickets": {Approved: []GatewayDescriptorPair{currentCapture}, Run: currentCapture, Customer: false}}, GatewayDescriptorStatementCustomer},
 		{"plain pin, a customer statement over another snapshot", customerStatement(t, approved, previousCapture.Snapshot), provenanceOf(currentCapture), ticketsPin(currentCapture, previousCapture, currentCapture), "refused"},
 		{"plain pin, a statement of no form", "x", provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), "refused"},
 		{"plain pin, the statement over the call alone", nil, provenanceOf(currentCapture), ticketsPin(currentCapture, currentCapture), ""},
@@ -399,5 +436,112 @@ func TestGatewayReceiptCustomerStatementOrder(t *testing.T) {
 	var refusal *GatewayDescriptorRefusal
 	if err == nil || errors.As(err, &refusal) {
 		t.Fatalf("a receipt whose endpoint differs: %v", err)
+	}
+}
+
+// #403: a receipt's other checks come before the pin's reasons, its signed artifact's shape and a
+// cancellation among them; a descriptor refusal is a GatewayReceiptRefusal whose Check is its Reason.
+func TestGatewayReceiptDescriptorReasonsLast(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	v := receiptVectors(t)
+	signed := func(artifact map[string]any) (map[string]any, *GatewayReceiptTrust) {
+		envelope, trust, key := syntheticReceipt(t, v, nil)
+		receipt := envelope["receipt"].(map[string]any)
+		receipt["acquisition"].(map[string]any)["descriptorProvenance"] = provenanceOf(previousCapture)
+		envelope["result"] = artifact
+		receipt["resultDigest"] = receiptHash(receiptJSON(artifact))
+		receiptSign(receipt, key)
+		trust.Descriptors = ticketsPin(currentCapture, previousCapture, currentCapture)
+		return envelope, trust
+	}
+	verify := func(envelope map[string]any, trust *GatewayReceiptTrust) error {
+		_, _, err := VerifyGatewayResult(context.Background(), receiptOuter(t, envelope), trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
+		return err
+	}
+	var refusal *GatewayReceiptRefusal
+	var reason *GatewayDescriptorRefusal
+	err := verify(signed(v.Artifact))
+	if !errors.As(err, &reason) || reason.Reason != GatewayDescriptorPairNotRun || !errors.As(err, &refusal) || refusal.Check != GatewayDescriptorPairNotRun {
+		t.Fatalf("a well-formed artifact: %v", err)
+	}
+	for _, artifact := range []map[string]any{{"content": "seven"}, {"content": []any{}, "isError": "yes"}} {
+		err := verify(signed(artifact))
+		if errors.As(err, &reason) || !errors.As(err, &refusal) || refusal.Check != GatewayCheckArtifact {
+			t.Fatalf("artifact %v: %v", artifact, err)
+		}
+	}
+	// cancelled while a key's admission is looked up: refused as cancelled, never with the pin's reason
+	receipt, trust := descriptorPaths[2].signedWith(t, provenanceOf(previousCapture))
+	trust.Descriptors = ticketsPin(currentCapture, previousCapture, currentCapture)
+	ctx, cancel := context.WithCancel(context.Background())
+	lookup := trust.Admission
+	trust.Admission = func(c context.Context, keyID string) ([]byte, error) { cancel(); return lookup(c, keyID) }
+	envelope, _, _ := syntheticReceipt(t, v, nil)
+	envelope["receipt"] = receipt
+	_, _, err = VerifyGatewayResult(ctx, receiptOuter(t, envelope), trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
+	if errors.As(err, &reason) || !errors.As(err, &refusal) || refusal.Check != GatewayCheckCancelled {
+		t.Fatalf("cancelled during the lookup: %v", err)
+	}
+}
+
+// #403: a pin's entry read from JSON is read as the TypeScript verifier reads it: "customer": null, a
+// customer that is not a boolean, or another member is malformed, never read as false or dropped.
+func TestGatewayDescriptorPinJSON(t *testing.T) {
+	capture, _ := json.Marshal(currentCapture)
+	for _, c := range []struct {
+		customer string
+		ok       bool
+		want     bool
+	}{{"", true, false}, {`,"customer":true`, true, true}, {`,"customer":false`, true, false}, {`,"customer":null`, false, false}, {`,"customer":"true"`, false, false}, {`,"customer":1`, false, false}, {`,"note":true`, false, false}, {`,"Customer":true`, false, false}} {
+		var trust GatewayReceiptTrust
+		err := json.Unmarshal([]byte(`{"publicKey":"`+strings.Repeat("ab", 32)+`","authority":"gateway:test","descriptors":{"tickets":{"approved":[`+string(capture)+`],"run":`+string(capture)+c.customer+`}}}`), &trust)
+		if c.ok != (err == nil) || err != nil && err.Error() != gatewayDescriptorPinMalformed {
+			t.Fatalf("%s: %v", c.customer, err)
+		}
+		if c.ok && (trust.Descriptors["tickets"].Customer != c.want || GatewayTrustProblem(&trust) != "") {
+			t.Fatalf("%s: read as %+v", c.customer, trust.Descriptors["tickets"])
+		}
+	}
+}
+
+// #403: a source declared with a pin marked Customer keeps the mark in the package's own copy, whatever the
+// host does to its own after, and its customer receipts verify through the gate.
+func TestGatewayReceiptCustomerPinIsDeclaredByCopy(t *testing.T) {
+	v := receiptVectors(t)
+	pin := newTestSigner(t, "")
+	host := ticketsPin(currentCapture, currentCapture)
+	entry := host["tickets"]
+	entry.Customer = true
+	host["tickets"] = entry
+	trust := &GatewayReceiptTrust{PublicKey: hex.EncodeToString(pin.public()), Authority: v.Authority, Descriptors: host}
+	statement := customerStatement(t, receiptApproval(nil).Binding, currentCapture.Snapshot)
+	execute := func(ctx context.Context, _ json.RawMessage) (ToolResult, error) {
+		invocation, _ := GatewayInvocation(ctx)
+		envelope, _, _ := syntheticReceipt(t, v, nil)
+		envelope["session"] = invocation.ReceiptSession
+		receipt := envelope["receipt"].(map[string]any)
+		receipt["sessionId"] = invocation.ReceiptSession
+		receipt["keyId"] = pin.keyID()
+		receipt["acquisition"].(map[string]any)["descriptorProvenance"] = provenanceOf(currentCapture)
+		receipt["acquisition"].(map[string]any)["statement"] = statement
+		signRecord(t, pin, "judgment-pack-gateway/receipt/3:", receipt)
+		return receiptOuter(t, envelope), nil
+	}
+	tool := HostTool{Name: v.Tool, Taxonomy: &ToolTaxonomy{Operation: "read", Effect: "read-external"}, Description: "approved", InputSchema: json.RawMessage(`{"type":"object"}`), Execute: execute, Source: &ToolSource{Kind: "mcp", ID: "tickets", Trust: "connected", ToolListDigest: receiptHash(receiptSnapshot(nil)), DescriptorSnapshot: receiptSnapshot(nil), DescriptorApproval: receiptApproval(nil), GatewayReceipt: trust, CurrentDescriptorSnapshot: func(context.Context) ([]byte, error) { return receiptSnapshot(nil), nil }}}
+	declared, err := DeclareSources([]HostTool{tool}, nil)
+	if err != nil || len(declared.HostTools) != 1 {
+		t.Fatalf("declaration: %v", err)
+	}
+	entry.Customer = false
+	host["tickets"] = entry
+	if !declared.HostTools[0].Source.GatewayReceipt.Descriptors["tickets"].Customer {
+		t.Fatal("the declared pin lost its customer mark")
+	}
+	rows := []contract.ProvenanceSourceFigures{}
+	policy := Defaults
+	gate := NewSourceGate(declared, &policy, "marker", "json-schema", func() *[]contract.ProvenanceSourceFigures { return &rows }, nil)
+	offered := declared.HostTools[0]
+	if _, err := gate.Call(context.Background(), offered.Name, v.Args, offered.Execute); err != nil {
+		t.Fatalf("the customer receipt was refused: %v", err)
 	}
 }

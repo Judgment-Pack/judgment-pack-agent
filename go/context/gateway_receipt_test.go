@@ -26,7 +26,7 @@ type receiptVector struct {
 	Args                     json.RawMessage
 	Artifact                 map[string]any
 	Adapter                  GatewayAdapterIdentity
-	Cases                    []struct{ Name, Change string }
+	Cases                    []struct{ Name, Change, Check string }
 }
 
 func receiptVectors(t *testing.T) receiptVector {
@@ -183,25 +183,61 @@ func TestGatewayReceiptSharedRefusals(t *testing.T) {
 				limit = 10
 			case "salts":
 				envelope["salts"].(map[string]string)["note"] = "unsigned"
+			case "signatureForm":
+				r["signature"] = "zz"
+			case "alg":
+				r["alg"] = "EdDSA"
+				receiptSign(r, key)
+			case "shape":
+				a["shape"] = "http"
+				receiptSign(r, key)
+			case "adapterForm":
+				a["adapter"] = map[string]string{"name": "", "version": "0", "digest": v.Adapter.Digest}
+				receiptSign(r, key)
+			case "artifact":
+				artifact := map[string]any{"content": "seven"}
+				envelope["result"] = artifact
+				r["resultDigest"] = receiptHash(receiptJSON(artifact))
+				receiptSign(r, key)
 			}
 			raw := receiptOuter(t, envelope)
+			if row.Change == "isError" {
+				flag := true
+				raw.IsError = &flag
+			}
 			if row.Change == "twins" {
 				raw.StructuredContent = ObjectOf("different", Bool(true))
 			}
 			if row.Change == "duplicate" {
 				raw.Content = []Content{TextContent(strings.Replace(raw.Content[0].Text(), `"session":`, `"session":"duplicate","session":`, 1))}
 			}
-			if _, _, err := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, args, GatewayExecutionContext{v.Session}, limit); err == nil {
+			_, _, err := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, args, GatewayExecutionContext{v.Session}, limit)
+			if err == nil {
 				t.Fatalf("receipt safeguard admitted %s", row.Name)
+			}
+			// #403: the refusal names its check, the one the vector names and the TypeScript verifier gives.
+			var refusal *GatewayReceiptRefusal
+			if !errors.As(err, &refusal) || refusal.Check != row.Check || err.Error() != "Gateway receipt verification failed" {
+				t.Fatalf("%s: refused as %v, want the check %q", row.Name, err, row.Check)
 			}
 		})
 	}
 	envelope, trust, _ := syntheticReceipt(t, v, &endpoint)
 	raw := receiptOuter(t, envelope)
-	for _, limit := range []int{0, -1, GatewayReceiptEnvelopeBytes + 1, int(^uint(0) >> 1)} {
-		if _, _, e := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, v.Args, GatewayExecutionContext{v.Session}, limit); e == nil {
-			t.Fatal("invalid limit admitted")
+	check := func(err error, want string) {
+		t.Helper()
+		var refusal *GatewayReceiptRefusal
+		if !errors.As(err, &refusal) || refusal.Check != want {
+			t.Fatalf("refused as %v, want the check %q", err, want)
 		}
+	}
+	for _, limit := range []int{0, -1, GatewayReceiptEnvelopeBytes + 1, int(^uint(0) >> 1)} {
+		_, _, e := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, v.Args, GatewayExecutionContext{v.Session}, limit)
+		check(e, GatewayCheckInput)
+	}
+	for _, args := range []json.RawMessage{json.RawMessage(`[7]`), json.RawMessage(`{"id":1.5}`), json.RawMessage(`{"id":9007199254740992}`)} {
+		_, _, e := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, args, GatewayExecutionContext{v.Session}, GatewayReceiptEnvelopeBytes)
+		check(e, GatewayCheckInput)
 	}
 	for _, a := range []*DescriptorApproval{nil, {}, {ToolTaxonomies: map[string]*ToolTaxonomy{"query": nil}}} {
 		if _, _, e := VerifyGatewayResult(context.Background(), raw, trust, a, snapshot, v.Tool, v.Args, GatewayExecutionContext{v.Session}, GatewayReceiptEnvelopeBytes); e == nil {
@@ -209,15 +245,13 @@ func TestGatewayReceiptSharedRefusals(t *testing.T) {
 		}
 	}
 	for _, session := range []string{"", "agent-", "unbound"} {
-		if _, _, e := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, v.Args, GatewayExecutionContext{session}, GatewayReceiptEnvelopeBytes); e == nil {
-			t.Fatal("missing invocation admitted")
-		}
+		_, _, e := VerifyGatewayResult(context.Background(), raw, trust, approval, snapshot, v.Tool, v.Args, GatewayExecutionContext{session}, GatewayReceiptEnvelopeBytes)
+		check(e, GatewayCheckInput)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, e := VerifyGatewayResult(ctx, raw, trust, approval, snapshot, v.Tool, v.Args, GatewayExecutionContext{v.Session}, GatewayReceiptEnvelopeBytes); e == nil {
-		t.Fatal("cancelled verification admitted")
-	}
+	_, _, e := VerifyGatewayResult(ctx, raw, trust, approval, snapshot, v.Tool, v.Args, GatewayExecutionContext{v.Session}, GatewayReceiptEnvelopeBytes)
+	check(e, GatewayCheckCancelled)
 }
 
 type liveReceiptFixture struct {

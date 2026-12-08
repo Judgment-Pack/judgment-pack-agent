@@ -60,28 +60,60 @@ The package's own gateway receipt verifier (`verifyGatewayResult` in TypeScript,
 
 The vectors in `contract/testdata/taxonomy/gateway-receipt-keys.json` were made by the reference gateway's own signing code, one case per algorithm and key kind; `scripts/vectors/gateway-receipt-keys.go.txt` is their generator.
 
+### Gateway receipt refusals
+
+Every refusal of the verifier names the check that refused it (#403). Go returns a `*GatewayReceiptRefusal` whose `Check` is the check's name (the `GatewayCheck` constants); TypeScript throws a `GatewayReceiptRefusal` whose `check` is the name (`GatewayReceiptCheck`). The message stays as it was, Go's one sentence `Gateway receipt verification failed` and TypeScript's sentence for each check, so a host that matches a message reads what it read before. A `GatewayDescriptorRefusal` is one as well, whose check is its reason: in TypeScript it extends `GatewayReceiptRefusal`, and in Go it unwraps to one, so `errors.As` with a `*GatewayReceiptRefusal` reads the check of every refusal. Both verifiers make the checks in the order below and name the same check for the same input. Each case in `contract/testdata/taxonomy/gateway-receipt-v3.json` names the check its refusal gives, and both languages' tests assert it.
+
+| Check | When |
+| --- | --- |
+| `input` | The verification input: the context, the limit, the invocation's session (and, in TypeScript, its scope's form), the approval, the tool's name, and the arguments, a JSON object within its bound of values the gateway's canonical form holds. |
+| `trust` | The receipt trust is not a valid pin, for any reason but `descriptor-run-not-approved`, which is that reason's refusal. |
+| `approval` | The descriptor snapshot does not read, or the approval does not admit it or the tool. |
+| `envelope` | The tool result is not exactly one text part of `type` and `text` and the structured content, or it says `isError`. |
+| `envelope-bound` | The text is over the limit, or the result is over the bound it is read within. |
+| `envelope-json` | The text or the structured content is not JSON the gateway's canonical form reads: a duplicate member, a number outside its integers, a lone surrogate. |
+| `envelope-twins` | The envelope is not exactly `session`, `result`, `receipt` and `salts`, or the text and the structured content differ. |
+| `evidence` | The receipt, the salts or the result is not an object, the salts hold a member other than `args` and `statement`, or the result carries a `receipt` member. |
+| `session` | The receipt is not this invocation's: its session, call index or previous signature. |
+| `source` | The receipt is not a version 3 acquisition of the pinned authority and the approved source, or it carries an action. |
+| `scope` | TypeScript only: the receipt is not of the delegated scope (RFC 0030 §2). Go's execution context carries no scope. |
+| `signature` | The signature is not 128 lowercase hex characters, or it does not verify under the key. |
+| `algorithm` | The receipt's `alg` member is neither absent nor `"ES256"`. |
+| `key` | The receipt's `keyId` is not the pinned key's, and no admission admits it. |
+| `arguments` | The arguments commitment is not the call's, or its salt is not of its form. |
+| `result` | The result digest is not the signed result's. |
+| `acquisition` | The acquisition is not an object of shape `mcp`. |
+| `adapter` | The signed adapter identity is not exactly `name`, `version` and `digest` of their forms. |
+| `adapter-pin` | The signed adapter identity is not the one the trust pins. |
+| `statement` | The statement is not the expected form's, and no descriptor reason names it. |
+| `endpoint` | The endpoint, transport or server is not the approval's, or a stdio approval's receipt carries a transport or a server. |
+| `artifact` | The signed result's `content` is not an array or its `isError` is not a boolean. |
+| `cancelled` | Go only: the context was done. Where Go names it, TypeScript throws the signal's reason, as any cancelled call does. |
+
+The descriptor pin's reasons, below, are given after every check in this table, so a receipt refused for any of them, its signed artifact's shape included, is never given one (#403).
+
 ### Gateway descriptor pin
 
 From gateway v0.45.0 a receipt's `acquisition` carries `descriptorProvenance`, `{snapshot, statement, binding}`, where the platform was captured under a signed statement (gateway SPEC §9): the digest of the descriptor snapshot and the digest of the signed capture statement, each `sha256:` and 64 lowercase hex characters, and the binding reference the snapshot was captured under, `name@sha256:<64 lowercase hex>`. The receipt's signature covers it. The receipt trust may pin it (#396): `descriptors` (Go: `Descriptors`) maps a binding name to `{approved, run}` (Go: `GatewayDescriptorPin{Approved, Run}`). `approved` holds 1 to 4 distinct captures (`GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING`, `GatewayDescriptorPairsPerBinding`), and `run` is the capture the run started under. Every capture's `binding` carries the name it is held under.
 
-- **Building the pin.** Take the three values from the gateway, never from a receipt: `connect` prints them, and from gateway v0.46.0 the MCP front's `tools/list` names them in its `_meta` and `gateway verify-capture --json` prints them. Declare the pin for the life of a run. The package keeps its own copy of the declared trust, so a later edit of the host's object changes nothing for a run already declared.
+- **Building the pin.** Take the three values from the gateway, never from a receipt: `connect` prints them, and from gateway v0.46.0 the MCP front's `tools/list` names them in its `_meta` and `gateway verify-capture --json` prints them. Declare the pin for the life of a run. The package keeps its own copy of the declared trust, so a later edit of the host's object changes nothing for a run already declared, and a direct verification reads the trust once, before it looks up a key's admission, so an edit made during the lookup changes nothing for that call (#398).
 - **During a repin.** While the gateway's descriptors are repinned, approve the previous capture and the current one, and give each run the capture it started under as `run`. A run that started under the previous capture is refused a receipt of the current one, and a run that started under the current one is refused a receipt of the previous. Drop the previous capture from `approved` once no run that started under it remains.
 - **Which entry.** The entry is chosen by the name of the binding the call's source is approved under (`descriptorApproval.binding`), never by the receipt. A binding with no entry is refused while the pin holds entries for others: an unlisted binding is not left unchecked. Without `descriptors` no provenance is read, as before.
-- **Refusals.** A refused receipt is a `GatewayDescriptorRefusal`, thrown in TypeScript and returned as the error in Go, whose `reason` (Go: `Reason`) is one of the strings below in both languages. The pin is read after every other check of the receipt, its signature and key first, so a receipt that fails one of those is never given one of these reasons.
+- **Refusals.** A refused receipt is a `GatewayDescriptorRefusal`, thrown in TypeScript and returned as the error in Go, whose `reason` (Go: `Reason`) is one of the strings below in both languages. The pin is read after every other check of the receipt, its signature and key first and its signed artifact's shape last, so a receipt that fails one of those is never given one of these reasons.
 
 | Reason | When |
 | --- | --- |
 | `descriptor-provenance-absent` | The receipt's acquisition carries no `descriptorProvenance`, or one that is not exactly `{snapshot, statement, binding}` of their forms. |
 | `descriptor-pair-not-approved` | Its capture is not among the binding's `approved`: its snapshot, statement or binding differs from every one. |
 | `descriptor-pair-not-run` | Its capture is approved but is not the run's. |
-| `descriptor-run-not-approved` | The run's own capture is not among its binding's `approved`. This is the host's error: `gatewayTrustProblem` (`GatewayTrustProblem`) returns this string, a source declared with the trust is refused, and a direct verification is refused with it before the response is read. |
+| `descriptor-run-not-approved` | The run's own capture is not among its binding's `approved`. This is the host's error: `gatewayTrustProblem` (`GatewayTrustProblem`) returns this string, a source declared with the trust is refused, and a direct verification is refused with it after its input is read and before the response is, in both languages (#398). |
 | `descriptor-binding-not-pinned` | The pin holds no entry for the binding the call's source is approved under, though it holds entries for others. |
 | `descriptor-statement-differs` | The binding's entry is marked `customer` and the receipt's statement is not the customer statement of this call: the call, the approved binding reference and the run capture's snapshot. |
 | `descriptor-statement-customer` | The receipt's statement is the customer statement of this call and the binding's entry is not marked `customer`. This is the host's error: mark the entry. |
 
 - **A customer binding.** For a customer binding with a pinned descriptor snapshot, the gateway's MCP adapter states a call as `{tool, arguments, binding, descriptorSnapshot}`, not as `{tool, arguments}`, and the receipt commits to that statement. Mark that binding's entry `customer: true` (Go: `Customer: true`). Its receipts then verify only where the statement is the one over the call, the approved binding reference (`descriptorApproval.binding`) and the run capture's snapshot; every other binding's verify only where it is the one over the call alone. The form is the entry's choice, never the receipt's, and a receipt is never accepted under the other form. A customer binding's receipt therefore verifies only under a trust with `descriptors`. The two statement reasons are given after the others.
 
-A pin is malformed, and `gatewayTrustProblem` refuses the trust, where it names no binding, a binding name is not of the gateway's form, an entry has no approved capture or more than four, or the same one twice, a capture is not of its form or names another binding, or `run` is missing, or, in TypeScript, `customer` is not a boolean or the entry holds another member. In Go a nil `Descriptors` is no pin and an empty non-nil one is malformed.
+A pin is malformed, and `gatewayTrustProblem` refuses the trust, where it names no binding, a binding name is not of the gateway's form, an entry has no approved capture or more than four, or the same one twice, a capture is not of its form or names another binding, or `run` is missing, or `customer` is not a boolean (`null` included) or the entry holds another member. TypeScript's `gatewayTrustProblem` refuses such an entry; Go, whose struct cannot hold one, refuses it when the pin is read from JSON, with the same text (`GatewayDescriptorPin.UnmarshalJSON`, #403), so `"customer": null` is never read as false. In Go a nil `Descriptors` is no pin and an empty non-nil one is malformed.
 
 ## Runtime tools
 
