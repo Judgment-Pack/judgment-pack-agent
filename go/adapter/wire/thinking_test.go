@@ -475,3 +475,28 @@ func TestTheGeminiWireWhereOffIsAMember(t *testing.T) {
 		t.Error("an ordinary failure changed the state")
 	}
 }
+
+// TestAnOverriddenTierIsSentAsWritten is agent#414: a host that wants the lowest effort an
+// OpenAI-compatible endpoint takes overrides the model's tiers in its capabilities, and the
+// setting reaches the request as written. The same path as adapter/eino's run: the host's answer,
+// CapabilitiesFor, then WireFor with the record's tiers. Off stays omission.
+func TestAnOverriddenTierIsSentAsWritten(t *testing.T) {
+	answer, err := Parse([]byte(`{"tiers":{"low":"minimal","medium":"minimal","high":"minimal"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := func(EndpointKind, string) *Value { return answer }
+	caps, err := CapabilitiesFor(OpenAICompatible, "model", host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tier := range []ThinkingTier{TierOn, TierUltra} {
+		held := WireFor(tier, DialectFor(caps.Reasoning.Kind), caps.Tiers, caps.FallbackTiers)
+		if held == nil || held.Members.Get("reasoning_effort").Text() != "minimal" {
+			t.Fatalf("%s: the overridden tier is not sent as written: %+v", tier, held)
+		}
+	}
+	if held := WireFor(TierOff, DialectFor(caps.Reasoning.Kind), caps.Tiers, caps.FallbackTiers); held != nil {
+		t.Fatalf("off sends a member: %+v", held)
+	}
+}
