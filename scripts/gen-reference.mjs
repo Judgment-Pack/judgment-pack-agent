@@ -817,6 +817,7 @@ async function checkpointPage(page) {
 async function policyPage(page) {
   page.add(seeAlso('budget.md', 'critic.md', 'events.md', 'checkpoint.md'),
     'Current policy layers use version 2 for feature members. Published policy 1 and historical unversioned layers remain readable under their frozen member graphs; absence does not enable a feature. Repeat policy and routing narrow the existing admitted execution and do not grant authority.',
+    'A label under `routing.classifier.labels` may carry a `description`: host text, one to 200 characters on one line, shown to the classifier. When any label has one, the classifier\'s instructions end with a list of every label in sorted order, `- label: description`, a label without a description by name only; when none has one, the classifier\'s request is the same as without the member. A description never selects a route and never changes what a route allows. It is part of the policy, so changing it changes the policy binding and the classifier\'s prompt digest.',
     page.rootOf('policy.json', '## The policy table'))
   for (const name of Object.keys(page.schema('policy.json').$defs).sort()) page.add(page.nodeOf('policy.json', name))
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -30,10 +31,49 @@ type RouteRule struct {
 	When  map[string]any `json:"when"`
 	Route RouteSelection `json:"route"`
 }
+
+// RouteLabel is a classifier label's selection with an optional description of the subjects the route
+// covers. The description is host text shown to the classifier only; a route decision carries the
+// embedded selection and never the description.
+type RouteLabel struct {
+	RouteSelection
+	Description *string `json:"description,omitempty"`
+}
+
+// UnmarshalJSON refuses a member the closed schema does not name and an explicit null description,
+// which a pointer would otherwise read as absent.
+func (l *RouteLabel) UnmarshalJSON(b []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(b, &members); err != nil {
+		return err
+	}
+	var description *string
+	if raw, ok := members["description"]; ok {
+		var text string
+		if string(bytes.TrimSpace(raw)) == "null" || json.Unmarshal(raw, &text) != nil {
+			return ErrTurnRouteInvalid
+		}
+		description = &text
+		delete(members, "description")
+	}
+	rest, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(rest))
+	d.DisallowUnknownFields()
+	var selection RouteSelection
+	if err = d.Decode(&selection); err != nil {
+		return err
+	}
+	*l = RouteLabel{RouteSelection: selection, Description: description}
+	return nil
+}
+
 type RouteClassifier struct {
-	Labels              map[string]RouteSelection `json:"labels"`
-	MaxOutputTokens     int                       `json:"maxOutputTokens"`
-	TimeoutMilliseconds int                       `json:"timeoutMilliseconds"`
+	Labels              map[string]RouteLabel `json:"labels"`
+	MaxOutputTokens     int                   `json:"maxOutputTokens"`
+	TimeoutMilliseconds int                   `json:"timeoutMilliseconds"`
 }
 type RoutingPolicy struct {
 	Mode       string           `json:"mode"`
@@ -98,6 +138,46 @@ func routeName(s string) bool {
 		}
 	}
 	return true
+}
+
+// routeDescription bounds the host text shown to the classifier: one to 200 UTF-16 code units, one line.
+func routeDescription(s string) bool {
+	if s == "" || U16Length(s) > 200 || !utf8.ValidString(s) {
+		return false
+	}
+	for _, c := range s {
+		if c < 32 {
+			return false
+		}
+	}
+	return true
+}
+
+const routeClassifierInstructions = "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority."
+
+// RouteClassifierGuidance is the classifier's instruction text. Without a description it is the fixed
+// instruction line; with at least one, a block follows that lists every label in sorted order, a
+// label without a description by name only.
+func RouteClassifierGuidance(labels map[string]RouteLabel) string {
+	names := make([]string, 0, len(labels))
+	described := false
+	for name, label := range labels {
+		names = append(names, name)
+		described = described || label.Description != nil
+	}
+	if !described {
+		return routeClassifierInstructions
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	b.WriteString(routeClassifierInstructions + "\n\nDeclared route labels:")
+	for _, name := range names {
+		b.WriteString("\n- " + name)
+		if d := labels[name].Description; d != nil {
+			b.WriteString(": " + *d)
+		}
+	}
+	return b.String()
 }
 func routeNames(v []string) bool {
 	if len(v) > 128 || v == nil {
@@ -202,7 +282,7 @@ func ValidRoutingPolicy(p RoutingPolicy) bool {
 			return false
 		}
 		for label, r := range c.Labels {
-			if len(label) > 32 || len(label) == 0 || label[0] < 'a' || label[0] > 'z' || !ValidRouteSelection(r) {
+			if len(label) > 32 || len(label) == 0 || label[0] < 'a' || label[0] > 'z' || !ValidRouteSelection(r.RouteSelection) || r.Description != nil && !routeDescription(*r.Description) {
 				return false
 			}
 			for _, c := range label {
@@ -360,7 +440,7 @@ func DecideTurnRoute(p RoutingPolicy, c RouteCatalogue, f RouteFacts, binding an
 			}
 			if classifier.Status == "label" && p.Classifier != nil {
 				if r, ok := p.Classifier.Labels[classifier.Label]; ok {
-					selected = &r
+					selected = &r.RouteSelection
 				}
 			}
 			if selected == nil {

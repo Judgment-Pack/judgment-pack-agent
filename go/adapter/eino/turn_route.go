@@ -29,7 +29,7 @@ func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config ru
 		return record, err
 	}
 	tools := []wire.WireTool{{Name: "choose_turn_route", Description: "Choose one declared route label.", Schema: params}}
-	instructions := r.sc.System("Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.", "")
+	instructions := r.sc.System(runcontext.RouteClassifierGuidance(config.Labels), "")
 	shown, _ := runcontext.ParseJSON(schemaRaw)
 	var current *runcontext.CurrentRequest
 	if r.run.RequestContext() != nil {

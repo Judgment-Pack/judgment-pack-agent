@@ -12,6 +12,8 @@ See also: [budget.md](budget.md), [critic.md](critic.md), [events.md](events.md)
 
 Current policy layers use version 2 for feature members. Published policy 1 and historical unversioned layers remain readable under their frozen member graphs; absence does not enable a feature. Repeat policy and routing narrow the existing admitted execution and do not grant authority.
 
+A label under `routing.classifier.labels` may carry a `description`: host text, one to 200 characters on one line, shown to the classifier. When any label has one, the classifier's instructions end with a list of every label in sorted order, `- label: description`, a label without a description by name only; when none has one, the classifier's request is the same as without the member. A description never selects a route and never changes what a route allows. It is part of the policy, so changing it changes the policy binding and the classifier's prompt digest.
+
 ## The policy table
 
 ADR-0011. Closed partial host layers: run > project > table, resolved per member. Models default to the connected author; an omitted reasoning preference stays absent unless authenticated discovery supplies the selected model's default. Critic and dynamic roles inherit the author unless explicitly set. Other unset required members without a table or host-derived default are refused at admission. Model-visible text never supplies a layer.
@@ -173,6 +175,22 @@ Closed: a member the schema does not name is refused.
 | `discovered` |  | `$defs/discovered` |  |
 | `provider` |  | string (min length 1, max length 128) | same selects the author's connection; other selects a host connection of another family; otherwise a connected ID. Run > project > table. Default: `"same"`. |
 | `fallback` |  | array of string (min length 1, max length 128) (max items 16) | ADR-0020. Ordered host connection IDs tried after this role's selected connection. Every entry must be connected and in the selected connection's family. Default: `[]`. |
+
+### `policy.json $defs/routeLabel`
+
+A classifier label's route selection with an optional description shown to the classifier.
+
+Closed: a member the schema does not name is refused.
+
+| Member | Required | Type | Description |
+| --- | --- | --- | --- |
+| `route` | yes | enum `direct`, `agent` |  |
+| `tier` |  | string (min length 1, max length 100, pattern `^[^\u0000-\u001f]+$`) |  |
+| `skills` | yes | array of string (min length 1, max length 100, pattern `^[^\u0000-\u001f]+$`) (max items 128) |  |
+| `tools` | yes | one of: const `all` / array of string (min length 1, max length 100, pattern `^[^\u0000-\u001f]+$`) (max items 128) |  |
+| `operations` | yes | one of: const `all` / array of enum `discover`, `read`, `answer`, `check`, `transform`, `evaluate`, `propose`, `act`, `run`, `own-state`, `ask` (max items 128) |  |
+| `planning` | yes | enum `offered`, `withheld` |  |
+| `description` |  | string (min length 1, max length 200, pattern `^[^\u0000-\u001f]+$`) | Host text shown to the classifier with the label's name; never part of a route decision. One line. |
 
 ### `policy.json $defs/routeSelection`
 
