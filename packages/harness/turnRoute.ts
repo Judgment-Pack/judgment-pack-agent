@@ -5,9 +5,11 @@ import {OPERATION_FAMILIES} from './toolTaxonomy'
 /** Routing is a cost/focus projection of an already admitted catalogue, never authority. */
 export type RouteMode='off'|'rules'|'auto'
 export type RouteSelection={route:'direct'|'agent';tier?:string;skills:string[];tools:'all'|string[];operations:'all'|string[];planning:'offered'|'withheld'}
+/** A classifier label's selection plus the host's optional description of the subjects the route covers, shown to the classifier only. */
+export type RouteLabel=RouteSelection&{description?:string}
 export type RouteFacts={mode:string;attachments:boolean;artifact:boolean;turnBytes:number;slash?:string}
 export type RouteRule={id:string;when:Partial<RouteFacts>&{maxTurnBytes?:number};route:RouteSelection}
-export interface RoutingPolicy {mode:RouteMode;tiers:string[];rules?:RouteRule[];classifier?:{labels:Record<string,RouteSelection>;maxOutputTokens:number;timeoutMilliseconds:number}}
+export interface RoutingPolicy {mode:RouteMode;tiers:string[];rules?:RouteRule[];classifier?:{labels:Record<string,RouteLabel>;maxOutputTokens:number;timeoutMilliseconds:number}}
 export interface RouteCatalogue {tools:{name:string;operation:string;effect?:string;interaction?:string}[];skills:string[];tiers:string[];tier?:string;planning:boolean;native:boolean}
 export interface RouteClassifierRecord {binding:string;promptDigest:string;status:'label'|'refused'|'timeout'|'unknown-label'|'unsupported'|'pending';label?:string;usage?:{inputTokens?:number;outputTokens?:number}}
 export interface TurnRoute extends RouteSelection {version:1;decidedBy:'host'|'rule'|'classifier'|'default';reason:string;bindingDigest:string;catalogueDigest:string;widened:boolean;widenedFor?:string;widenedInvocation?:{dispatchId:string;requestDigest:string};refusals:{stage:'host'|'rule'|'classifier';reason:string}[];classifier?:RouteClassifierRecord}
@@ -16,12 +18,23 @@ const exact=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).every(k=>ke
 const id=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=100&&!/[\u0000-\u001f]/.test(v)
 const names=(v:unknown):v is string[]=>Array.isArray(v)&&v.length<=128&&v.every(id)&&new Set(v).size===v.length
 const digest=(v:unknown)=>typeof v==='string'&&/^sha256:[0-9a-f]{64}$/.test(v)
+const description=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200&&!/[\u0000-\u001f]/.test(v)
+const ROUTE_CLASSIFIER_INSTRUCTIONS='Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {"label":"<declared label>"}. This selects cost and focus only, never authority.'
+/** The classifier's instruction text: the fixed line, then, when any label has a description, every label in sorted order (a label without one by name only). */
+export function routeClassifierGuidance(labels:Record<string,RouteLabel>):string{
+ const names=Object.keys(labels).sort()
+ if(!names.some(n=>labels[n]!.description!==undefined))return ROUTE_CLASSIFIER_INSTRUCTIONS
+ return ROUTE_CLASSIFIER_INSTRUCTIONS+'\n\nDeclared route labels:'+names.map(n=>'\n- '+n+(labels[n]!.description===undefined?'':': '+labels[n]!.description)).join('')
+}
+/** A route decision carries the selection only, never the description. */
+export const routeLabelSelection=(label:RouteLabel):RouteSelection=>Object.fromEntries(Object.entries(label).filter(([k])=>k!=='description')) as RouteSelection
 export const routeDigest=(v:unknown)=>`sha256:${sha256(canonicalJSON(v))}`
 export function validRouteSelection(v:unknown):v is RouteSelection{return object(v)&&exact(v,['route','tier','skills','tools','operations','planning'])&&(v.route==='direct'||v.route==='agent')&&(v.tier===undefined||id(v.tier))&&names(v.skills)&&(v.tools==='all'||names(v.tools))&&(v.operations==='all'||names(v.operations)&&v.operations.every(x=>(OPERATION_FAMILIES as readonly string[]).includes(x)))&&(v.planning==='offered'||v.planning==='withheld')}
+export function validRouteLabel(v:unknown):v is RouteLabel{return object(v)&&(v.description===undefined||description(v.description))&&validRouteSelection(routeLabelSelection(v as RouteLabel))}
 export function validRoutingPolicy(v:unknown):v is RoutingPolicy{
  if(!object(v)||!exact(v,['mode','tiers','rules','classifier'])||!['off','rules','auto'].includes(String(v.mode))||!names(v.tiers)||!v.tiers.length)return false
  if(v.rules!==undefined&&(!Array.isArray(v.rules)||v.rules.length>64||new Set(v.rules.map(r=>object(r)?r.id:null)).size!==v.rules.length||!v.rules.every(r=>object(r)&&exact(r,['id','when','route'])&&id(r.id)&&object(r.when)&&exact(r.when,['mode','attachments','artifact','turnBytes','maxTurnBytes','slash'])&&Object.entries(r.when).every(([k,x])=>k==='mode'||k==='slash'?id(x):k==='artifact'||k==='attachments'?typeof x==='boolean':Number.isSafeInteger(x)&&Number(x)>=0&&Number(x)<=1048576)&&validRouteSelection(r.route))))return false
- if(v.classifier!==undefined){const c=v.classifier;if(!object(c)||!exact(c,['labels','maxOutputTokens','timeoutMilliseconds'])||!object(c.labels)||Object.keys(c.labels).length<1||Object.keys(c.labels).length>32||!Object.entries(c.labels).every(([k,r])=>/^[a-z][a-z0-9_-]{0,31}$/.test(k)&&validRouteSelection(r))||!Number.isSafeInteger(c.maxOutputTokens)||Number(c.maxOutputTokens)<1||Number(c.maxOutputTokens)>64||!Number.isSafeInteger(c.timeoutMilliseconds)||Number(c.timeoutMilliseconds)<1||Number(c.timeoutMilliseconds)>5000)return false}
+ if(v.classifier!==undefined){const c=v.classifier;if(!object(c)||!exact(c,['labels','maxOutputTokens','timeoutMilliseconds'])||!object(c.labels)||Object.keys(c.labels).length<1||Object.keys(c.labels).length>32||!Object.entries(c.labels).every(([k,r])=>/^[a-z][a-z0-9_-]{0,31}$/.test(k)&&validRouteLabel(r))||!Number.isSafeInteger(c.maxOutputTokens)||Number(c.maxOutputTokens)<1||Number(c.maxOutputTokens)>256||!Number.isSafeInteger(c.timeoutMilliseconds)||Number(c.timeoutMilliseconds)<1||Number(c.timeoutMilliseconds)>30000)return false}
  return new TextEncoder().encode(canonicalJSON(v)).length<=65536
 }
 export function validTurnRoute(v:unknown):v is TurnRoute{
@@ -51,7 +64,7 @@ export function decideTurnRoute(policy:RoutingPolicy,catalogue:RouteCatalogue,fa
  let selection:RouteSelection|undefined,source:'host'|'rule'|'classifier'='host',reason='host'
  if(host)selection=host
  else{const rule=policy.rules?.find(r=>matchesRouteRule(r,facts));if(rule){selection=rule.route;source='rule';reason=rule.id}
- else if(policy.mode==='auto'&&classifier){source='classifier';reason=classifier.label??classifier.status;if(classifier.status==='label')selection=policy.classifier?.labels[classifier.label!];if(!selection)base.refusals.push({stage:'classifier',reason:classifier.status==='label'?'unknown-label':classifier.status})}}
+ else if(policy.mode==='auto'&&classifier){source='classifier';reason=classifier.label??classifier.status;if(classifier.status==='label'){const label=policy.classifier?.labels[classifier.label!];selection=label&&routeLabelSelection(label)};if(!selection)base.refusals.push({stage:'classifier',reason:classifier.status==='label'?'unknown-label':classifier.status})}}
  if(selection){const problem=routeSelectionProblem(selection,catalogue);if(problem)base.refusals.push({stage:source,reason:problem});else return finish(selection,source,reason)}
  return finish(fullRoute(catalogue),'default',base.refusals.length?'selection-refused':'full')
 }

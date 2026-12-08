@@ -30,6 +30,16 @@ for(const engine of [vercel,deepagents])describe(`${engine.id} actual classifier
   const line=cp.usage.rows.find((row:{role:string})=>row.role==='classifier');expect(line.requests).toBe(1);if(outcome!=='refusal'){expect(line.tokens.inputTokens).toBe(3);expect(line.tokens.outputTokens).toBe(2)}
   expect(cp.completions[0].role).toBe('classifier');expect(cp.turnRoute.classifier.status).toBe(outcome==='label'?'label':outcome==='unknown'?'unknown-label':'refused')
  })
+ for(const described of [false,true])it(`shows label descriptions to the classifier only (${described?'described':'undescribed'})`,async()=>{
+  const store=new MemoryRunStore(),bodies:string[]=[]
+  const session=fixture(store,async(_suffix,r)=>{bodies.push(r.body);return response(bodies.length===1?JSON.stringify({label:'cheap'}):'Done.')})
+  delete session.route
+  session.policy={version:2,routing:{mode:'auto',tiers:['off','on'],classifier:{labels:{cheap:{...selection,...(described?{description:'Settings and account questions.'}:{})},general:selection},maxOutputTokens:32,timeoutMilliseconds:1000}}}
+  const events=await consume(engine.start(session));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(bodies).toHaveLength(2)
+  expect(bodies[0]!.includes('Declared route labels:')).toBe(described);expect(bodies[0]!.includes('- cheap: Settings and account questions.\\n- general')).toBe(described)
+  expect(bodies[1]).not.toContain('Settings and account questions.');expect(bodies[1]).not.toContain('Declared route labels:')
+  const cp=await saved(store);expect(cp.turnRoute).toMatchObject({decidedBy:'classifier',reason:'cheap'});expect(JSON.stringify(cp.turnRoute)).not.toContain('description');expect(cp.turnRoute.classifier.promptDigest).toBe('sha256:'+cp.prompts[0].sha256)
+ })
  it('preserves the final author allowance instead of buying a classifier bypass',async()=>{const store=new MemoryRunStore(),call=vi.fn<AssistantSession['model']['call']>(async()=>response()),session=fixture(store,call);delete session.route;session.context!.requestCap=1;session.policy={version:2,routing:{mode:'auto',tiers:['off'],classifier:{labels:{cheap:selection},maxOutputTokens:16,timeoutMilliseconds:1000}}};const events=await consume(engine.start(session));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(call).toHaveBeenCalledOnce();expect(call.mock.calls[0]![1].body).not.toContain('choose_turn_route');expect((await saved(store)).turnRoute.classifier.status).toBe('unsupported')})
 })
 

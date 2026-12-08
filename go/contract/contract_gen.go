@@ -190,6 +190,7 @@ var Registry = map[string]func() any{
 	"policy.json#/$defs/paceUsed":                   func() any { return new(PolicyPaceUsed) },
 	"policy.json#/$defs/outputPattern":              func() any { return new(PolicyOutputPattern) },
 	"policy.json#/$defs/routeSelection":             func() any { return new(PolicyRouteSelection) },
+	"policy.json#/$defs/routeLabel":                 func() any { return new(PolicyRouteLabel) },
 	"provenance.json":                               func() any { return new(Provenance) },
 	"provenance.json#/$defs/recordDigest":           func() any { return new(string) },
 	"provenance.json#/$defs/retainUntil":            func() any { return new(string) },
@@ -518,6 +519,7 @@ var Registry = map[string]func() any{
 	"tool-taxonomy.json#/$defs/profile":             func() any { return new(ToolTaxonomyProfile) },
 	"turn-route.json":                               func() any { return new(TurnRoute) },
 	"turn-route.json#/$defs/selection":              func() any { return new(TurnRouteSelection) },
+	"turn-route.json#/$defs/label":                  func() any { return new(TurnRouteLabel) },
 	"turn-route.json#/$defs/policy":                 func() any { return new(TurnRoutePolicy) },
 	"turn-route.json#/$defs/classifier":             func() any { return new(TurnRouteClassifier) },
 	"usage-budget.json":                             func() any { return new(UsageBudget) },
@@ -15690,6 +15692,39 @@ func (v PolicyRole) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), nil)
 }
 
+// From policy.json#/$defs/routeLabel. A classifier label's route selection with an optional
+// description shown to the classifier.
+type PolicyRouteLabel struct {
+	Route       string                         `json:"route"`
+	Tier        *string                        `json:"tier,omitzero"`
+	Skills      []string                       `json:"skills"`
+	Tools       PolicyRouteSelectionTools      `json:"tools"`
+	Operations  PolicyRouteSelectionOperations `json:"operations"`
+	Planning    string                         `json:"planning"`
+	Description *string                        `json:"description,omitzero"`
+}
+
+var policyRouteLabelMembers = []string{"route", "tier", "skills", "tools", "operations", "planning", "description"}
+
+// UnmarshalJSON decodes a PolicyRouteLabel object and refuses a member the closed schema does not name.
+func (v *PolicyRouteLabel) UnmarshalJSON(data []byte) error {
+	type plain PolicyRouteLabel
+	var p plain
+	extra, err := decodeObject(data, &p, policyRouteLabelMembers, true)
+	if err != nil {
+		return errorf("PolicyRouteLabel: %w", err)
+	}
+	*v = PolicyRouteLabel(p)
+	_ = extra
+	return nil
+}
+
+// MarshalJSON encodes a PolicyRouteLabel object.
+func (v PolicyRouteLabel) MarshalJSON() ([]byte, error) {
+	type plain PolicyRouteLabel
+	return encodeObject(plain(v), nil)
+}
+
 // From policy.json#/$defs/routeSelection.
 type PolicyRouteSelection struct {
 	Route      string                         `json:"route"`
@@ -28182,6 +28217,174 @@ func (v *TurnRouteClassifier_) UnmarshalJSON(data []byte) error {
 func (v TurnRouteClassifier_) MarshalJSON() ([]byte, error) {
 	type plain TurnRouteClassifier_
 	return encodeObject(plain(v), nil)
+}
+
+// From turn-route.json#/$defs/label.
+type TurnRouteLabel struct {
+	Route       string                   `json:"route"`
+	Tier        *string                  `json:"tier,omitzero"`
+	Skills      []string                 `json:"skills"`
+	Tools       TurnRouteLabelTools      `json:"tools"`
+	Operations  TurnRouteLabelOperations `json:"operations"`
+	Planning    string                   `json:"planning"`
+	Description *string                  `json:"description,omitzero"`
+}
+
+var turnRouteLabelMembers = []string{"route", "tier", "skills", "tools", "operations", "planning", "description"}
+
+// UnmarshalJSON decodes a TurnRouteLabel object and refuses a member the closed schema does not name.
+func (v *TurnRouteLabel) UnmarshalJSON(data []byte) error {
+	type plain TurnRouteLabel
+	var p plain
+	extra, err := decodeObject(data, &p, turnRouteLabelMembers, true)
+	if err != nil {
+		return errorf("TurnRouteLabel: %w", err)
+	}
+	*v = TurnRouteLabel(p)
+	_ = extra
+	return nil
+}
+
+// MarshalJSON encodes a TurnRouteLabel object.
+func (v TurnRouteLabel) MarshalJSON() ([]byte, error) {
+	type plain TurnRouteLabel
+	return encodeObject(plain(v), nil)
+}
+
+// From turn-route.json#/$defs/label/properties/operations.
+//
+// A union: exactly one member is set. Where more than one member decodes the value, the one closed member among them is set; where there is not exactly one, none is set and Raw keeps the value whole.
+type TurnRouteLabelOperations struct {
+	String  *string
+	Option2 *[]string
+	// Raw is the value where more than one member decodes it; no member is set then.
+	Raw json.RawMessage
+}
+
+// UnmarshalJSON sets the one member the value decodes as.
+func (v *TurnRouteLabelOperations) UnmarshalJSON(data []byte) error {
+	*v = TurnRouteLabelOperations{}
+	kind := jsonKind(data)
+	decoded, closed := 0, 0
+	var first, firstClosed func()
+	if kind == "string" {
+		var candidate string
+		if err := json.Unmarshal(data, &candidate); err == nil {
+			set := func() { v.String = &candidate }
+			decoded++
+			if first == nil {
+				first = set
+			}
+		}
+	}
+	if kind == "array" {
+		var candidate []string
+		if err := json.Unmarshal(data, &candidate); err == nil {
+			set := func() { v.Option2 = &candidate }
+			decoded++
+			if first == nil {
+				first = set
+			}
+		}
+	}
+	switch {
+	case decoded == 0:
+		return errorf("TurnRouteLabelOperations: the value is none of the union's members")
+	case decoded == 1:
+		first()
+		return nil
+	case closed == 1:
+		firstClosed()
+		return nil
+	}
+	*v = TurnRouteLabelOperations{Raw: append(json.RawMessage(nil), data...)}
+	return nil
+}
+
+// MarshalJSON encodes the one member that is set.
+func (v TurnRouteLabelOperations) MarshalJSON() ([]byte, error) {
+	var set []any
+	if v.String != nil {
+		set = append(set, v.String)
+	}
+	if v.Option2 != nil {
+		set = append(set, v.Option2)
+	}
+	if len(set) == 0 && v.Raw != nil {
+		return v.Raw, nil
+	}
+	if len(set) != 1 {
+		return nil, errorf("TurnRouteLabelOperations: %d members are set; a union holds exactly one", len(set))
+	}
+	return json.Marshal(set[0])
+}
+
+// From turn-route.json#/$defs/label/properties/tools.
+//
+// A union: exactly one member is set. Where more than one member decodes the value, the one closed member among them is set; where there is not exactly one, none is set and Raw keeps the value whole.
+type TurnRouteLabelTools struct {
+	String  *string
+	Option2 *[]string
+	// Raw is the value where more than one member decodes it; no member is set then.
+	Raw json.RawMessage
+}
+
+// UnmarshalJSON sets the one member the value decodes as.
+func (v *TurnRouteLabelTools) UnmarshalJSON(data []byte) error {
+	*v = TurnRouteLabelTools{}
+	kind := jsonKind(data)
+	decoded, closed := 0, 0
+	var first, firstClosed func()
+	if kind == "string" {
+		var candidate string
+		if err := json.Unmarshal(data, &candidate); err == nil {
+			set := func() { v.String = &candidate }
+			decoded++
+			if first == nil {
+				first = set
+			}
+		}
+	}
+	if kind == "array" {
+		var candidate []string
+		if err := json.Unmarshal(data, &candidate); err == nil {
+			set := func() { v.Option2 = &candidate }
+			decoded++
+			if first == nil {
+				first = set
+			}
+		}
+	}
+	switch {
+	case decoded == 0:
+		return errorf("TurnRouteLabelTools: the value is none of the union's members")
+	case decoded == 1:
+		first()
+		return nil
+	case closed == 1:
+		firstClosed()
+		return nil
+	}
+	*v = TurnRouteLabelTools{Raw: append(json.RawMessage(nil), data...)}
+	return nil
+}
+
+// MarshalJSON encodes the one member that is set.
+func (v TurnRouteLabelTools) MarshalJSON() ([]byte, error) {
+	var set []any
+	if v.String != nil {
+		set = append(set, v.String)
+	}
+	if v.Option2 != nil {
+		set = append(set, v.Option2)
+	}
+	if len(set) == 0 && v.Raw != nil {
+		return v.Raw, nil
+	}
+	if len(set) != 1 {
+		return nil, errorf("TurnRouteLabelTools: %d members are set; a union holds exactly one", len(set))
+	}
+	return json.Marshal(set[0])
 }
 
 // From turn-route.json#/properties/operations.

@@ -11,7 +11,10 @@ describe('turn route handwritten parity',()=>{
   expect(()=>widenedTurnRoute(result,input.catalogue,'undeclared')).toThrow()
   if('widen'in row.expected&&row.expected.widen!==undefined){expect(routeOffers(result,input.catalogue,row.expected.widen)).toBe(false);const wide=widenedTurnRoute(result,input.catalogue,row.expected.widen);expect(wide.widened).toBe(true);expect(wide.route).toBe('agent');expect(wide.tools).toBe('all');expect(()=>widenedTurnRoute(wide,input.catalogue,'mutate')).toThrow('TurnRouteWidenRefused');expect(()=>widenedTurnRoute(wide,input.catalogue,'declared')).toThrow('TurnRouteWidenRefused')}
  })
- it('rejects unknown and unbounded classifier/rule declarations',()=>{const p=vectors.cases[0]!.input.policy;expect(validRoutingPolicy({...p,classifier:{...p.classifier,timeoutMilliseconds:5001}})).toBe(false);expect(validRoutingPolicy({...p,rules:[...p.rules,...p.rules]})).toBe(false);expect(validRoutingPolicy({...p,unknown:true})).toBe(false)})
+ it('rejects unknown and unbounded classifier/rule declarations',()=>{const p=vectors.cases[0]!.input.policy;expect(validRoutingPolicy({...p,classifier:{...p.classifier,timeoutMilliseconds:30001}})).toBe(false);expect(validRoutingPolicy({...p,rules:[...p.rules,...p.rules]})).toBe(false);expect(validRoutingPolicy({...p,unknown:true})).toBe(false)})
+ it('bounds the classifier at 256 output tokens and 30000 milliseconds, and at least one of each',()=>{const p=vectors.cases[0]!.input.policy;const set=(c:Record<string,number>)=>validRoutingPolicy({...p,classifier:{...p.classifier,...c}})
+  for(const [member,max] of [['maxOutputTokens',256],['timeoutMilliseconds',30000]] as const){expect(set({[member]:max})).toBe(true);expect(set({[member]:max+1})).toBe(false);expect(set({[member]:1})).toBe(true);expect(set({[member]:0})).toBe(false)}
+ })
 })
 
 it('keeps only actual admitted ask/pure tools through direct and narrow routes',()=>{

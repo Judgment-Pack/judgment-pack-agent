@@ -1,0 +1,39 @@
+{
+  "source": "Handwritten #426 cases: the classifier's instruction text with and without label descriptions; no model authority.",
+  "instructions": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.",
+  "cases": [
+    {
+      "id": "no-description",
+      "labels": {
+        "settings": null,
+        "general": null
+      },
+      "expected": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority."
+    },
+    {
+      "id": "one-described-lists-all",
+      "labels": {
+        "settings": "Account and application settings, preferences and sign-in.",
+        "general": null
+      },
+      "expected": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.\n\nDeclared route labels:\n- general\n- settings: Account and application settings, preferences and sign-in."
+    },
+    {
+      "id": "all-described-in-sorted-order",
+      "labels": {
+        "zeta": "Last in order.",
+        "alpha": "First in order.",
+        "mid-1": "Between the two.",
+        "mid_1": "After the hyphen one."
+      },
+      "expected": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.\n\nDeclared route labels:\n- alpha: First in order.\n- mid-1: Between the two.\n- mid_1: After the hyphen one.\n- zeta: Last in order."
+    },
+    {
+      "id": "single-label",
+      "labels": {
+        "only": "The one route."
+      },
+      "expected": "Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {\"label\":\"<declared label>\"}. This selects cost and focus only, never authority.\n\nDeclared route labels:\n- only: The one route."
+    }
+  ]
+}

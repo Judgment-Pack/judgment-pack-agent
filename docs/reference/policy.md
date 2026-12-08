@@ -12,6 +12,10 @@ See also: [budget.md](budget.md), [critic.md](critic.md), [events.md](events.md)
 
 Current policy layers use version 2 for feature members. Published policy 1 and historical unversioned layers remain readable under their frozen member graphs; absence does not enable a feature. Repeat policy and routing narrow the existing admitted execution and do not grant authority.
 
+A label under `routing.classifier.labels` may carry a `description`: host text, one to 200 characters on one line, shown to the classifier. When any label has one, the classifier's instructions end with a list of every label in sorted order, `- label: description`, a label without a description by name only; when none has one, the classifier's request is the same as without the member. A description never selects a route and never changes what a route allows. It is part of the policy, so changing it changes the policy binding and the classifier's prompt digest.
+
+The classifier runs at the routing policy's first tier, with an output ceiling of 1 to 256 tokens (`maxOutputTokens`) and a deadline of 1 to 30000 milliseconds (`timeoutMilliseconds`). On the openai-compatible wire the tier `off` sends no reasoning effort, so an endpoint that thinks by default may then think; to keep the classifier from thinking, make the first tier one whose capability `tiers` override sends the endpoint's lowest effort (see [The lowest effort on the openai-compatible wire](providers.md#the-lowest-effort-on-the-openai-compatible-wire)). A classifier call that times out has an unknown outcome, so the run fails rather than routing by default; this is by design.
+
 ## The policy table
 
 ADR-0011. Closed partial host layers: run > project > table, resolved per member. Models default to the connected author; an omitted reasoning preference stays absent unless authenticated discovery supplies the selected model's default. Critic and dynamic roles inherit the author unless explicitly set. Other unset required members without a table or host-derived default are refused at admission. Model-visible text never supplies a layer.
@@ -104,8 +108,8 @@ Closed: a member the schema does not name is refused.
 | `routing.rules[].route` | yes | `$defs/routeSelection` |  |
 | `routing.classifier` |  | object |  |
 | `routing.classifier.labels` | yes | object (max members 32) |  |
-| `routing.classifier.maxOutputTokens` | yes | integer (min 1, max 64) |  |
-| `routing.classifier.timeoutMilliseconds` | yes | integer (min 1, max 5000) |  |
+| `routing.classifier.maxOutputTokens` | yes | integer (min 1, max 256) |  |
+| `routing.classifier.timeoutMilliseconds` | yes | integer (min 1, max 30000) |  |
 | `repeatTools` |  | object |  |
 | `repeatTools.mode` |  | enum `off`, `on` | Default: `"off"`. |
 | `repeatTools.remindAt` |  | integer (min 1, max 400) | Default: `1`. |
@@ -173,6 +177,22 @@ Closed: a member the schema does not name is refused.
 | `discovered` |  | `$defs/discovered` |  |
 | `provider` |  | string (min length 1, max length 128) | same selects the author's connection; other selects a host connection of another family; otherwise a connected ID. Run > project > table. Default: `"same"`. |
 | `fallback` |  | array of string (min length 1, max length 128) (max items 16) | ADR-0020. Ordered host connection IDs tried after this role's selected connection. Every entry must be connected and in the selected connection's family. Default: `[]`. |
+
+### `policy.json $defs/routeLabel`
+
+A classifier label's route selection with an optional description shown to the classifier.
+
+Closed: a member the schema does not name is refused.
+
+| Member | Required | Type | Description |
+| --- | --- | --- | --- |
+| `route` | yes | `$defs/routeSelection/properties/route` |  |
+| `tier` |  | `$defs/routeSelection/properties/tier` |  |
+| `skills` | yes | `$defs/routeSelection/properties/skills` |  |
+| `tools` | yes | `$defs/routeSelection/properties/tools` |  |
+| `operations` | yes | `$defs/routeSelection/properties/operations` |  |
+| `planning` | yes | `$defs/routeSelection/properties/planning` |  |
+| `description` |  | string (min length 1, max length 200, pattern `^[^\u0000-\u001f]+$`) | Host text shown to the classifier with the label's name; never part of a route decision. One line. |
 
 ### `policy.json $defs/routeSelection`
 

@@ -149,3 +149,65 @@ func TestTurnRouteEinoInvalidOutputCeilingNeverDispatches(t *testing.T) {
 		})
 	}
 }
+
+func TestTurnRouteEinoClassifierShowsLabelDescriptions(t *testing.T) {
+	for _, described := range []bool{false, true} {
+		name := "undescribed"
+		if described {
+			name = "described"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := runcontext.NewMemoryRunStore(runcontext.MemoryRunStoreOptions{})
+			run := observationRun(store)
+			run.Context.RunStore.ID = "route-eino-descriptions"
+			run.Prompt = "Answer."
+			tier := "off"
+			choice := map[string]any{"route": "agent", "tier": tier, "skills": []string{}, "tools": []string{}, "operations": "all", "planning": "withheld"}
+			cheap := map[string]any{}
+			for k, v := range choice {
+				cheap[k] = v
+			}
+			if described {
+				cheap["description"] = "Settings and account questions."
+			}
+			run.Policy = runcontext.PolicyLayer{"version": 2, "routing": map[string]any{"mode": "auto", "tiers": []string{"off", "on"}, "classifier": map[string]any{"labels": map[string]any{"cheap": cheap, "general": choice}, "maxOutputTokens": 32, "timeoutMilliseconds": 1000}}}
+			bodies := []string{}
+			run.Model = func(_ context.Context, _ string, request relay.Request) (*http.Response, error) {
+				bodies = append(bodies, string(request.Body))
+				if len(bodies) == 1 {
+					return observationReply(`{"label":"cheap"}`, nil), nil
+				}
+				return observationReply("Done.", nil), nil
+			}
+			if err := eino.New().Run(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+			if len(bodies) != 2 {
+				t.Fatalf("physical calls=%d, wanted 2", len(bodies))
+			}
+			block := "Declared route labels:"
+			if strings.Contains(bodies[0], block) != described || strings.Contains(bodies[0], "cheap: Settings and account questions.") != described || strings.Contains(bodies[1], "Settings and account questions.") || strings.Contains(bodies[1], block) {
+				t.Fatalf("label descriptions are shown to the classifier only: %s", bodies[0])
+			}
+			if described && !strings.Contains(bodies[0], `- cheap: Settings and account questions.\n- general`) {
+				t.Fatalf("labels not listed in sorted order: %s", bodies[0])
+			}
+			head, err := store.Load(context.Background(), "route-eino-descriptions")
+			if err != nil || head == nil {
+				t.Fatal(err)
+			}
+			value, err := runcontext.ParseJSON(head.Checkpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := runcontext.ReadExecution(value)
+			if err != nil || saved == nil || saved.TurnRoute == nil || saved.TurnRoute.DecidedBy != "classifier" || saved.TurnRoute.Reason != "cheap" {
+				t.Fatalf("classifier route not recorded: %v", err)
+			}
+			route, _ := json.Marshal(saved.TurnRoute)
+			if strings.Contains(string(route), "description") || saved.TurnRoute.Classifier == nil || saved.TurnRoute.Classifier.PromptDigest != "sha256:"+saved.Prompts[0].Sha256 {
+				t.Fatalf("route record carries the description or lost the prompt digest: %s", route)
+			}
+		})
+	}
+}
