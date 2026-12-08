@@ -5,7 +5,7 @@
 import {describe,it,expect,beforeEach,afterEach,vi} from 'vitest'
 import {createHash,generateKeyPairSync,sign,type KeyObject} from 'node:crypto'
 import vector from '../../contract/testdata/taxonomy/gateway-receipt-v3.json'
-import {verifyGatewayResult,gatewayTrustProblem,gatewayExecutionContext,GatewayDescriptorRefusal,GATEWAY_RECEIPT_ENVELOPE_BYTES,GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING,type GatewayReceiptTrust,type GatewayDescriptorPair,type GatewayDescriptorPin} from './gatewayReceipt'
+import {verifyGatewayResult,gatewayTrustProblem,gatewayExecutionContext,GatewayDescriptorRefusal,GatewayReceiptRefusal,GATEWAY_RECEIPT_ENVELOPE_BYTES,GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING,type GatewayReceiptTrust,type GatewayDescriptorPair,type GatewayDescriptorPin} from './gatewayReceipt'
 import type {DescriptorApproval} from './descriptorSnapshot'
 import type {HostTool,McpToolResult} from './engine'
 import {declareSources,SourceGate} from './toolSources'
@@ -256,7 +256,57 @@ describe('the customer statement, on every signing path',()=>{
  })
  it('refuses a pin whose customer mark is not a boolean, or that holds another member',()=>{
   const trust=signedWith('',false).trust
-  for(const entry of [{approved:[current],run:current,customer:'yes'},{approved:[current],run:current,customer:1},{approved:[current],run:current,note:true}])expect(gatewayTrustProblem({...trust,descriptors:{tickets:entry as unknown as GatewayDescriptorPin}})).toBe('invalid pinned Gateway descriptor provenance')
+  for(const entry of [{approved:[current],run:current,customer:'yes'},{approved:[current],run:current,customer:1},{approved:[current],run:current,customer:null},{approved:[current],run:current,note:true},{approved:[current],run:current,Customer:true}])expect(gatewayTrustProblem({...trust,descriptors:{tickets:entry as unknown as GatewayDescriptorPin}})).toBe('invalid pinned Gateway descriptor provenance')
   expect(gatewayTrustProblem({...trust,descriptors:{tickets:{approved:[current],run:current,customer:true}}})).toBe('')
+ })
+})
+
+// #403: a receipt's other checks come before the pin's reasons, its signed artifact's shape and a cancellation among
+// them; a descriptor refusal is a GatewayReceiptRefusal whose check is its reason.
+describe('the pin\'s reasons are the last of a receipt\'s',()=>{
+ const signedArtifact=(artifact:Record<string,unknown>)=>{
+  const s=signer(''),receipt=core()
+  ;(receipt.acquisition as Record<string,unknown>).descriptorProvenance=previous
+  receipt.keyId=idOf(s.pub);receipt.resultDigest=digest(canon(artifact));signRecord(s,'judgment-pack-gateway/receipt/3:',receipt)
+  const envelope={...envelopeOf(receipt),result:artifact}
+  return {raw:{content:[{type:'text',text:canon(envelope)}],structuredContent:structuredClone(envelope)} as McpToolResult,trust:{publicKey:s.pub,authority:'gateway:test',descriptors:ticketsPin(current,previous,current)} as GatewayReceiptTrust}
+ }
+ const refusal=({raw,trust}:{raw:McpToolResult;trust:GatewayReceiptTrust},signal=new AbortController().signal)=>verifyGatewayResult(raw,trust,approval(),snapshot(),vector.tool,vector.args,{receiptSession:vector.session},GATEWAY_RECEIPT_ENVELOPE_BYTES,signal).then(()=>undefined,(error:unknown)=>error)
+ it('gives a signed artifact of no form its own check, never the pin\'s reason',async()=>{
+  const well=await refusal(signedArtifact(structuredClone(vector.artifact)))
+  expect(well).toBeInstanceOf(GatewayDescriptorRefusal);expect(well).toBeInstanceOf(GatewayReceiptRefusal)
+  expect((well as GatewayDescriptorRefusal).check).toBe('descriptor-pair-not-run')
+  for(const artifact of [{content:'seven'},{content:[],isError:'yes'}]){
+   const error=await refusal(signedArtifact(artifact))
+   expect(error).not.toBeInstanceOf(GatewayDescriptorRefusal);expect((error as GatewayReceiptRefusal).check).toBe('artifact')
+  }
+ })
+ it('throws the signal\'s reason when cancelled while a key\'s admission is looked up, never the pin\'s reason',async()=>{
+  const {receipt,trust}=signedWith('',true,previous),lookup=trust.admission!,controller=new AbortController(),reason=Error('stopped')
+  const cancelling:GatewayReceiptTrust={...trust,descriptors:ticketsPin(current,previous,current),admission:async(id,signal)=>{controller.abort(reason);return lookup(id,signal)}}
+  expect(await refusal({raw:outer(receipt),trust:cancelling},controller.signal)).toBe(reason)
+ })
+})
+
+describe('a declared source whose pin is marked customer',()=>{
+ it('keeps the mark in the package\'s copy, whatever the host does to its own, and verifies its customer receipts',async()=>{
+  const pin=signer(''),descriptors:Record<string,GatewayDescriptorPin>={tickets:{approved:[current],run:current,customer:true}}
+  const statement=commit('statement:',canon({tool:vector.tool,arguments:vector.args,binding:TICKETS,descriptorSnapshot:current.snapshot}))
+  const execute:HostTool['execute']=async(_args,bounded)=>{
+   const session=gatewayExecutionContext(bounded!)!.receiptSession
+   const receipt=core();receipt.sessionId=session;receipt.keyId=idOf(pin.pub)
+   Object.assign(receipt.acquisition as Record<string,unknown>,{descriptorProvenance:current,statement})
+   signRecord(pin,'judgment-pack-gateway/receipt/3:',receipt)
+   const envelope=envelopeOf(receipt,session)
+   return {content:[{type:'text',text:canon(envelope)}],structuredContent:envelope} as McpToolResult
+  }
+  const t:HostTool={name:vector.tool,taxonomy:owners()[vector.tool as 'query'],description:'approved',inputSchema:{type:'object'},execute,source:{kind:'mcp',id:'tickets',trust:'connected',toolListDigest:digest(snapshot()),descriptorSnapshot:snapshot(),descriptorApproval:approval(),currentDescriptorSnapshot:()=>snapshot(),gatewayReceipt:{publicKey:pin.pub,authority:vector.authority,descriptors}}}
+  const admitted=await declareSources([t],[]),rows:SourceFigures[]=[]
+  ;(descriptors.tickets as {customer?:boolean}).customer=false
+  expect([...admitted.entries.values()][0]!.declared.source!.gatewayReceipt!.descriptors!.tickets!.customer).toBe(true)
+  const gate=new SourceGate(admitted.entries,admitted.sources,CONTEXT_DEFAULTS,'marker',(name,detail)=>new GateViolation(name,detail),()=>rows)
+  const offered=admitted.hostTools[0]!
+  const out=await gate.call(offered,structuredClone(vector.args),new AbortController().signal,offered.execute)
+  expect((out as McpToolResult).content).toEqual(vector.artifact.content)
  })
 })

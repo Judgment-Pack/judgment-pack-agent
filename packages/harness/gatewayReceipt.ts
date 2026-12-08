@@ -65,10 +65,61 @@ export const GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING=4
  *   pin is not marked `customer`. This is the host's error: the pin must say so before such a receipt verifies.
  */
 export type GatewayDescriptorReason='descriptor-binding-not-pinned'|'descriptor-provenance-absent'|'descriptor-pair-not-approved'|'descriptor-pair-not-run'|'descriptor-run-not-approved'|'descriptor-statement-differs'|'descriptor-statement-customer'
-/** `verifyGatewayResult`'s refusal where the trust's descriptor pin refuses; `reason` says which rule. */
-export class GatewayDescriptorRefusal extends Error {
+/**
+ * The checks `verifyGatewayResult` names, in the order it makes them (#403), the `check` of a `GatewayReceiptRefusal`.
+ * The Go verifier names the same checks with the same strings (Go's `GatewayCheck` constants), except `scope`, which
+ * Go's execution context does not carry; where Go names `cancelled`, this verifier throws the signal's reason.
+ * - `input`: the verification input: the limit, the invocation's session and scope, the approval, the tool's name, and
+ *   the arguments, an object within its bound of values the gateway's canonical form holds;
+ * - `trust`: the receipt trust is not a valid pin (`gatewayTrustProblem`), for any reason but
+ *   `descriptor-run-not-approved`, which is that reason's refusal;
+ * - `approval`: the descriptor snapshot does not read, or the approval does not admit it or the tool;
+ * - `envelope`: the tool result is not exactly one text part of type and text and the structured content, or it says
+ *   isError;
+ * - `envelope-bound`: the text is over the limit, or the result over the bound it is read within;
+ * - `envelope-json`: the text or the structured content is not JSON the gateway's canonical form reads;
+ * - `envelope-twins`: the envelope is not exactly session, result, receipt and salts, or the text and the structured
+ *   content differ;
+ * - `evidence`: the receipt, the salts or the result is not an object, the salts hold another member than args and
+ *   statement, or the result carries a receipt member;
+ * - `session`: the receipt is not this invocation's: its session, call index or previous signature;
+ * - `source`: the receipt is not a version 3 acquisition of the pinned authority and the approved source, or it
+ *   carries an action;
+ * - `scope`: the receipt is not of the delegated scope (RFC 0030 §2);
+ * - `signature`: the signature is not 128 lowercase hex characters, or does not verify;
+ * - `algorithm`: the receipt's alg member is neither absent nor "ES256";
+ * - `key`: the receipt's keyId is not the pinned key's, and no admission admits it;
+ * - `arguments`: the arguments commitment is not the call's, or its salt is not of its form;
+ * - `result`: the result digest is not the signed result's;
+ * - `acquisition`: the acquisition is not an object of shape "mcp";
+ * - `adapter`: the signed adapter identity is not exactly name, version and digest of their forms;
+ * - `adapter-pin`: the signed adapter identity is not the trust's pinned one;
+ * - `statement`: the statement is not the expected form's, and no descriptor reason names it;
+ * - `endpoint`: the endpoint, transport or server is not the approval's, or a stdio approval's receipt carries a
+ *   transport or a server;
+ * - `artifact`: the signed result's content is not an array or its isError not a boolean.
+ */
+export type GatewayReceiptCheck='input'|'trust'|'approval'|'envelope'|'envelope-bound'|'envelope-json'|'envelope-twins'|'evidence'|'session'|'source'|'scope'|'signature'|'algorithm'|'key'|'arguments'|'result'|'acquisition'|'adapter'|'adapter-pin'|'statement'|'endpoint'|'artifact'
+/**
+ * `verifyGatewayResult`'s refusal (#403): `check` names the check that refused, the same name the Go verifier's
+ * `GatewayReceiptRefusal.Check` gives for the same input. Its message is the one this check has always thrown, so a host
+ * that matches a message reads what it read before. A `GatewayDescriptorRefusal` is one, whose `check` is its `reason`.
+ */
+export class GatewayReceiptRefusal extends Error {
+ readonly check:GatewayReceiptCheck|GatewayDescriptorReason
+ constructor(check:GatewayReceiptCheck|GatewayDescriptorReason,message:string){super(message);this.name='GatewayReceiptRefusal';this.check=check}
+}
+/** `verifyGatewayResult`'s refusal where the trust's descriptor pin refuses; `reason` says which rule, and is its `check`. */
+export class GatewayDescriptorRefusal extends GatewayReceiptRefusal {
  readonly reason:GatewayDescriptorReason
- constructor(reason:GatewayDescriptorReason){super('Gateway receipt verification failed: '+reason);this.name='GatewayDescriptorRefusal';this.reason=reason}
+ constructor(reason:GatewayDescriptorReason){super(reason,'Gateway receipt verification failed: '+reason);this.name='GatewayDescriptorRefusal';this.reason=reason}
+}
+/** `run()`, where it throws, as the refusal of `check` with the thrown message. */
+function checked<T>(check:GatewayReceiptCheck,run:()=>T):T{
+ try{return run()}catch(error){throw error instanceof GatewayReceiptRefusal?error:new GatewayReceiptRefusal(check,error instanceof Error?error.message:String(error))}
+}
+async function checkedAsync<T>(check:GatewayReceiptCheck,run:()=>Promise<T>):Promise<T>{
+ try{return await run()}catch(error){throw error instanceof GatewayReceiptRefusal?error:new GatewayReceiptRefusal(check,error instanceof Error?error.message:String(error))}
 }
 /**
  * `scope` is the scope identifier of the run's delegation (spec RFC 0030 §2). Under a delegation bound to one, it is that
@@ -240,78 +291,83 @@ export function copyGatewayTrust(trust:GatewayReceiptTrust):GatewayReceiptTrust{
 }
 
 /** Verify the actual Gateway MCP envelope, then return only its signed artifact as the tool result.
- * The receipt authenticates its fields, not the independently approved descriptor taxonomy.
+ * The receipt authenticates its fields, not the independently approved descriptor taxonomy. A refusal is a
+ * `GatewayReceiptRefusal` naming its check (#403); a descriptor pin's is a `GatewayDescriptorRefusal`.
  */
 export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceiptTrust,approval:DescriptorApproval,snapshotBytes:Uint8Array,tool:string,args:Record<string,unknown>,invocation:Readonly<GatewayExecutionContext>,maxBytes:number,signal:AbortSignal):Promise<{result:McpToolResult;receipt:string}>{
  signal.throwIfAborted()
- if(!Number.isSafeInteger(maxBytes)||maxBytes<=0||maxBytes>GATEWAY_RECEIPT_ENVELOPE_BYTES||!object(invocation)||typeof invocation.receiptSession!=='string'||!/^agent-[0-9a-f]{64}$/.test(invocation.receiptSession)||invocation.scope!==undefined&&invocation.scope!==null&&typeof invocation.scope!=='string'||!object(approval)||!object(args)||typeof tool!=='string'||tool.length<1||tool.length>128)throw Error('invalid Gateway verification input')
+ if(!Number.isSafeInteger(maxBytes)||maxBytes<=0||maxBytes>GATEWAY_RECEIPT_ENVELOPE_BYTES||!object(invocation)||typeof invocation.receiptSession!=='string'||!/^agent-[0-9a-f]{64}$/.test(invocation.receiptSession)||invocation.scope!==undefined&&invocation.scope!==null&&typeof invocation.scope!=='string'||!object(approval)||!object(args)||typeof tool!=='string'||tool.length<1||tool.length>128)throw new GatewayReceiptRefusal('input','invalid Gateway verification input')
+ // The arguments are input: bounded, and of values the gateway's canonical form holds, read before the trust, as the Go
+ // verifier reads its own (#403).
+ checked('input',()=>{boundValue(args,1<<20);canonical(args)})
  const trustProblem=gatewayTrustProblem(trust)
  if(trustProblem==='descriptor-run-not-approved')throw new GatewayDescriptorRefusal(trustProblem)
- if(trustProblem)throw Error('invalid Gateway trust')
+ if(trustProblem)throw new GatewayReceiptRefusal('trust','invalid Gateway trust')
  // The trust is read once, here, before the first await (#398): the call verifies under its own copy of the pins, so
  // nothing the host does to its trust while a key's admission is looked up changes what this call accepts.
  trust=copyGatewayTrust(trust)
- const snapshot=readDescriptorSnapshot(snapshotBytes)
- if(descriptorApprovalProblem(snapshot,approval)||descriptorApprovalProblem(snapshot,approval,tool,approval.toolTaxonomies[tool]))throw Error('unapproved Gateway source')
- if(!object(raw)||Object.keys(raw).some(k=>!['content','structuredContent','isError'].includes(k))||raw.isError===true||!Array.isArray(raw.content)||raw.content.length!==1)throw Error('invalid Gateway envelope')
+ const snapshot=checked('approval',()=>readDescriptorSnapshot(snapshotBytes))
+ if(checked('approval',()=>descriptorApprovalProblem(snapshot,approval)||descriptorApprovalProblem(snapshot,approval,tool,approval.toolTaxonomies[tool])))throw new GatewayReceiptRefusal('approval','unapproved Gateway source')
+ if(!object(raw)||Object.keys(raw).some(k=>!['content','structuredContent','isError'].includes(k))||!Object.hasOwn(raw,'structuredContent')||raw.isError===true||!Array.isArray(raw.content)||raw.content.length!==1)throw new GatewayReceiptRefusal('envelope','invalid Gateway envelope')
  const part=raw.content[0]
- if(!object(part)||Object.keys(part).some(k=>!['type','text'].includes(k))||part.type!=='text'||typeof part.text!=='string'||bytes(part.text).length>maxBytes)throw Error('unbounded Gateway envelope')
- boundValue(raw,4*maxBytes+1024)
- boundValue(args,1<<20)
+ if(!object(part)||Object.keys(part).some(k=>!['type','text'].includes(k))||part.type!=='text'||typeof part.text!=='string')throw new GatewayReceiptRefusal('envelope','unbounded Gateway envelope')
+ if(bytes(part.text).length>maxBytes)throw new GatewayReceiptRefusal('envelope-bound','unbounded Gateway envelope')
+ checked('envelope-bound',()=>boundValue(raw,4*maxBytes+1024))
  const complete=JSON.stringify(raw)
- if(bytes(complete).length>4*maxBytes+1024)throw Error('unbounded Gateway wrapper')
- const twin=readDescriptorJSON(JSON.stringify(raw.structuredContent),true)
- const envelope=readDescriptorJSON(part.text,true)
- if(!object(envelope)||Object.keys(envelope).some(k=>!['session','result','receipt','salts'].includes(k))||Object.keys(envelope).length!==4||canonical(envelope)!==canonical(twin))throw Error('Gateway envelope representations differ')
+ if(bytes(complete).length>4*maxBytes+1024)throw new GatewayReceiptRefusal('envelope-bound','unbounded Gateway wrapper')
+ const twin=checked('envelope-json',()=>readDescriptorJSON(JSON.stringify(raw.structuredContent),true))
+ const envelope=checked('envelope-json',()=>readDescriptorJSON(part.text as string,true))
+ if(!object(envelope)||Object.keys(envelope).some(k=>!['session','result','receipt','salts'].includes(k))||Object.keys(envelope).length!==4||canonical(envelope)!==canonical(twin))throw new GatewayReceiptRefusal('envelope-twins','Gateway envelope representations differ')
  const receipt=envelope.receipt,salts=envelope.salts,artifact=envelope.result
  // The salts are unsigned: only the two the commitments open are admitted (#242: a verified envelope is retained whole, so any other member would be unverified bytes kept as context).
- if(!object(receipt)||!object(salts)||!object(artifact)||Object.hasOwn(artifact,'receipt')||Object.keys(salts).some(k=>k!=='args'&&k!=='statement'))throw Error('missing signed Gateway evidence')
- if(envelope.session!==invocation.receiptSession||receipt.sessionId!==invocation.receiptSession||receipt.callIndex!==0||receipt.prevSignature!==null)throw Error('receipt is not this invocation')
- if(receipt.receiptVersion!=='3'||receipt.kind!=='acquisition'||Object.hasOwn(receipt,'action')||receipt.authority!==trust.authority||receipt.source!==approval.platform+'/'+approval.operation)throw Error('wrong Gateway receipt source')
+ if(!object(receipt)||!object(salts)||!object(artifact)||Object.hasOwn(artifact,'receipt')||Object.keys(salts).some(k=>k!=='args'&&k!=='statement'))throw new GatewayReceiptRefusal('evidence','missing signed Gateway evidence')
+ if(envelope.session!==invocation.receiptSession||receipt.sessionId!==invocation.receiptSession||receipt.callIndex!==0||receipt.prevSignature!==null)throw new GatewayReceiptRefusal('session','receipt is not this invocation')
+ if(receipt.receiptVersion!=='3'||receipt.kind!=='acquisition'||Object.hasOwn(receipt,'action')||receipt.authority!==trust.authority||receipt.source!==approval.platform+'/'+approval.operation)throw new GatewayReceiptRefusal('source','wrong Gateway receipt source')
  // RFC 0030 §2: under a delegation, a receipt of another scope identifier than the chain's, of none under a bound chain,
  // or of any under an unbound chain (null), is not this call's answer.
- if(invocation.scope!==undefined&&(invocation.scope===null?Object.hasOwn(receipt,'scope'):receipt.scope!==invocation.scope))throw Error('Gateway receipt is not of the delegated scope')
- unhex(receipt.signature,64)
+ if(invocation.scope!==undefined&&(invocation.scope===null?Object.hasOwn(receipt,'scope'):receipt.scope!==invocation.scope))throw new GatewayReceiptRefusal('scope','Gateway receipt is not of the delegated scope')
+ checked('signature',()=>unhex(receipt.signature,64))
  const alg=recordAlg(receipt),pin=pinnedKey(trust)!
- if(alg===undefined)throw Error('unknown Gateway receipt algorithm')
+ if(alg===undefined)throw new GatewayReceiptRefusal('algorithm','unknown Gateway receipt algorithm')
  const key=receipt.keyId===await keyId(pin)?pin:await admittedKey(trust,pin,receipt.keyId,receipt.servedAt,signal)
- if(!key)throw Error('wrong Gateway signing key')
+ if(!key)throw new GatewayReceiptRefusal('key','wrong Gateway signing key')
  const unsigned={...receipt};delete unsigned.signature
- if(!await signedBy(alg,key,receipt.signature as string,'judgment-pack-gateway/receipt/3:'+canonical(unsigned)))throw Error('invalid Gateway signature')
- if(receipt.argumentsCommitment!==await commitment(salts.args,'args:',{tool,arguments:args})||receipt.resultDigest!==await digest(bytes(canonical(artifact))))throw Error('Gateway receipt does not bind call/result')
+ if(!await signedBy(alg,key,receipt.signature as string,'judgment-pack-gateway/receipt/3:'+canonical(unsigned)))throw new GatewayReceiptRefusal('signature','invalid Gateway signature')
+ if(receipt.argumentsCommitment!==await checkedAsync('arguments',()=>commitment(salts.args,'args:',{tool,arguments:args})))throw new GatewayReceiptRefusal('arguments','Gateway receipt does not bind call/result')
+ if(receipt.resultDigest!==await digest(bytes(canonical(artifact))))throw new GatewayReceiptRefusal('result','Gateway receipt does not bind call/result')
  const acquisition=receipt.acquisition
- if(!object(acquisition)||acquisition.shape!=='mcp')throw Error('not an MCP acquisition')
+ if(!object(acquisition)||acquisition.shape!=='mcp')throw new GatewayReceiptRefusal('acquisition','not an MCP acquisition')
  const adapter=acquisition.adapter
- if(!object(adapter)||Object.keys(adapter).length!==3||typeof adapter.name!=='string'||adapter.name.length<1||adapter.name.length>2048||typeof adapter.version!=='string'||adapter.version.length>256||typeof adapter.digest!=='string'||!/^sha256:[0-9a-f]{64}$/.test(adapter.digest)||Object.keys(adapter).some(k=>!['name','version','digest'].includes(k)))throw Error('invalid signed adapter identity')
- if(trust.adapter!==undefined&&canonical(adapter)!==canonical(trust.adapter))throw Error('Gateway adapter differs from independent pin')
+ if(!object(adapter)||Object.keys(adapter).length!==3||typeof adapter.name!=='string'||adapter.name.length<1||adapter.name.length>2048||typeof adapter.version!=='string'||adapter.version.length>256||typeof adapter.digest!=='string'||!/^sha256:[0-9a-f]{64}$/.test(adapter.digest)||Object.keys(adapter).some(k=>!['name','version','digest'].includes(k)))throw new GatewayReceiptRefusal('adapter','invalid signed adapter identity')
+ if(trust.adapter!==undefined&&canonical(adapter)!==canonical(trust.adapter))throw new GatewayReceiptRefusal('adapter-pin','Gateway adapter differs from independent pin')
  // The statement's form is chosen by the trust, never by the receipt: the customer form where the approved binding's
  // pin is marked `customer`, the call alone otherwise. The other form is computed only for a pinned binding and only to
  // name a refusal, never to accept, and that reason is given last, with the pin's others.
  const pinName=approval.binding.slice(0,approval.binding.indexOf('@'))
  const pinEntry=trust.descriptors!==undefined&&Object.hasOwn(trust.descriptors,pinName)?trust.descriptors[pinName]!:undefined
- const plainStatement=await commitment(salts.statement,'statement:',canonical({tool,arguments:args}))
+ const plainStatement=await checkedAsync('statement',()=>commitment(salts.statement,'statement:',canonical({tool,arguments:args})))
  let statementReason:GatewayDescriptorReason|undefined
  if(pinEntry===undefined){
-  if(acquisition.statement!==plainStatement)throw Error('Gateway statement differs from call')
+  if(acquisition.statement!==plainStatement)throw new GatewayReceiptRefusal('statement','Gateway statement differs from call')
  }else{
-  const customerStatement=await commitment(salts.statement,'statement:',canonical({tool,arguments:args,binding:approval.binding,descriptorSnapshot:pinEntry.run.snapshot}))
+  const customerStatement=await checkedAsync('statement',()=>commitment(salts.statement,'statement:',canonical({tool,arguments:args,binding:approval.binding,descriptorSnapshot:pinEntry.run.snapshot})))
   const customer=pinEntry.customer===true
   if(acquisition.statement!==(customer?customerStatement:plainStatement)){
    if(customer)statementReason='descriptor-statement-differs'
    else if(acquisition.statement===customerStatement)statementReason='descriptor-statement-customer'
-   else throw Error('Gateway statement differs from call')
+   else throw new GatewayReceiptRefusal('statement','Gateway statement differs from call')
   }
  }
  if(approval.endpoint!==undefined){
-  if(acquisition.transport!=='http'||acquisition.endpoint!==approval.endpoint||canonical(acquisition.server)!==canonical(snapshot.server))throw Error('Gateway endpoint/server differs from approval')
- }else if(Object.hasOwn(acquisition,'transport')||Object.hasOwn(acquisition,'server'))throw Error('unexpected remote acquisition')
- // The descriptor pin is read last of the receipt's checks: a receipt refused for anything else, its signature and key
- // first, is never given a provenance reason.
+  if(acquisition.transport!=='http'||acquisition.endpoint!==approval.endpoint||canonical(acquisition.server)!==canonical(snapshot.server))throw new GatewayReceiptRefusal('endpoint','Gateway endpoint/server differs from approval')
+ }else if(Object.hasOwn(acquisition,'transport')||Object.hasOwn(acquisition,'server'))throw new GatewayReceiptRefusal('endpoint','unexpected remote acquisition')
+ if(artifact.content!==undefined&&!Array.isArray(artifact.content)||artifact.isError!==undefined&&typeof artifact.isError!=='boolean')throw new GatewayReceiptRefusal('artifact','invalid signed MCP artifact')
+ signal.throwIfAborted()
+ // The descriptor pin's reasons are given last of the receipt's checks (#403): a receipt refused for anything else, its
+ // signature and key first and its signed artifact's shape last, is never given one.
  const descriptorReason=descriptorRefusal(trust.descriptors,approval.binding,acquisition)
  if(descriptorReason!==undefined)throw new GatewayDescriptorRefusal(descriptorReason)
  if(statementReason!==undefined)throw new GatewayDescriptorRefusal(statementReason)
- if(artifact.content!==undefined&&!Array.isArray(artifact.content)||artifact.isError!==undefined&&typeof artifact.isError!=='boolean')throw Error('invalid signed MCP artifact')
- signal.throwIfAborted()
  return {result:structuredClone(artifact) as unknown as McpToolResult,receipt:receipt.signature as string}
 }
 

@@ -4,7 +4,7 @@ import {createHash,createPrivateKey,createPublicKey,randomBytes,sign,verify as v
 import {readFileSync} from 'node:fs'
 import {request} from 'node:http'
 import vector from '../../contract/testdata/taxonomy/gateway-receipt-v3.json'
-import {verifyGatewayResult,gatewayExecutionContext,beginGatewayInvocation,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust} from './gatewayReceipt'
+import {verifyGatewayResult,gatewayExecutionContext,beginGatewayInvocation,GatewayReceiptRefusal,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust} from './gatewayReceipt'
 import {withDeadline} from './engines/contract'
 import {declareSources,SourceGate} from './toolSources'
 import {CONTEXT_DEFAULTS} from './context/policy'
@@ -95,17 +95,28 @@ describe('Gateway v3 signed acquisition consumer',()=>{
    case 'number':envelope.result.structuredContent.id=9007199254740992;break
    case 'oversize':limit=10;break
    case 'salts':(envelope.salts as Record<string,string>).note='unsigned';break
+   case 'signatureForm':r.signature='zz';break
+   case 'alg':r.alg='EdDSA';signReceipt(r);break
+   case 'shape':a.shape='http';signReceipt(r);break
+   case 'adapterForm':a.adapter={name:'',version:'0',digest:vector.adapter.digest};signReceipt(r);break
+   case 'artifact':{const artifact={content:'seven'};(envelope as Record<string,unknown>).result=artifact;r.resultDigest=digest(canon(artifact));signReceipt(r);break}
   }
   const raw=outer(envelope)
+  if(row.change==='isError')raw.isError=true
   if(row.change==='twins')raw.structuredContent={different:true}
   if(row.change==='duplicate')raw.content=[{type:'text',text:canon(envelope).replace('"session":','"session":"duplicate","session":')}]
-  await expect(verify(raw,trust,approval(),snapshot(),args,vector.session,limit)).rejects.toThrow()
+  // #403: the refusal names its check, the one the vector names and the Go verifier gives.
+  const refusal=await verify(raw,trust,approval(),snapshot(),args,vector.session,limit).then(()=>undefined,(error:unknown)=>error)
+  expect(refusal).toBeInstanceOf(GatewayReceiptRefusal)
+  expect((refusal as GatewayReceiptRefusal).check).toBe(row.check)
  })
  it('refuses malformed public inputs, invalid limits, depth and cancelled verification',async()=>{
   const {envelope,trust}=synthetic(),raw=outer(envelope)
   for(const value of [undefined,null,{}, {toolTaxonomies:null}])await expect(verifyGatewayResult(raw,trust,value as unknown as DescriptorApproval,snapshot(),vector.tool,vector.args,{receiptSession:vector.session},GATEWAY_RECEIPT_ENVELOPE_BYTES,signal())).rejects.toThrow()
-  for(const limit of [0,-1,Infinity,NaN,Number.MAX_SAFE_INTEGER,GATEWAY_RECEIPT_ENVELOPE_BYTES+1])await expect(verify(raw,trust,approval(),snapshot(),vector.args,vector.session,limit)).rejects.toThrow()
-  for(const session of ['', 'agent-','unbound'])await expect(verify(raw,trust,approval(),snapshot(),vector.args,session)).rejects.toThrow()
+  const input=expect.objectContaining({check:'input'})
+  for(const limit of [0,-1,Infinity,NaN,Number.MAX_SAFE_INTEGER,GATEWAY_RECEIPT_ENVELOPE_BYTES+1])await expect(verify(raw,trust,approval(),snapshot(),vector.args,vector.session,limit)).rejects.toEqual(input)
+  for(const args of [{id:1.5},{id:9007199254740992}])await expect(verify(raw,trust,approval(),snapshot(),args)).rejects.toEqual(input)
+  for(const session of ['', 'agent-','unbound'])await expect(verify(raw,trust,approval(),snapshot(),vector.args,session)).rejects.toEqual(input)
   const cyclic:Record<string,unknown>={};cyclic.cycle=cyclic
   await expect(verify({...raw,structuredContent:cyclic},trust)).rejects.toThrow()
   const controller=new AbortController();controller.abort();await expect(verify(raw,trust,approval(),snapshot(),vector.args,vector.session,GATEWAY_RECEIPT_ENVELOPE_BYTES,controller.signal)).rejects.toThrow()
