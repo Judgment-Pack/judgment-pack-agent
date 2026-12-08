@@ -573,7 +573,7 @@ export function runDeepAgentsLoop(session: RequestAssistantSession, id: Assistan
         const rejected = await rejectToolStep(name, args)
         return bare(rejected ?? (await refuseUnoffered(name, args)))
       }
-      const host = session.values.hostTools.find((tool) => tool.name === name)
+      const host = session.values.servedHostTools.find((tool) => tool.name === name)
       return host !== undefined ? runHost(host, args) : runRuntime(name, args)
     }
 
@@ -651,7 +651,7 @@ export function runDeepAgentsLoop(session: RequestAssistantSession, id: Assistan
     // tool calls they are in the system text instead.
     const schemas = nativeTools ? [...session.values.tools, ...session.values.hostTools].map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) : []
     const described = (names: ReadonlySet<string>) =>
-      textToolInstructions([...session.values.hostTools, ...session.values.tools].filter((tool) => names.has(tool.name)).map((tool) => ({ name: tool.name, description: tool.description, schema: schemaOf(tool) })))
+      textToolInstructions([...session.values.servedHostTools, ...session.values.tools].filter((tool) => names.has(tool.name)).map((tool) => ({ name: tool.name, description: tool.description, schema: schemaOf(tool) })))
     const toolSection = nativeTools ? '' : '\n\n' + described(offered)
     tier = slot.members()
     // The enabled dialect spends its budget out of the maximum, so the reserve is the table's.
@@ -947,7 +947,8 @@ export function runDeepAgentsLoop(session: RequestAssistantSession, id: Assistan
       const figures = () => ({ ...modelCriticFigures(criticModelId, before, context.execution.state), ...(harnessCalls === 0 ? {} : { harnessCalls }) })
       let criticText = ''
       const criticOffered = new Set(
-        [...session.values.hostTools, ...session.values.tools]
+        // agent#430: drawn from every host tool the run holds, so the critic keeps its readers when the author's offer goes without them.
+        [...session.values.servedHostTools, ...session.values.tools]
           .map((tool) => tool.name)
           .filter((name) => (session.values.allowsTool(name,'runtime','critic')||session.values.allowsTool(name,'host','critic')))
       )
@@ -964,7 +965,7 @@ export function runDeepAgentsLoop(session: RequestAssistantSession, id: Assistan
         criticModelId = context.models(id).critic
         const criticModel = criticModelId === session.values.model.model && !criticBinding ? model : relayModel(criticModelId)
         const criticDeclarations = nativeTools
-          ? declared([...session.values.hostTools, ...session.values.tools].filter((tool) => criticOffered.has(tool.name)).map((tool) => ({ name: tool.name, description: tool.description, schema: schemaOf(tool) })))
+          ? declared([...session.values.servedHostTools, ...session.values.tools].filter((tool) => criticOffered.has(tool.name)).map((tool) => ({ name: tool.name, description: tool.description, schema: schemaOf(tool) })))
           : []
         const criticPhase: Phase = {
           offered: criticOffered,

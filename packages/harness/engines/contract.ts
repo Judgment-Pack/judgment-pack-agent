@@ -388,7 +388,9 @@ export const HOST_SYSTEM = 'You are the host’s assistant. Answer the person’
 export const PERSONAS = ['host'] as const
 export type Persona = (typeof PERSONAS)[number]
 /** The built-in tool families a run may leave out of its offer (agent#413): a closed set. */
-export const TOOL_FAMILIES = ['edits', 'remember', 'review', 'plan', 'budget'] as const
+export const TOOL_FAMILIES = ['edits', 'remember', 'review', 'plan', 'budget', 'history'] as const
+/** The four readers of what the run retains that the `history` family leaves out of the author's offer (agent#430). */
+export const HISTORY_READERS = ['list_context', 'read_context', 'read_window', 'search'] as const
 export type ToolFamily = (typeof TOOL_FAMILIES)[number]
 /** The conversation run's persona text: the Desk's, or the host's where the run names it. */
 export const conversationSystem = (persona?: Persona): string => (persona === 'host' ? HOST_SYSTEM : CONVERSATION_SYSTEM)

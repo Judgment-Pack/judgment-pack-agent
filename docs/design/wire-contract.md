@@ -1445,6 +1445,17 @@ set ends the run with a `configuration` failure and nothing is sent.
   refused with its own sentence, not the one for a call outside the author's run. With nothing left out the offer
   and the system text are byte for byte as before.
 
+  `history` (#430) leaves the four readers of what the run retains, `list_context`, `read_context`, `read_window` and
+  `search`, out of the author's offer only. A call to one from the author is refused with the left-out reason
+  (`<tool> is left out of this run by its host.`) and never runs. The run still holds the readers: the critic keeps
+  `read_window` and `search`, drawn from every tool the run holds rather than from the author's offer, and a
+  delegated child, which inherits the family, keeps the readers it reads its references with. The data rule names
+  `read_window` and `read_context` and stays word for word. The readers are the only way to reach what does not fit
+  in a request, so with `history` left out the preview of a large request, an overflowed result's notice, the
+  compaction notice and the chat index all still point at a reader the author is refused: the middle of a large
+  request and the rest of a large result cannot be read. Leave `history` out only where the whole chat fits in the
+  prompt.
+
 `persona` and `leaveOutTools` are run options, not run state: neither is stored in a checkpoint. A host that
 resumes a run must send them again; a host that does not gets the default persona and the full offer back.
 

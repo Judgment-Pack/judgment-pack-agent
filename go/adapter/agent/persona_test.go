@@ -27,6 +27,7 @@ var leftOutProbes = map[string]struct{ tool, args, refusal string }{
 	"review":   {"request_review", `{"reason":"look again"}`, gate.UnofferedRefusal(runcontext.ReviewRefusal("left-out"))},
 	"plan":     {"update_plan", `{"explanation":"Inspect.","plan":[{"step":"Inspect","status":"pending"}]}`, "update_plan is not one of the tools this assistant may call"},
 	"budget":   {"request_budget_increase", `{"reason":"more","nextStep":"finish"}`, "request_budget_increase is not one of the tools this assistant may call"},
+	"history":  {"read_window", `{"id":"x"}`, gate.UnofferedRefusal(runcontext.LeftOutRefusal("read_window"))},
 }
 
 // agentOffered is whether the invocation's request offers the built-in tool, under its name or an alias.
@@ -153,6 +154,45 @@ func TestACallOnTheAgentRouteToAToolLeftOutIsRefusedAsUnoffered(t *testing.T) {
 		for _, event := range events {
 			if r := event.ToolResult; r != nil && r.Name == probe.tool && !r.IsError {
 				t.Errorf("%s left out, and %s ran", family, probe.tool)
+			}
+		}
+	}
+}
+
+// agent#430: a run that leaves the history readers out of the author's offer still gives the critic
+// read_window and search, drawn from every tool the run holds rather than from the author's offer.
+func TestTheCriticKeepsItsReadersWhenTheHistoryFamilyIsLeftOut(t *testing.T) {
+	for _, left := range [][]string{nil, {"history"}} {
+		var sent []adapter.AgentRequest
+		g := gate.New(gate.Options{Runtime: emptyRuntime, Granted: gate.Ceiling})
+		offer, err := g.Open(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := &adapter.Run{ModelName: "connected", Prompt: "Draft a pack.", TestPrompt: "Review the pack.", Critic: "on", LeaveOutTools: left, Gate: g.Calls(), Tools: offer.Tools, Emit: func(contract.RunEvent) {},
+			Context: &runcontext.Input{CurrentRequest: &runcontext.CurrentRequest{Message: "Draft a pack.", Input: "Draft a pack."}},
+			Agent: &adapter.Agent{Model: "connected", Run: func(ctx context.Context, r adapter.AgentRequest, cb adapter.AgentCallbacks) error {
+				sent = append(sent, r)
+				text := "No counterexample found."
+				if r.Phase == "author" {
+					text = "```json\n{\"proposal\":{\"document\":{\"id\":\"pack\"},\"unknowns\":[]}}\n```"
+				}
+				return cb.Event(ctx, adapter.AgentEvent{Type: "message", ID: "reply", Text: text, Phase: "final"})
+			}}}
+		if err := agent.New().Run(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+		if len(sent) != 2 || sent[0].Phase != "author" || sent[1].Phase != "critic" {
+			t.Fatalf("left %v: %d invocations", left, len(sent))
+		}
+		for _, name := range gate.CriticReaders {
+			if !agentOffered(sent[1], name) {
+				t.Errorf("left %v: the critic is not offered %s", left, name)
+			}
+		}
+		for _, name := range runcontext.HistoryReaders {
+			if agentOffered(sent[0], name) == (len(left) > 0) {
+				t.Errorf("left %v: the author's offer of %s is %v", left, name, len(left) == 0)
 			}
 		}
 	}

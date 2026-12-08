@@ -143,6 +143,7 @@ var probes = map[string]struct{ tool, args, refusal string }{
 	"review":   {"request_review", `{"reason":"look again"}`, gate.UnofferedRefusal(runcontext.ReviewRefusal("left-out"))},
 	"plan":     {"update_plan", `{"explanation":"Inspect.","plan":[{"step":"Inspect","status":"pending"}]}`, "update_plan is not one of the tools this assistant may call"},
 	"budget":   {"request_budget_increase", `{"reason":"more","nextStep":"finish"}`, "request_budget_increase is not one of the tools this assistant may call"},
+	"history":  {"read_window", `{"id":"x"}`, gate.UnofferedRefusal(runcontext.LeftOutRefusal("read_window"))},
 }
 
 // textTools is a run on an endpoint without native tool calls: the tools are described in the system
@@ -252,6 +253,34 @@ func TestNothingLeftOutIsTodaysOfferAndSystemText(t *testing.T) {
 	}
 }
 
+// agent#430: the history family takes all four readers out of the author's offer on both wires; on the
+// native wire the system text stays byte for byte, the data rule that names two of them included.
+func TestTheHistoryFamilyTakesTheFourReadersOutOfTheAuthorsOffer(t *testing.T) {
+	for _, text := range []bool{false, true} {
+		base := func(run *adapter.Run) {
+			if text {
+				textTools(run)
+			}
+		}
+		today, _ := conversation(t, base, say(""))
+		left, _ := conversation(t, func(run *adapter.Run) { base(run); run.LeaveOutTools = []string{"history"} }, say(""))
+		for _, name := range runcontext.HistoryReaders {
+			if !offers(today[0], name, text) {
+				t.Fatalf("text=%v: %s is not in the default offer", text, name)
+			}
+			if offers(left[0], name, text) {
+				t.Errorf("text=%v: history left out, and %s is offered", text, name)
+			}
+		}
+		if !strings.Contains(left[0].system, runcontext.DataRule) {
+			t.Errorf("text=%v: the data rule changed with the history family", text)
+		}
+		if !text && (left[0].system != today[0].system || len(left[0].tools) != len(today[0].tools)-len(runcontext.HistoryReaders)) {
+			t.Errorf("the history family changed more than the four readers: %d tools of %d", len(left[0].tools), len(today[0].tools))
+		}
+	}
+}
+
 // familyOf names the family a built-in tool belongs to, for the checks above.
 func familyOf(tool string) string {
 	switch tool {
@@ -265,6 +294,8 @@ func familyOf(tool string) string {
 		return "plan"
 	case "request_budget_increase":
 		return "budget"
+	case "list_context", "read_context", "read_window", "search":
+		return "history"
 	}
 	return "-"
 }

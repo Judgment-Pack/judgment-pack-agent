@@ -41,7 +41,7 @@ import {
 import { runAssistantSession } from './session'
 import { normalize } from './thinking'
 import { codex } from './engines/codex'
-import { PROPOSE_PACK_SCHEMA } from './engines/contract'
+import { HISTORY_READERS, PROPOSE_PACK_SCHEMA, type ToolFamily } from './engines/contract'
 import { questionTool } from './questions'
 import { TASK_PROFILES, delegationTool } from './delegationContract'
 import { currentContractReplayTools } from './certification/scriptedServer'
@@ -145,7 +145,7 @@ const answerWith = (outcome: unknown) => (call: RuntimeCall) =>
 type CriticCall = { name: string; args: Record<string, unknown> | ((request: EndpointRequest) => Record<string, unknown>) }
 /** A session's context configuration with one model's window (review row 6). */
 const windowOf = (model: string, contextWindowTokens: number) => ({ version: 1 as const, models: { [model]: { contextWindowTokens, outputTokens: 4096 } } })
-async function vercelCritic(calls: CriticCall[], options: { hostTools?: HostTool[]; cases?: CriticCase[]; outcome?: unknown; answer?: (request: EndpointRequest) => Response; handle?: (call: RuntimeCall) => unknown; window?: number } = {}) {
+async function vercelCritic(calls: CriticCall[], options: { hostTools?: HostTool[]; leaveOutTools?: ToolFamily[]; cases?: CriticCase[]; outcome?: unknown; answer?: (request: EndpointRequest) => Response; handle?: (call: RuntimeCall) => unknown; window?: number } = {}) {
   let turn = 0
   const turnRecord = await vercelTurn({
     answer: options.answer ?? ((request) => {
@@ -158,6 +158,7 @@ async function vercelCritic(calls: CriticCall[], options: { hostTools?: HostTool
     hostTools: options.hostTools ?? [],
     session: {
       testPrompt: 'Test the pack with the runtime.', critic: 'on', ...(options.cases === undefined ? {} : { criticCases: options.cases }),
+      ...(options.leaveOutTools === undefined ? {} : { leaveOutTools: options.leaveOutTools }),
       ...(options.window === undefined ? {} : { context: { currentRequest: { message: 'Check the expense pack.', input: 'The expense pack.' }, configuration: windowOf('scripted-model', options.window) } })
     }
   })
@@ -169,7 +170,7 @@ async function vercelCritic(calls: CriticCall[], options: { hostTools?: HostTool
  * critic run makes `calls` by the author's aliases (or a bare name nothing
  * offered), then says it is done.
  */
-async function codexCritic(calls: { name: string; args: Record<string, unknown> | ((request: AgentRequest) => Record<string, unknown>) }[], options: { hostTools?: HostTool[]; cases?: CriticCase[]; outcome?: unknown; handle?: (call: RuntimeCall) => unknown; window?: number } = {}) {
+async function codexCritic(calls: { name: string; args: Record<string, unknown> | ((request: AgentRequest) => Record<string, unknown>) }[], options: { hostTools?: HostTool[]; leaveOutTools?: ToolFamily[]; cases?: CriticCase[]; outcome?: unknown; handle?: (call: RuntimeCall) => unknown; window?: number } = {}) {
   const events: AssistantEvent[] = []
   const requests: AgentRequest[] = []
   const answers: { text: string; isError: boolean }[] = []
@@ -203,6 +204,7 @@ async function codexCritic(calls: { name: string; args: Record<string, unknown> 
       allowConversation: true,
       critic: 'on',
       ...(options.cases === undefined ? {} : { criticCases: options.cases }),
+      ...(options.leaveOutTools === undefined ? {} : { leaveOutTools: options.leaveOutTools }),
       ...(options.window === undefined ? {} : { context: { configuration: windowOf('agent-model', options.window) } }),
       agent: { model: 'agent-model', run },
       signal: new AbortController().signal
@@ -288,6 +290,27 @@ describe('the critic’s tools are an allow-list of reads (agent#10)', () => {
     expect(results.find((event) => event.name === 'search')).toMatchObject({ isError: false })
     // An unknown id is the reader's own failure, not a refusal.
     expect(results.find((event) => event.name === 'read_window')!.text).not.toContain('not one of the tools')
+  })
+
+  it.each(['vercel', 'codex'] as const)('%s: with the history readers left out of the author’s offer, the critic keeps read_window and search (agent#430)', async (engine) => {
+    const calls = [{ name: 'search', args: { pattern: 'Expense' } }, { name: 'read_window', args: { id: 'nothing-retained' } }]
+    if (engine === 'vercel') {
+      const { events, requests } = await vercelCritic(calls, { leaveOutTools: ['history'] })
+      const author = requests.find((request) => !isCritic(request))!
+      for (const name of HISTORY_READERS) expect(offeredIn(author)).not.toContain(name)
+      const critic = requests.filter(isCritic)
+      expect(critic.length).toBeGreaterThan(0)
+      for (const request of critic) expect(offeredIn(request)).toEqual(expect.arrayContaining(['read_window', 'search']))
+      expect(ofType(events, 'guardrail')).toEqual([])
+      const results = ofType(events, 'tool_result')
+      expect(results.find((event) => event.name === 'search')).toMatchObject({ isError: false })
+      expect(results.find((event) => event.name === 'read_window')!.text).not.toContain('left out')
+    } else {
+      const { requests } = await codexCritic(calls, { leaveOutTools: ['history'] })
+      const names = (request: AgentRequest) => request.tools.map((tool) => tool.description.split(':')[0])
+      for (const name of HISTORY_READERS) expect(names(requests.find((request) => request.phase === 'author')!)).not.toContain(name)
+      expect(names(requests.find((request) => request.phase === 'critic')!)).toEqual(expect.arrayContaining(['read_window', 'search']))
+    }
   })
 
   it.each(['vercel', 'codex'] as const)('%s: the critic’s own reads go through the same gate as the loop’s', async (engine) => {
