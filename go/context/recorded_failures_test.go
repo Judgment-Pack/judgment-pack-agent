@@ -384,6 +384,49 @@ func TestASecondWritersGuardReadsTheWholeDetail(t *testing.T) {
 	}
 }
 
+// #371: the error a durable call fails with, given to a second writer whose guard holds a pattern the
+// first's does not, is guarded over the guarded whole its detail was cut from, not as its cut, so the second
+// finds the match the cut would split, as TypeScript's restated error is (recordedFailures.test.ts holds it).
+func TestTheRecordedErrorKeepsTheGuardedWhole(t *testing.T) {
+	ticket := "TICKET-" + strings.Repeat("7", 40)
+	filler := strings.Repeat("f", 975-len("Rejected ")-len(wholeRedaction)-len(" then "))
+	raw := "Rejected " + wholeRSAKey + " then " + filler + ticket + " (end)"
+	guarded := "Rejected " + wholeRedaction + " then " + filler + ticket + " (end)"
+	first := guarded[:1000]
+	second := "Rejected " + wholeRedaction + " then " + filler + "[redacted: ticket] (end)"
+	cause := failure.Authored("tool-failed", raw, "tool")
+	store := NewMemoryRunStore(MemoryRunStoreOptions{})
+	binding, _ := recordedWriter(t, store, "first", false, RecordDefaults, nil)
+	calls := 0
+	_, recorded := InvokeDurable(context.Background(), binding, "host", "source", "evaluate", []byte(`{}`), false, failingCall(cause, &calls), nil, nil)
+	var held *failure.RecordedError
+	if recorded == nil || recorded.Error() != first || !errors.As(recorded, &held) || !errors.Is(recorded, cause) {
+		t.Fatalf("the first writer failed with %v", recorded)
+	}
+	if f, whole := failure.WholeDetail(recorded, "tool", time.Now()); *f.Detail != first || *whole != guarded {
+		t.Fatalf("the recorded error keeps %q", *whole)
+	}
+	// Encoded and printed, it shows no more than its detail.
+	encoded, _ := json.Marshal(held)
+	if printed := fmt.Sprintf("%v|%+v|%s", recorded, recorded, encoded); strings.Contains(printed, "(end)") {
+		t.Fatalf("the recorded error shows its whole: %s", printed)
+	}
+	again := NewMemoryRunStore(MemoryRunStoreOptions{})
+	binding, _ = recordedWriter(t, again, "second", false, RecordDefaults, PolicyMembers{"outputPatterns": {Value: []any{map[string]any{"name": "ticket", "pattern": "TICKET-[0-9]{40}"}}}})
+	_, err := InvokeDurable(context.Background(), binding, "host", "source", "evaluate", []byte(`{}`), false, failingCall(recorded, &calls), nil, nil)
+	if err == nil || err.Error() != second {
+		t.Fatalf("the second writer failed with %v", err)
+	}
+	if row, stored := recordedRow(t, again, "second"); row.Get("failure").Get("detail").Str() != second || strings.Contains(stored, ticket[:25]) {
+		t.Fatalf("the second writer recorded %s", row.Text())
+	}
+	// An error the guard left whole keeps nothing more than its detail.
+	short := "Rejected."
+	if _, whole := failure.WholeDetail(failure.Recorded(failure.Authored("tool-failed", short, "tool").Failure, cause, &short), "tool", time.Now()); *whole != short {
+		t.Fatalf("a short detail keeps %q", *whole)
+	}
+}
+
 // #367: the guard reads the cut and WholeDetailMargin past it, the same 16384 UTF-16 code units as
 // authoredFailure's WHOLE_DETAIL_MARGIN, never half a pair.
 func TestAWholeDetailIsKeptAsFarAsTheMargin(t *testing.T) {
