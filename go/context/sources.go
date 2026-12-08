@@ -756,7 +756,10 @@ type SchemaNote struct{ Path, What string }
 // bytes or has a line break, where one was read from a lone surrogate escape (#308,
 // parseMarkedJSON; bytes that are not UTF-8 are read as U+FFFD and kept, #357; a value read with
 // ParseJSON is never marked), or where enum is no
-// list) and description, cut to bytes and, where frame is given, framed as retrieved text. Every other keyword, its value whatever it is, is not
+// list) and description, cut to bytes and, where frame is given, framed as retrieved text. A lone
+// surrogate escape is refused at every other place the offer writes the source's text (#357): a
+// description or a required entry holding one is not offered, nor is a properties, $defs or
+// definitions map with a name holding one, with every name beside it, each with a note ("surrogate"). Every other keyword, its value whatever it is, is not
 // offered. A branch deeper than sixteen levels is offered empty. What is dropped that the model would
 // need is said in notes, when given.
 func DescribedSchema(node *Value, bytes int, frame func(string) string, notes *[]SchemaNote) *Value {
@@ -779,7 +782,10 @@ func DescribedSchema(node *Value, bytes int, frame func(string) string, notes *[
 			at := path + "/" + key
 			switch {
 			case key == "description":
-				if member.IsString() {
+				// #357: a description read from a lone surrogate escape is not offered, as in the TypeScript.
+				if member.IsString() && member.unscalar {
+					note(at, "surrogate")
+				} else if member.IsString() {
 					cut := BoundedDescription(member.Str(), bytes)
 					if frame != nil {
 						cut = frame(cut)
@@ -853,7 +859,11 @@ func DescribedSchema(node *Value, bytes int, frame func(string) string, notes *[
 					out.Set(key, list)
 				}
 			case schemaMaps[key]:
-				if member.IsObject() {
+				if member.IsObject() && member.unscalarNames {
+					// #357: two lone surrogate names are one name here (U+FFFD), so the map is not offered, as in the TypeScript.
+					note(at, "surrogate")
+					out.Set(key, Object())
+				} else if member.IsObject() {
 					named := Object()
 					for _, name := range member.Keys() {
 						if plainName(name) {
@@ -867,12 +877,20 @@ func DescribedSchema(node *Value, bytes int, frame func(string) string, notes *[
 			case key == "required":
 				if member.IsArray() {
 					names := Array()
+					sound := 0
 					for _, name := range member.Items() {
+						if name.IsString() && name.unscalar {
+							continue
+						}
+						sound++
 						if name.IsString() && plainName(name.Str()) {
 							names.Append(name)
 						}
 					}
-					if names.Len() < member.Len() {
+					if sound < member.Len() {
+						note(at, "surrogate")
+					}
+					if names.Len() < sound {
 						note(path, "required")
 					}
 					out.Set(key, names)
@@ -955,6 +973,8 @@ func schemaNoteDetail(wire string, note SchemaNote) string {
 		what = "a property or definition name there is over " + itoa(NameBytes) + " bytes or holds white space, and it is not offered with its schema"
 	case "required":
 		what = "a required entry there is over " + itoa(NameBytes) + " bytes or holds white space, and it is not offered"
+	case "surrogate":
+		what = "text there (a property or definition name, with every name beside it and their schemas, a required entry, or a description) holds a lone UTF-16 surrogate, and it is not offered"
 	default:
 		what = "its " + note.What + " holds a string over " + itoa(EnumMemberBytes) + " bytes, a line break or a lone surrogate, or is no list, and it is not offered"
 	}

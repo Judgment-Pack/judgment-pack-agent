@@ -323,7 +323,9 @@ What the contract states, and where:
   same way (an allowlist: each `description` cut and framed, only the structural keywords offered,
   every other keyword not; a name or `required` entry over 64 bytes or with white space, and an
   `enum` or `const` with a string over 64 bytes, a line break or a lone surrogate, or an `enum` that
-  is no list, dropped, each with a `guardrail` naming where; the vector `tool-offer/source-schema.json`; a source
+  is no list, dropped, each with a `guardrail` naming where; a `description`, a `required` entry or a
+  `properties`, `$defs` or `definitions` map name holding a lone surrogate not offered, the map with every
+  name beside it, each with a `guardrail` (ADR-0006, #357); the vector `tool-offer/source-schema.json`; a source
 whose schemas keep more words as written than 64 `enum` members, 64 names or `required` entries per
 object or 4,096 bytes allow is a catalogue, held to the catalogue's bounds below like any other, the
 vector `tool-offer/source-schema-bounds.json`), and narrowed on the Gemini family's wire,
