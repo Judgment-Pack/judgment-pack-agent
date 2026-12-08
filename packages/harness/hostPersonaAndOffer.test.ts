@@ -8,7 +8,7 @@ import { afterPolicy } from './testing/afterPolicy'
 import { vercel as admittedEngine } from './engines/vercel/index'
 import { deepagents as admittedDeepagents } from './engines/deepagents/index'
 import { reviewRefusal } from './criticSwitch'
-import { CONVERSATION_SYSTEM, HOST_SYSTEM, TOOL_FAMILIES, readLeaveOutTools, readPersona } from './engines/contract'
+import { CONVERSATION_SYSTEM, HOST_SYSTEM, TOOL_FAMILIES, leftOutRefusal, readLeaveOutTools, readPersona } from './engines/contract'
 import { createHash } from 'node:crypto'
 import { EXECUTION_INSTRUCTIONS, EXECUTION_INSTRUCTIONS_WITHOUT_BUDGET } from './execution/controller'
 import { DATA_RULE } from './framing'
@@ -96,6 +96,10 @@ describe('the host persona (agent#412)', () => {
     expect(() => readPersona('host')).not.toThrow()
     expect(() => readPersona(undefined)).not.toThrow()
     expect([...readLeaveOutTools(undefined)]).toEqual([])
+    // agent#423: null (and an empty persona) are absent, as Go reads a JSON null or an empty string.
+    expect(() => readPersona(null)).not.toThrow()
+    expect(() => readPersona('')).not.toThrow()
+    expect([...readLeaveOutTools(null)]).toEqual([])
   })
 })
 
@@ -119,8 +123,8 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
 
   /** What the refusal of a call to a tool left out says: the unoffered path's own sentence, which the gate behind it does not word the same way. */
   const REFUSALS: Record<string, string> = {
-    edits: 'Only the author may edit a proposal draft.',
-    remember: 'Only the author may propose memory.',
+    edits: leftOutRefusal('propose_edit'),
+    remember: leftOutRefusal('remember'),
     review: reviewRefusal('left-out'),
     plan: 'the call did not leave the page and nothing was written',
     budget: 'the call did not leave the page and nothing was written'
@@ -129,8 +133,12 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
   it('offers today’s tools and system text with nothing left out', async () => {
     const today = (await conversation({}, hello)).asked[0]!
     for (const names of Object.values(FAMILY_TOOLS)) for (const name of names) expect(today.tools).toContain(name)
-    for (const none of [[], undefined]) {
-      const again = (await conversation({ leaveOutTools: none }, hello)).asked[0]!
+    for (const none of [[], undefined, null]) {
+      const again = (await conversation({ leaveOutTools: none } as unknown as Partial<AssistantSession>, hello)).asked[0]!
+      expect(again).toEqual(today)
+    }
+    for (const persona of [null, '']) {
+      const again = (await conversation({ persona } as unknown as Partial<AssistantSession>, hello)).asked[0]!
       expect(again).toEqual(today)
     }
     expect(today.system).toContain('TASK EXECUTION')
