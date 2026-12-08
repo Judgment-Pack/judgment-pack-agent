@@ -5,9 +5,11 @@ name: Mutation check
 # thousand rows, so CI time is bounded two ways: a pull request runs every row its change can affect, in
 # mutation-affected.yml (agent#400); the full table runs here in shards, nightly and by dispatch, and not on
 # a push to main, where it held most of the plan's runners and main's CI queued behind it (#299).
-# release.yml takes the evidence of every full shard of a dispatch run on main at the tagged commit
-# (docs/releasing.md, docs/ci-evidence.md): a nightly run is not evidence. .github/ci-evidence.json lists
-# the shards too, and a change to their number changes both. Their number is measured against the slowest
+# release.yml takes the evidence of every full shard of a run on main, by dispatch or nightly, at the tagged
+# commit, or at an ancestor of it together with the rows every change since can affect, which
+# mutation-affected.yml runs when dispatched at the tagged commit with that ancestor as its base (agent#400;
+# docs/releasing.md, docs/ci-evidence.md). .github/ci-evidence.json lists the shards too, and a change to
+# their number changes both. Their number is measured against the slowest
 # runner (#281, #322): 28, at most 14 at a time, so that with 150 rows more a shard takes about 45 minutes
 # on an average runner and its heaviest under 90 on the slowest, and the table leaves the plan's other
 # runners some room (docs/ci-evidence.md). That every row still applies (each row's text occurs once in
@@ -72,13 +74,13 @@ jobs:
           # Past three quarters of the job's limit it is time to add shards (docs/ci-evidence.md).
           if [ "$SECONDS" -gt 5400 ]; then echo "::warning::shard $SHARD of 28 took ${SECONDS}s, past three quarters of its 120-minute limit"; fi
 
-      # Evidence is recorded for a dispatch on main: the nightly run is not evidence (the gate still
-      # requires every run at the commit to have finished, and a newer one that did not pass refuses).
+      # Evidence is recorded for a dispatch or a nightly run on main (agent#400): a release takes the
+      # newest table at its commit or in its history, and a newer one that did not pass refuses.
       - name: Record exact CI inputs and coverage
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         run: python3 scripts/dev/release_evidence.py capture --workflow mutation --job full-${{ matrix.shard }} --output "${{ runner.temp }}/evidence.json"
       - name: Upload immutable CI evidence
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-evidence-mutation-full-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -129,7 +131,7 @@ jobs:
           fi
           title='The nightly mutation table did not pass'
           body="$(printf '%s\n' "The full table did not pass at $COMMIT: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN_ID" '' "$shards" '' \
-            'A shard that failed names its rows in its log, under NOT CAUGHT, or BROKEN for a row whose mutant stops a test file from loading (fix the row). This blocks a release only if this run started after the dispatch run of a candidate at the same commit (docs/ci-evidence.md). While this issue is open, a later failure comments here. Close it when the cause is dealt with.')"
+            'A shard that failed names its rows in its log, under NOT CAUGHT, or BROKEN for a row whose mutant stops a test file from loading (fix the row). It blocks a release whose table is at this commit and started before this run, and the ancestor route of any later commit until a newer full table passes (docs/ci-evidence.md). While this issue is open, a later failure comments here. Close it when the cause is dealt with.')"
           number="$(gh issue list --repo "$GH_REPO" --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\") | .number][0] // empty")"
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GH_REPO" --body "$body"

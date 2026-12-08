@@ -1,10 +1,11 @@
 # Trusted CI evidence at release
 
 A release takes the evidence main CI and the full mutation table already produced at the exact
-release commit, instead of running them again, and refuses when that evidence is missing, partial,
-stale, unreadable or different. The gate is the devkit's
-[release evidence gate](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.15.0/docs/ci-evidence.md),
-vendored unchanged from devkit v0.15.0 as `scripts/dev/release_evidence.py` (line 2 names the kit
+release commit (for the table, or at an ancestor of it with the affected rows since:
+[the ancestor route](#the-ancestor-route-400)), instead of running them again, and refuses when that
+evidence is missing, partial, stale, unreadable or different. The gate is the devkit's
+[release evidence gate](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.16.0/docs/ci-evidence.md),
+vendored unchanged from devkit v0.16.0 as `scripts/dev/release_evidence.py` (line 2 names the kit
 file and release), with this repository's configuration in
 [`.github/ci-evidence.json`](../.github/ci-evidence.json), schema 2. The kit's document is the
 contract; this one records what the agent configures, why, and what changed.
@@ -22,7 +23,8 @@ request timeline's `merged` event
 `scripts/dev/ci_evidence.py` is removed. Devkit v0.15.0 adds the `release-os` compare mode
 ([devkit #79](https://github.com/Judgment-Pack/judgment-pack-devkit/issues/79)), which the mutation
 table's profile takes since agent #332, and the CI jobs' profiles since #336
-([Runner identity](#runner-identity-239)).
+([Runner identity](#runner-identity-239)). Devkit v0.16.0 adds the ancestor route and the delta run's
+capture, which the mutation table takes since agent #400 ([the ancestor route](#the-ancestor-route-400)).
 
 ## Why the shared gate, not a port
 
@@ -409,25 +411,26 @@ push still checks that every row applies (`mutation-rows`).
 **The trade-off.** A row that stops being caught and that no pull request's selection named is found that
 night, not at the merge.
 
-**How a release gets its table.** By dispatch at the exact commit ([the step](releasing.md#prepare-the-release)).
-`workflows.mutation.events` in the configuration is `workflow_dispatch` alone, so only a dispatch run is
-evidence. Without one the gate refuses with `run-missing`, naming the workflow and the commit, and the
-`CI at the tag` job's next step prints the command to run. A dispatch cannot name an older commit, so a
-candidate left behind by a newer merge cannot get a first table: that is why the step holds merges until
-the run has started. A dispatch that has started keeps its commit, and can be re-run after `main` moves.
+**How a release gets its table.** By a run at the exact commit, a dispatch or a nightly run, or by the
+[ancestor route](#the-ancestor-route-400) ([the step](releasing.md#prepare-the-release)). Until #400,
+`workflows.mutation.events` was `workflow_dispatch` alone and only a dispatch run was evidence; since,
+it is `workflow_dispatch` and `schedule`, and the nightly run records its evidence as a dispatch does. A
+schedule runs the default branch's own workflow at its tip and nothing outside the repository starts it,
+so it is a trusted-branch event as a dispatch from `main` is. A dispatch cannot name an older commit, so a
+candidate left behind by a newer merge cannot get a first table at its commit: that is why the step holds
+merges until the run has started. A dispatch that has started keeps its commit, and can be re-run after
+`main` moves.
 
 **What a nightly run at a candidate's commit does.** It lands there only if `main` has not moved. It
-never replaces the candidate's evidence: a schedule is not a trusted event, the gate does not read its
-jobs, and its jobs record nothing (the gate refuses a capture on it, too). It cannot cancel the candidate's
-run: each trigger has its own concurrency group. It can hold or refuse the release, and it says so, under
-the gate's unchanged rule:
+cannot cancel the candidate's run: each trigger has its own concurrency group. Since #400 it is evidence
+like a dispatch, so the newest of them at the commit is the table taken:
 
 | The nightly run, at the candidate's commit | The gate | What to do |
 | --- | --- | --- |
-| not finished, whenever it started | `run-unfinished`, naming it | wait, or cancel it if it started before the dispatch; then re-run the release's failed jobs |
-| started before the dispatch, and failed or was cancelled | no effect: the dispatch run is newer | none |
-| started after the dispatch, and passed | no effect: the evidence is still the dispatch run's | none |
-| started after the dispatch, and failed or was cancelled | `run-newer-failed`, naming it and its event | read it. A real fault is fixed on `main`, in a new version. Otherwise re-run its failed jobs, or re-run all jobs of the dispatch run, which makes that the newest attempt; then re-run the release's failed jobs |
+| not finished, whenever it started | `run-unfinished`, naming it | wait for it; then re-run the release's failed jobs |
+| started before the dispatch, whatever its result | no effect: the dispatch run is newer | none |
+| started after the dispatch, and passed | it is the evidence, as the dispatch run would be | none |
+| started after the dispatch, and failed or was cancelled | `run-result`: it is the newest run, so the table taken | read it. A real fault is fixed on `main`, in a new version. Otherwise re-run its failed jobs, or re-run all jobs of the dispatch run, which makes that the newest attempt; then re-run the release's failed jobs |
 
 So do not cancel a nightly run that started after the candidate's dispatch: that refuses the release as a
 failure would. A hosted schedule starts late, too: the last two runs of this cron's hour and minute started
@@ -443,6 +446,82 @@ reports nothing. The job is skipped on every other event, and the gate requires 
 
 **Other commits.** A nightly or a dispatch at another commit is in another concurrency group and does not
 touch a candidate's table. Nothing re-runs a run someone cancelled.
+
+## The ancestor route (#400)
+
+A dispatch of the full table holds 28 runners for about two hours, for a release whose changes since the
+last nightly table may touch a few rows or none. So a release may take instead the newest full table in
+its commit's history together with the rows every change since that table can affect, run at the
+release commit: the gate's ancestor route (`workflows.mutation.ancestor` in the configuration; the kit's
+[ancestor route](https://github.com/Judgment-Pack/judgment-pack-devkit/blob/v0.16.0/docs/ci-evidence.md#the-ancestor-route)).
+
+**When it is taken.** Only when the release commit has no dispatch or nightly run of the table at all
+(`run-missing` there, kept in the decision record as `release_commit`). A table at the commit is verified
+exactly as before, and any other refusal there stands.
+
+**The table.** The `CI at the tag` job checks the commit out with its whole history (`fetch-depth: 0`);
+the gate refuses a shallow checkout (`ancestor-history`). It lists the table's runs on `main` created in
+the last 30 days (GitHub re-runs a run up to 30 days after it was created) and keeps those at the commit
+or one of its ancestors, by `git merge-base --is-ancestor`. A run at a commit the release does not hold,
+such as a nightly after `main` moved on, tests code the release does not have: it is neither evidence nor
+a block, and the record lists its commit. Over the rest the rule at one commit holds: none may be
+running (`run-unfinished`), the newest attempt is taken whatever its result (`run-result` if it did not
+pass), and none newer may have failed. None at all is `ancestor-missing`. The table's run is verified at
+its own commit as a run at the release commit is: every shard, its evidence of that commit and of the
+inputs that commit holds, the 48-hour limit (`run-age`), the mutation profile's pins and the release
+runner's image name, platform and OS release, the identity policy at that commit.
+
+**The planner.** `.github/workflows/mutation-affected.yml` and
+`packages/harness/scripts/mutation-check.mjs` decide which rows a change affects. Each must be the same
+file at the table's commit and at the release commit, or `ancestor-planner-changed`: the selection is
+then the planner the table ran under, which the changes since cannot have weakened. A change to either
+needs the full table at the release commit. (A change to the runner script chooses the whole table
+anyway.)
+
+**The affected rows.** `mutation-affected.yml`, dispatched on `main` at the release commit with the input
+`base`, the table's commit. Its plan job checks that the base is a full commit id and an ancestor of the
+checkout, plans once over every change from the base to the commit (so changes merged separately are
+planned together), and records the evidence `capture --workflow mutation-affected --job plan`: the base,
+which the capture holds to the dispatch event's own input and to the commit's history, the plan file's
+SHA-256 and its number of parts. Each part plans again at its own checkout, stops unless its plan is the
+plan job's to the byte and its base the dispatched one, runs its rows, and records its part
+(`--job part --delta-part <k>/<n>`) with the same base and plan. A pull request's run records nothing.
+The gate takes the newest dispatch run of the workflow at the release commit (`delta-missing` when there is
+none) and holds it to the range:
+
+- the run, and every job's evidence, is of the release commit and its inputs;
+- the plan job's base is the table's commit (`delta-base`);
+- its jobs are exactly the plan job, `every affected row` and one `affected rows (part k of n)` per
+  part the plan names (`job-coverage`; a plan of no part has the skipped part matrix instead), and every
+  one passed;
+- each part records the table's commit, the plan job's digest and its own part of the same number
+  (`delta-base`, `delta-plan`);
+- every job's tools are the mutation profile's pins, on the release runner's image name, platform and
+  OS release, within the 48-hour limit.
+
+So evidence of another range or plan cannot be borrowed: a run at another commit, from another base, or
+whose parts ran another plan refuses.
+
+### What each refusal of the table asks
+
+The `CI at the tag` job's last step prints what to do; it is the same as here. "While main names the
+commit" applies to every dispatch: once `main` has moved on, no dispatch reaches the commit, so release a
+new version from `main`. After a dispatch or a re-run has passed, re-run the release run's failed jobs.
+
+| Refusal | What it means | What to do |
+| --- | --- | --- |
+| `ancestor-missing` | no table at the commit, and none in its history from the last 30 days | dispatch the full table |
+| `run-unfinished`, `run-result`, `run-age` for the table in the history | the newest table there is running, did not pass, or is over 48 hours old | wait for a running one; re-run the failed jobs of one that failed for no real fault; or dispatch the full table. A real fault is fixed on `main` |
+| `ancestor-planner-changed` | `mutation-affected.yml` or the runner script changed since the table's commit | dispatch the full table |
+| `delta-missing` | the table in the history is fine; the commit has no affected-rows run | `gh workflow run mutation-affected.yml --repo Judgment-Pack/judgment-pack-agent --ref main -f base=<the table's commit>`, the commit the release run prints |
+| `delta-base`, `delta-plan` | the affected-rows run at the commit was planned from another commit, or a part ran another plan | dispatch it again with the base the release run prints |
+| a refusal whose detail starts `the delta run of .github/workflows/mutation-affected.yml` | the affected-rows run did not pass, is running, is over 48 hours old, or its evidence is not the commit's | as for any run: [the fresh route](#the-fresh-route) |
+| `ancestor-history` | the release checkout is shallow | a fault of `release.yml`: fix it on `main` |
+
+**What it gives up.** A row that a change weakens through something the planner does not follow (its
+rule is in `mutation-check.mjs`) is found by the next nightly table, not before the release; that is the
+pull request check's limit too. The plan is made by the dispatch run on `main`, as the table's evidence
+is: the gate does not run Node. A newer table at a commit the release does not hold never blocks it.
 
 ## The race step on its own runner (#254)
 
@@ -611,8 +690,9 @@ dispatches or re-runs anything automatically.
    and release a new version from a validated commit under the tag policy.
 
 `run-unfinished` usually means the tag was pushed while main CI, the mutation table or its nightly
-run at the commit was still running: wait for it, then step 2. `run-missing` for `mutation.yml` means no
-table was dispatched at the commit: [the table's section](#the-full-table-nightly-and-by-dispatch-299).
+run at the commit was still running: wait for it, then step 2. `ancestor-missing` and `delta-missing` mean
+the commit has no table, and no affected-rows run from the newest one in its history:
+[what each refusal of the table asks](#what-each-refusal-of-the-table-asks).
 
 ## Limits
 
@@ -642,6 +722,13 @@ table was dispatched at the commit: [the table's section](#the-full-table-nightl
   its limit and a hand cancel is from live runs. How a concurrency group treats a pending run, and GitHub's
   own notice of a failed schedule, are from GitHub's documentation, not tried here. When a nightly starts is
   from two readings of the weekly cron.
+- **The ancestor route (#400).** Not live-tested: the gate over it ran only against fixtures, here (the
+  agent's own configuration and workflows, real ancestry in a fixture repository) and in the kit. The
+  first nightly capture runs on the first nightly after the change merges, and the first plan and part
+  captures on the first dispatch of `mutation-affected.yml`; until a nightly has recorded its evidence,
+  the route refuses (`artifact-coverage`) and the full table is the route. How the API names the part
+  matrix when the plan has no part (a skipped job that was never expanded) is from GitHub's
+  documentation, not a run: the gate takes exactly one skipped extra job then.
 - **Event names.** A future base-change event whose name contains neither `base_change` nor
   `base_ref` would not be refused (the kit's stated limit).
 - **The `release-os` mode.** The mutation profile's comparison ran live at the `v0.13.1` tag's
