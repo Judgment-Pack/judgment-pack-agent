@@ -173,6 +173,16 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
     expect(asked[0]!.system.includes('request_budget_increase')).toBe(family !== 'budget' && family !== 'plan')
   })
 
+  it('puts a guardrail refused between the call and the result of a history reader left out (agent#434)', async () => {
+    const { events } = await conversation({ leaveOutTools: ['history'] }, (n) => (n === 1 ? { tool: PROBES.history! } : { text: 'Done.' }))
+    // What the stream says of the call, in order: the Go routes' tests read it the same way.
+    const flow = events.filter((event) => (event.type === 'tool_call' || event.type === 'tool_result' || event.type === 'guardrail') && (event as { name?: string; tool?: string }).name === 'read_window' || event.type === 'guardrail' && event.tool === 'read_window')
+    const at = flow.findIndex((event) => event.type === 'guardrail')
+    expect(flow[at - 1]).toMatchObject({ type: 'tool_call', name: 'read_window' })
+    expect(flow[at]).toMatchObject({ type: 'guardrail', tool: 'read_window', action: 'refused', detail: leftOutRefusal('read_window') })
+    expect(flow[at + 1]).toMatchObject({ type: 'tool_result', name: 'read_window', isError: true })
+  })
+
   it('keeps the data rule word for word and a delegated child’s readers when history is left out (agent#430)', async () => {
     const today = (await conversation({}, hello)).asked[0]!
     const left = (await conversation({ leaveOutTools: ['history'] }, hello)).asked[0]!

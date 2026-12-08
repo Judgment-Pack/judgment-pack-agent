@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 )
 
 // PersonaHost is the one persona a run may name besides the Desk's own (the empty one): the neutral
@@ -70,4 +72,13 @@ func (c *SessionContext) familyLeftOut(family string) bool {
 // which names read_window and read_context, stays word for word.
 func (c *SessionContext) HistoryLeftOut(name string) bool {
 	return c.familyLeftOut(FamilyHistory) && c.objective == "" && !c.admittedChild && !c.CriticReading && !c.Reformatting && slices.Contains(HistoryReaders, name)
+}
+
+// RefuseHistory refuses a call to a history reader the host left out of the author's offer (agent#434): the
+// guardrail, with no reason of its own, put on the stream before the call's result as TypeScript's
+// refuse(name, leftOutRefusal(name)) puts it, and the left-out sentence the model is told. Nothing runs.
+func (c *SessionContext) RefuseHistory(name string) string {
+	detail := LeftOutRefusal(name)
+	c.notices = append(c.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Detail: detail}})
+	return detail
 }
