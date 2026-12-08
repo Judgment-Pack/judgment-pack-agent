@@ -3137,8 +3137,8 @@
   {
    "name": "the host's parts sit between the package's instructions and the execution instructions",
    "file": "engines/vercel/loop.ts",
-   "find": "    const system=context.system(instructions+'\\n'+EXECUTION_INSTRUCTIONS,toolSection)",
-   "replace": "    const system=context.system(instructions,'')+'\\n'+EXECUTION_INSTRUCTIONS+toolSection",
+   "find": "    const system=context.system(instructions+context.execution.stableInstructions(),toolSection)",
+   "replace": "    const system=context.system(instructions,'')+context.execution.stableInstructions()+toolSection",
    "tests": [
     "certification/conformance.test.ts",
     "prompt.test.ts"
@@ -5474,8 +5474,8 @@
   {
    "name": "request values #164: raw fields spread into the boundary",
    "file": "context/session.ts",
-   "find": " return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,interactive,callTool,signal,context:safeContext,values:",
-   "replace": " return {...session,input,prompt,testPrompt,purpose,replyLanguage,allowConversation,interactive,callTool,signal,context:safeContext,values:",
+   "find": " return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined?{}:{persona}),interactive,callTool,signal,context:safeContext,values:",
+   "replace": " return {...session,input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined?{}:{persona}),interactive,callTool,signal,context:safeContext,values:",
    "tests": [
     "policySession.test.ts"
    ],
