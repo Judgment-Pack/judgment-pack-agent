@@ -15695,13 +15695,13 @@ func (v PolicyRole) MarshalJSON() ([]byte, error) {
 // From policy.json#/$defs/routeLabel. A classifier label's route selection with an optional
 // description shown to the classifier.
 type PolicyRouteLabel struct {
-	Route       string                     `json:"route"`
-	Tier        *string                    `json:"tier,omitzero"`
-	Skills      []string                   `json:"skills"`
-	Tools       PolicyRouteLabelTools      `json:"tools"`
-	Operations  PolicyRouteLabelOperations `json:"operations"`
-	Planning    string                     `json:"planning"`
-	Description *string                    `json:"description,omitzero"`
+	Route       string                         `json:"route"`
+	Tier        *string                        `json:"tier,omitzero"`
+	Skills      []string                       `json:"skills"`
+	Tools       PolicyRouteSelectionTools      `json:"tools"`
+	Operations  PolicyRouteSelectionOperations `json:"operations"`
+	Planning    string                         `json:"planning"`
+	Description *string                        `json:"description,omitzero"`
 }
 
 var policyRouteLabelMembers = []string{"route", "tier", "skills", "tools", "operations", "planning", "description"}
@@ -15723,142 +15723,6 @@ func (v *PolicyRouteLabel) UnmarshalJSON(data []byte) error {
 func (v PolicyRouteLabel) MarshalJSON() ([]byte, error) {
 	type plain PolicyRouteLabel
 	return encodeObject(plain(v), nil)
-}
-
-// From policy.json#/$defs/routeLabel/properties/operations.
-//
-// A union: exactly one member is set. Where more than one member decodes the value, the one closed member among them is set; where there is not exactly one, none is set and Raw keeps the value whole.
-type PolicyRouteLabelOperations struct {
-	String  *string
-	Option2 *[]string
-	// Raw is the value where more than one member decodes it; no member is set then.
-	Raw json.RawMessage
-}
-
-// UnmarshalJSON sets the one member the value decodes as.
-func (v *PolicyRouteLabelOperations) UnmarshalJSON(data []byte) error {
-	*v = PolicyRouteLabelOperations{}
-	kind := jsonKind(data)
-	decoded, closed := 0, 0
-	var first, firstClosed func()
-	if kind == "string" {
-		var candidate string
-		if err := json.Unmarshal(data, &candidate); err == nil {
-			set := func() { v.String = &candidate }
-			decoded++
-			if first == nil {
-				first = set
-			}
-		}
-	}
-	if kind == "array" {
-		var candidate []string
-		if err := json.Unmarshal(data, &candidate); err == nil {
-			set := func() { v.Option2 = &candidate }
-			decoded++
-			if first == nil {
-				first = set
-			}
-		}
-	}
-	switch {
-	case decoded == 0:
-		return errorf("PolicyRouteLabelOperations: the value is none of the union's members")
-	case decoded == 1:
-		first()
-		return nil
-	case closed == 1:
-		firstClosed()
-		return nil
-	}
-	*v = PolicyRouteLabelOperations{Raw: append(json.RawMessage(nil), data...)}
-	return nil
-}
-
-// MarshalJSON encodes the one member that is set.
-func (v PolicyRouteLabelOperations) MarshalJSON() ([]byte, error) {
-	var set []any
-	if v.String != nil {
-		set = append(set, v.String)
-	}
-	if v.Option2 != nil {
-		set = append(set, v.Option2)
-	}
-	if len(set) == 0 && v.Raw != nil {
-		return v.Raw, nil
-	}
-	if len(set) != 1 {
-		return nil, errorf("PolicyRouteLabelOperations: %d members are set; a union holds exactly one", len(set))
-	}
-	return json.Marshal(set[0])
-}
-
-// From policy.json#/$defs/routeLabel/properties/tools.
-//
-// A union: exactly one member is set. Where more than one member decodes the value, the one closed member among them is set; where there is not exactly one, none is set and Raw keeps the value whole.
-type PolicyRouteLabelTools struct {
-	String  *string
-	Option2 *[]string
-	// Raw is the value where more than one member decodes it; no member is set then.
-	Raw json.RawMessage
-}
-
-// UnmarshalJSON sets the one member the value decodes as.
-func (v *PolicyRouteLabelTools) UnmarshalJSON(data []byte) error {
-	*v = PolicyRouteLabelTools{}
-	kind := jsonKind(data)
-	decoded, closed := 0, 0
-	var first, firstClosed func()
-	if kind == "string" {
-		var candidate string
-		if err := json.Unmarshal(data, &candidate); err == nil {
-			set := func() { v.String = &candidate }
-			decoded++
-			if first == nil {
-				first = set
-			}
-		}
-	}
-	if kind == "array" {
-		var candidate []string
-		if err := json.Unmarshal(data, &candidate); err == nil {
-			set := func() { v.Option2 = &candidate }
-			decoded++
-			if first == nil {
-				first = set
-			}
-		}
-	}
-	switch {
-	case decoded == 0:
-		return errorf("PolicyRouteLabelTools: the value is none of the union's members")
-	case decoded == 1:
-		first()
-		return nil
-	case closed == 1:
-		firstClosed()
-		return nil
-	}
-	*v = PolicyRouteLabelTools{Raw: append(json.RawMessage(nil), data...)}
-	return nil
-}
-
-// MarshalJSON encodes the one member that is set.
-func (v PolicyRouteLabelTools) MarshalJSON() ([]byte, error) {
-	var set []any
-	if v.String != nil {
-		set = append(set, v.String)
-	}
-	if v.Option2 != nil {
-		set = append(set, v.Option2)
-	}
-	if len(set) == 0 && v.Raw != nil {
-		return v.Raw, nil
-	}
-	if len(set) != 1 {
-		return nil, errorf("PolicyRouteLabelTools: %d members are set; a union holds exactly one", len(set))
-	}
-	return json.Marshal(set[0])
 }
 
 // From policy.json#/$defs/routeSelection.

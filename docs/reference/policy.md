@@ -186,12 +186,12 @@ Closed: a member the schema does not name is refused.
 
 | Member | Required | Type | Description |
 | --- | --- | --- | --- |
-| `route` | yes | enum `direct`, `agent` |  |
-| `tier` |  | string (min length 1, max length 100, pattern `^[^\u0000-\u001f]+$`) |  |
-| `skills` | yes | array of string (min length 1, max length 100, pattern `^[^\u0000-\u001f]+$`) (max items 128) |  |
-| `tools` | yes | one of: const `all` / array of string (min length 1, max length 100, pattern `^[^\u0000-\u001f]+$`) (max items 128) |  |
-| `operations` | yes | one of: const `all` / array of enum `discover`, `read`, `answer`, `check`, `transform`, `evaluate`, `propose`, `act`, `run`, `own-state`, `ask` (max items 128) |  |
-| `planning` | yes | enum `offered`, `withheld` |  |
+| `route` | yes | `$defs/routeSelection/properties/route` |  |
+| `tier` |  | `$defs/routeSelection/properties/tier` |  |
+| `skills` | yes | `$defs/routeSelection/properties/skills` |  |
+| `tools` | yes | `$defs/routeSelection/properties/tools` |  |
+| `operations` | yes | `$defs/routeSelection/properties/operations` |  |
+| `planning` | yes | `$defs/routeSelection/properties/planning` |  |
 | `description` |  | string (min length 1, max length 200, pattern `^[^\u0000-\u001f]+$`) | Host text shown to the classifier with the label's name; never part of a route decision. One line. |
 
 ### `policy.json $defs/routeSelection`
