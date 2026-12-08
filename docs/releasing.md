@@ -91,22 +91,51 @@ rule.
    reachability exceptions and reassess each before release; withdrawal is separate from remediation.
    A standing exception the policy names is held at every commit by the `advisory-exceptions` check.
 4. Merge the pull request.
-5. Run the full mutation table at the merge commit, by dispatch. A push to `main` no longer runs it, and
-   the nightly run is not evidence. Hold other merges until the run has started, because a dispatch runs
-   at whatever `main` names when it starts and cannot be pointed at an older commit:
+5. Give the merge commit its mutation table, while `main` names it. A push to `main` does not run the
+   table; a nightly run or a dispatch on `main` does, and both record evidence. Hold other merges until
+   the run below has started, because a dispatch runs at whatever `main` names when it starts and cannot
+   be pointed at an older commit. There are two routes
+   ([the gate document](ci-evidence.md#the-ancestor-route-400)):
 
-   ```sh
-   git fetch origin
-   gh workflow run mutation.yml --repo Judgment-Pack/judgment-pack-agent --ref main
-   gh run list --repo Judgment-Pack/judgment-pack-agent --workflow mutation.yml \
-     --event workflow_dispatch --commit "$(git rev-parse origin/main)"
-   ```
+   - **The rows since the last table** (#400). Take this route when the newest full table on `main` in
+     the commit's history passed, started within the last 48 hours, and nothing newer than it there failed
+     or is running; and when neither `.github/workflows/mutation-affected.yml` nor
+     `packages/harness/scripts/mutation-check.mjs` changed since its commit. Find that commit (the
+     `headSha` of the newest run listed, whatever its result; it must be an ancestor of the merge
+     commit), then dispatch the rows every change since it can affect:
 
-   The last command must show the run; it can take a few seconds to appear. Its 28 shards run 14 at a
-   time, about two hours in all, and every one of them must pass. Once it has started, `main`
-   may move. Wait until the table and main CI at the commit have both passed, and tag within 48 hours of
-   when each started. A release without this step refuses (`run-missing`), and the release run says this
-   command.
+     ```sh
+     git fetch origin
+     gh run list --repo Judgment-Pack/judgment-pack-agent --workflow mutation.yml --branch main \
+       --limit 5 --json headSha,event,status,conclusion,createdAt
+     git merge-base --is-ancestor <the table's commit> origin/main && echo ancestor
+     gh workflow run mutation-affected.yml --repo Judgment-Pack/judgment-pack-agent --ref main -f base=<the table's commit>
+     gh run list --repo Judgment-Pack/judgment-pack-agent --workflow mutation-affected.yml \
+       --event workflow_dispatch --commit "$(git rev-parse origin/main)"
+     ```
+
+     The run plans once over every change from that commit to the merge commit, with this commit's
+     planner, and runs the rows it chose in parts; with nothing the table covers changed, it chooses no
+     row and passes. Every part must pass. A change to the runner script or to `dev.json`'s Node
+     release chooses the whole table, 28 parts: the full table is no slower then.
+   - **The full table**, otherwise:
+
+     ```sh
+     git fetch origin
+     gh workflow run mutation.yml --repo Judgment-Pack/judgment-pack-agent --ref main
+     gh run list --repo Judgment-Pack/judgment-pack-agent --workflow mutation.yml \
+       --event workflow_dispatch --commit "$(git rev-parse origin/main)"
+     ```
+
+     Its 28 shards run 14 at a time, about two hours in all, and every one of them must pass. A nightly
+     run that lands at the merge commit does as well.
+
+   The last command of each must show the run; it can take a few seconds to appear. Once it has
+   started, `main` may move. Wait until it and main CI at the commit have both passed, and tag within 48
+   hours of when each started (on the first route, the table too). A release with neither refuses: with
+   no table in the commit's history (`ancestor-missing`), or without the rows since the one there
+   (`delta-missing`), and the release run prints the command to run, the table's commit included. How to
+   read every refusal of the table is in [the gate document](ci-evidence.md#what-each-refusal-of-the-table-asks).
 
 ## Tag
 
@@ -143,9 +172,11 @@ Every job works on the commit the run was started for, by its digest, not on the
    link are also required before draft/publication. If a `go/<tag>` tag already exists it must name that same commit, or the
    run is refused: a `go/` tag never points anywhere but at a `v` release commit.
 2. **Verifies trusted exact-source CI evidence.** The devkit's
-   [release evidence gate](ci-evidence.md) (v0.15.0, vendored as `scripts/dev/release_evidence.py`)
+   [release evidence gate](ci-evidence.md) (v0.16.0, vendored as `scripts/dev/release_evidence.py`)
    requires complete successful `contract`, `check`, `go-race-a`, `go-race-b`, `go-race-c` and `go-race-d` jobs and every full mutation shard of
-   trusted main runs at the exact release commit, with the inputs the commit holds: every job on a
+   trusted main runs at the exact release commit, with the inputs the commit holds (or, for the table,
+   every shard of the newest one in the commit's history, with the affected rows since at the commit,
+   [#400](ci-evidence.md#the-ancestor-route-400)): every job on a
    runner that reported the release runner's image name, platform and OS release, whatever its image
    version, with every tool it records at its profile's pin
    ([#332](ci-evidence.md#the-tables-shards-compare-release-os-332),
@@ -188,13 +219,19 @@ fails: release a new version.
 
 The full mutation table runs nightly and by dispatch, not on a push to `main`. A pull request runs
 every row its change can affect (`.github/workflows/mutation-affected.yml`, the `every affected row`
-check; the rule is in `packages/harness/scripts/mutation-check.mjs`), with no cap and no sample. That
-check is not yet release evidence (#400). The release takes every full shard, all 28, of a dispatch run on main at the commit
-([step 5](#prepare-the-release)),
-with `contract`, `check`, `go-race-a`, `go-race-b`, `go-race-c` and `go-race-d`, through the [release evidence gate](ci-evidence.md). It selects the
-newest dispatch attempt on main whatever its result; a newer failed, cancelled or running attempt
-(a nightly run included) refuses, and nothing searches back for an older green one. A nightly run, a
-pull request's sample and a partial re-run cannot qualify. What a nightly run does to a candidate is in
+check; the rule is in `packages/harness/scripts/mutation-check.mjs`), with no cap and no sample. A pull
+request's run is never release evidence. The release takes, with `contract`, `check`, `go-race-a`,
+`go-race-b`, `go-race-c` and `go-race-d`, through the [release evidence gate](ci-evidence.md), either every
+full shard, all 28, of a run on main at the commit, by dispatch or nightly, or (#400) every shard of the
+newest full table in the commit's history together with the affected rows since, dispatched at the commit
+with that table's commit as its base ([step 5](#prepare-the-release)). At the commit it selects the newest
+dispatch or nightly attempt on main whatever its result; a newer failed, cancelled or running attempt
+refuses, and nothing searches back for an older green one. Only where the commit has no table does it look
+in the history, by the same rule; a table at a commit the release does not hold is neither evidence nor a
+block. The affected rows are bound to the release commit, the table's commit and the plan's digest, and
+are taken only while their planner is the one the table ran under
+([the gate document](ci-evidence.md#the-ancestor-route-400)). A pull request's sample and a partial re-run
+cannot qualify. What a nightly run does to a candidate is in
 [the gate document](ci-evidence.md#the-full-table-nightly-and-by-dispatch-299). That every row still applies is the
 `mutation-rows` step of `dev.json`, which the `check` job runs, or, on a push to main, may reuse
 from the merged pull request's run, which the release admits again.
@@ -203,8 +240,8 @@ The age limit is 48 hours. Another OS release or platform under a CI job or a mu
 the release runner's, a tool that is not its pin, changed inputs, stale, missing or unreadable evidence, a missing or
 unexpected runner identity, or tag movement refuses. The bounded
 fresh route is in [the gate document](ci-evidence.md#the-fresh-route): re-run all jobs of the CI push
-run or the table's dispatch run at the commit (or dispatch the workflow on main while main names the
-commit), then re-run the release's failed jobs once. A tool that is not its pin is not on that route:
+run, the table's run or the affected-rows run at the commit (or dispatch the workflow on main while main
+names the commit), then re-run the release's failed jobs once. A tool that is not its pin is not on that route:
 a re-run installs the same tool again, so fix it on main and release a new version. Fresh advisory evidence and review and approved scoped exception
 decisions remain required; the optional audit's CI skip proves nothing about current advisories.
 Actual-tag upgrade, packaging, approval, publication and paired Go-tag gates stay in force.

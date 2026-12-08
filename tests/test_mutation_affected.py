@@ -472,14 +472,18 @@ class Workflow(unittest.TestCase):
     def setUpClass(cls):
         cls.text = WORKFLOW.read_text(encoding='utf-8')
 
-    def test_every_pull_request_runs_it_and_nothing_else_does(self):
+    def test_every_pull_request_runs_it_and_a_dispatch_with_a_base_and_nothing_else_does(self):
         triggers = self.text[self.text.index('\non:\n'):self.text.index('\npermissions:')]
-        self.assertEqual(re.findall(r'^  ([a-z_]+):', triggers, re.M), ['pull_request'])
+        self.assertEqual(re.findall(r'^  ([a-z_]+):', triggers, re.M), ['pull_request', 'workflow_dispatch'])
         self.assertNotIn('paths', triggers)
+        # A release's rows since its table (agent#400, part 2): the dispatch names the table's commit.
+        self.assertIn('  workflow_dispatch:\n    inputs:\n      base:\n', triggers)
+        self.assertEqual(re.findall(r'^        (required|type): (.*)$', triggers, re.M), [('required', 'true'), ('type', 'string')])
         self.assertIn('permissions:\n  contents: read\n', self.text)
-        # A newer push to the pull request replaces the run before it. The group's expression is not spelled out
-        # here: no source a check runs names the ref (test_release_evidence.py).
-        self.assertRegex(self.text, r'\nconcurrency:\n  group: mutation-affected-\$\{\{ [a-z_.]+ \}\}\n  cancel-in-progress: true\n')
+        # A newer push to the pull request replaces the run before it; nothing cancels a dispatch. The group's
+        # expression is held in test_release_evidence.py: no source a check runs names the ref.
+        self.assertRegex(self.text, r"\nconcurrency:\n  group: mutation-affected-\$\{\{ [^\n]+ \}\}\n"
+                                    r"  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\n")
 
     def test_the_jobs_are_the_plan_the_parts_and_one_gate(self):
         jobs = self.text[self.text.index('\njobs:\n'):]
@@ -553,6 +557,7 @@ class WorkflowSteps(Fixture):
         room = Path(tempfile.mkdtemp(prefix='runner-', dir=self.directory.name))
         output, summary = room / 'output', room / 'summary'
         output.write_text('', encoding='utf-8')
+        env = dict({'EVENT': 'pull_request', 'BASE_INPUT': ''}, **env)
         environment = dict(os.environ, PATH='%s%s%s' % (Path(NODE).parent, os.pathsep, os.environ['PATH']),
                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=str(room), **env)
         script = step_script(job_block(WORKFLOW.read_text(encoding='utf-8'), job_id), name)
@@ -606,6 +611,76 @@ class WorkflowSteps(Fixture):
                 # It stopped before the part's rows: nothing was chosen or run.
                 self.assertNotIn('row chosen', done.stdout)
                 self.assertNotIn('rows chosen', done.stdout)
+
+
+class DispatchSteps(Fixture):
+    """The same steps on a dispatch (agent#400, part 2): a release commit with several changes since the
+    commit of its table, which the dispatch names as its base."""
+
+    run_step = WorkflowSteps.run_step
+
+    def release(self):
+        """Two changes merged one after the other since the table's commit: (the table's commit, the release)."""
+        table = git(self.root, 'rev-parse', 'HEAD').strip()
+        for changed in (H + 'big.ts', 'README.md'):
+            self.append(changed)
+            git(self.root, 'commit', '-qam', 'change ' + changed)
+        return table, git(self.root, 'rev-parse', 'HEAD').strip()
+
+    def test_the_plan_compares_the_commit_with_the_dispatched_base_over_every_change_since(self):
+        table, _ = self.release()
+        done, outputs = self.run_step('plan', 'Plan the rows and their parts', EVENT='workflow_dispatch', BASE_INPUT=table)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(outputs['base'], table)
+        # Planned once over the range: the first change's rows, though the last commit changed only README.md.
+        self.assertIn('chosen: 21 rows, its file big.ts changed\n', done.stdout)
+        self.assertGreater(int(outputs['parts']), 0)
+        self.assertRegex(outputs['digest'], r'^[0-9a-f]{64}$')
+
+    def test_a_range_that_changes_no_row_plans_no_part(self):
+        table = git(self.root, 'rev-parse', 'HEAD').strip()
+        self.append('README.md')
+        git(self.root, 'commit', '-qam', 'docs only')
+        done, outputs = self.run_step('plan', 'Plan the rows and their parts', EVENT='workflow_dispatch', BASE_INPUT=table)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual((outputs['parts'], outputs['matrix']), ('0', '[]'))
+
+    def test_the_plan_refuses_a_base_that_is_not_a_commit_id_or_not_an_ancestor(self):
+        table, release = self.release()
+        git(self.root, 'checkout', '-qb', 'side', table)
+        self.append(H + 'big.ts')
+        git(self.root, 'commit', '-qam', 'beside')
+        side = git(self.root, 'rev-parse', 'HEAD').strip()
+        git(self.root, 'checkout', '-q', release)
+        for base, message in ((table[:12], 'the base is not a full commit id'), ('main', 'the base is not a full commit id'),
+                              ('', 'the base is not a full commit id'), (side, 'the base is not an ancestor of this commit'),
+                              (release, 'the base is not an ancestor of this commit'),
+                              ('0' * 40, 'the base is not an ancestor of this commit')):
+            with self.subTest(base=base):
+                done, outputs = self.run_step('plan', 'Plan the rows and their parts', EVENT='workflow_dispatch', BASE_INPUT=base)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn('::error::' + message, done.stdout)
+                self.assertEqual(outputs, {})
+
+    def test_a_part_refuses_a_base_that_is_not_the_dispatched_one_or_another_plan(self):
+        table, release = self.release()
+        _, outputs = self.run_step('plan', 'Plan the rows and their parts', EVENT='workflow_dispatch', BASE_INPUT=table)
+        parent = git(self.root, 'rev-parse', 'HEAD^1').strip()
+        for env, message in (({'BASE_INPUT': table, 'BASE': parent, 'DIGEST': outputs['digest']}, "this part's base is not the plan's"),
+                             ({'BASE_INPUT': parent, 'BASE': table, 'DIGEST': outputs['digest']}, "this part's base is not the plan's"),
+                             ({'BASE_INPUT': table, 'BASE': table, 'DIGEST': '0' * 64}, "this part's plan is not the plan job's")):
+            with self.subTest(message=message, env=env):
+                done, _ = self.run_step('rows', 'The rows of this part', EVENT='workflow_dispatch', PART='1',
+                                        PARTS=outputs['parts'], **env)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn('::error::' + message, done.stdout)
+                self.assertNotIn('row chosen', done.stdout)
+                self.assertNotIn('rows chosen', done.stdout)
+        # The dispatched base and the plan job's plan pass both guards, on to the rows, which need the test
+        # runner the fixture does not have.
+        done, _ = self.run_step('rows', 'The rows of this part', EVENT='workflow_dispatch', PART='1', PARTS=outputs['parts'],
+                                BASE_INPUT=table, BASE=table, DIGEST=outputs['digest'])
+        self.assertNotIn('::error::', done.stdout)
 
 
 if __name__ == '__main__':

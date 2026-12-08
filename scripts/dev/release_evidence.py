@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# from judgment-pack-devkit v0.15.0 (lib/release_evidence.py)
+# from judgment-pack-devkit v0.16.0 (lib/release_evidence.py)
 """release_evidence.py capture|verify|reuse: reuse the CI evidence main produced at the release commit.
 
 capture  Runs in a CI job on the trusted branch, after the job's checks. Writes evidence.json for
@@ -28,6 +28,12 @@ reuse    Where a workflow configures pull_request_reuse, runs in a CI job on a p
          the merged pull request's newest run already covers (reuse), or none (fresh). Capture on
          the pull request records that evidence; capture on the branch records what was reused, and
          verify admits it again at the release. Tree equality alone never qualifies a result.
+
+Where a workflow configures an ancestor route and has no applicable run at the release commit, verify
+takes the newest run in the commit's history instead (a full table at an ancestor, within the age
+limit) together with a delta run at the release commit: a dispatch of the route's delta workflow,
+planned from that ancestor by the release commit's own planner, every part of the plan passed. capture
+--delta-* records a delta run's plan and parts.
 """
 import argparse
 import datetime as dt
@@ -46,7 +52,9 @@ import zlib
 
 SCHEMA = 2
 MAX_AGE_HOURS = 48
-EVENTS = ('push', 'workflow_dispatch')
+# A scheduled run is the trusted branch's too: it runs the default branch's workflow at its tip, and
+# nothing outside the repository starts it.
+EVENTS = ('push', 'workflow_dispatch', 'schedule')
 # Runs of these events are neither evidence nor part of the newer-attempt scan.
 OUTSIDE_EVENT_PREFIX = 'pull_request'
 OUTSIDE_EVENTS = ('merge_group',)
@@ -124,6 +132,15 @@ ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}')
 REUSED = ('pull_request', 'head', 'merge', 'base', 'tree', 'run_id', 'attempt', 'job_id', 'artifact',
           'checks')
 PLAN_SCHEMA = 1
+# The ancestor route (docs/ci-evidence.md#the-ancestor-route). GitHub re-runs a workflow run up to 30
+# days after it was created, so a run created before that window has no attempt that started since:
+# the history scan lists the runs created in it.
+RERUN_DAYS = 30
+# A delta run is dispatched on the trusted branch, with its base as the input of this name.
+DELTA_EVENT = 'workflow_dispatch'
+DELTA_INPUT = 'base'
+DELTA_FIELDS = ('base', 'plan', 'parts', 'part')
+PART = re.compile(r'([1-9][0-9]*)/([1-9][0-9]*)')
 
 
 class Refusal(Exception):
@@ -336,7 +353,8 @@ def check_config(config):
     named(config['workflows'], 'config.workflows')
     for key, workflow in config['workflows'].items():
         where = 'config.workflows.' + key
-        fields(workflow, where, ['path', 'name', 'events', 'jobs'], ['skipped_jobs', 'pull_request_reuse'])
+        fields(workflow, where, ['path', 'name', 'events', 'jobs'],
+               ['skipped_jobs', 'pull_request_reuse', 'ancestor'])
         path(workflow['path'], where + '.path', WORKFLOW_PATH)
         text(workflow['name'], where + '.name')
         texts(workflow['events'], where + '.events', empty=False)
@@ -368,9 +386,64 @@ def check_config(config):
                 fail(at + '.optional_skips', 'every optional skip names a check of the job')
             if type(spec.get('setup', False)) is not bool:
                 fail(at + '.setup', 'true or false is required')
+            # A workflow with an ancestor route is a table: its jobs record no check, and their
+            # evidence is never the release runner's to run again.
+            if 'ancestor' in workflow and (spec['checks'] != [] or
+                                           config['profiles'][spec['profile']]['compare'] == 'release-runner'):
+                fail(at, 'a job of a workflow with an ancestor route records no checks and compares pins or '
+                         'release-os')
             names.append(spec['name'])
         if len(names) != len(set(names)):
             fail(where, 'a job name is repeated')
+        route = workflow.get('ancestor')
+        if route is not None:
+            at = where + '.ancestor'
+            fields(route, at, ['delta', 'path', 'name', 'planner', 'plan_job', 'part_jobs', 'result_job'])
+            if 'pull_request_reuse' in workflow:
+                fail(at, 'a workflow with pull_request_reuse has no ancestor route')
+            text(route['delta'], at + '.delta', KEY)
+            path(route['path'], at + '.path', WORKFLOW_PATH)
+            text(route['name'], at + '.name')
+            texts(route['planner'], at + '.planner', empty=False)
+            for index, item in enumerate(route['planner']):
+                path(item, '%s.planner[%d]' % (at, index))
+            if route['path'] not in route['planner']:
+                fail(at + '.planner', 'the delta workflow plans the delta: it is a planner path')
+            for member in ('plan_job', 'part_jobs'):
+                job = route[member]
+                fields(job, '%s.%s' % (at, member), ['name', 'job_id', 'labels', 'profile'])
+                text(job['name'], '%s.%s.name' % (at, member))
+                text(job['job_id'], '%s.%s.job_id' % (at, member), KEY)
+                texts(job['labels'], '%s.%s.labels' % (at, member), empty=False)
+                if job['profile'] not in config['profiles']:
+                    fail('%s.%s.profile' % (at, member), 'names no profile')
+                if config['profiles'][job['profile']]['compare'] == 'release-runner':
+                    fail('%s.%s.profile' % (at, member), 'the ancestor route compares pins or release-os')
+            template = route['part_jobs']['name']
+            if (template.count('{part}'), template.count('{parts}'), template.count('{'), template.count('}')) != (1, 1, 2, 2):
+                fail(at + '.part_jobs.name', 'one {part} and one {parts} are required, and no other brace')
+            text(route['result_job'], at + '.result_job')
+            fixed = [route['plan_job']['name'], route['result_job']]
+            if len(set(fixed)) != 2 or any(part_pattern(template).fullmatch(name) for name in fixed):
+                fail(at, 'the plan job, the result job and the parts need names of their own')
+    routed = [workflow['ancestor'] for workflow in config['workflows'].values() if 'ancestor' in workflow]
+    keys, paths = [route['delta'] for route in routed], [route['path'] for route in routed]
+    if len(set(keys)) != len(keys) or set(keys) & set(config['workflows']):
+        fail('config.workflows', 'a delta key is repeated, or is a workflow key')
+    if len(set(paths)) != len(paths) or set(paths) & {workflow['path'] for workflow in config['workflows'].values()}:
+        fail('config.workflows', 'a delta workflow is repeated, or is a configured workflow')
+
+
+def part_pattern(template):
+    """The names a delta's part jobs take: the template, each of {part} and {parts} a number."""
+    pattern = re.escape(template)
+    for name in ('{parts}', '{part}'):
+        pattern = pattern.replace(re.escape(name), '[0-9]+')
+    return re.compile(pattern)
+
+
+def part_name(route, part, parts):
+    return route['part_jobs']['name'].replace('{parts}', str(parts)).replace('{part}', str(part))
 
 
 def tag_grammar(config):
@@ -429,11 +502,32 @@ def source_context(config_path):
     # identified by its git object id at the commit.
     paths = sorted(set(config['inputs']) | {config_path, 'dev.json', helper} |
                    {workflow['path'] for workflow in config['workflows'].values()} |
+                   {route['path'] for _, route in routes(config)} |
                    ({config['identity']['manifest']} if 'identity' in config else set()))
-    ids = git('rev-parse', *[sha + ':' + path for path in paths], code='input-missing').decode().split()
-    need(len(ids) == len(paths) and all(OBJECT_ID.fullmatch(oid) for oid in ids), 'input-missing')
     return config, {'schema': SCHEMA, 'repository': config['repository'],
-                    'repository_id': repository_id, 'source': sha, 'inputs': dict(zip(paths, ids))}
+                    'repository_id': repository_id, 'source': sha, 'inputs': inputs_at(paths, sha, 'input-missing')}
+
+
+def inputs_at(paths, sha, code):
+    """The git object id of each path at the commit; a path the commit does not hold refuses with code."""
+    ids = git('rev-parse', *[sha + ':' + path for path in paths], code=code).decode().split()
+    need(len(ids) == len(paths) and all(OBJECT_ID.fullmatch(oid) for oid in ids), code)
+    return dict(zip(paths, ids))
+
+
+def routes(config):
+    """Each workflow key with an ancestor route, and its route."""
+    return [(key, workflow['ancestor']) for key, workflow in config['workflows'].items() if 'ancestor' in workflow]
+
+
+def delta_route(config, delta_key):
+    """The ancestor route whose delta key this is, or None."""
+    return next((route for _, route in routes(config) if route['delta'] == delta_key), None)
+
+
+def delta_workflow(route):
+    """A route's delta workflow, in the shape of a configured workflow, as select() reads one."""
+    return {'path': route['path'], 'name': route['name'], 'events': [DELTA_EVENT]}
 
 
 # --- the runner identity manifest ----------------------------------------------------------------
@@ -540,11 +634,12 @@ def actions_of(sha, path):
     return sorted(workflow_actions(sha, path, set()))
 
 
-def identity_context(config, sha):
+def identity_context(config, sha, deltas=True):
     """The identity policy at the commit: the manifest, held to the digest the configuration pins,
     its record, each profile's variant (the profile's platform is the variant's, and under
     "release-os" one with an OS-release file), and the actions each configured workflow names,
-    every one pinned."""
+    every one pinned; with deltas, each ancestor route's delta workflow's too, under its delta key (not
+    at an ancestor, which is read for its table alone)."""
     setting = config['identity']
     raw = git('show', sha + ':' + setting['manifest'], code='identity-config')
     need(digest(raw) == setting['sha256'], 'identity-config',
@@ -564,8 +659,10 @@ def identity_context(config, sha):
     return {'record': {'manifest': setting['manifest'], 'sha256': setting['sha256'],
                        'revision': manifest['revision'], 'kind': manifest['identity']},
             'variants': manifest['variants'],
-            'actions': {key: actions_of(sha, workflow['path'])
-                        for key, workflow in config['workflows'].items()}}
+            'actions': dict({key: actions_of(sha, workflow['path'])
+                             for key, workflow in config['workflows'].items()},
+                            **{route['delta']: actions_of(sha, route['path'])
+                               for _, route in (routes(config) if deltas else [])})}
 
 
 def release_workflow_actions(source):
@@ -844,6 +941,53 @@ def capture(config, source, workflow_key, job_key, logs, plan_path=None):
                     runtime_identity, results, identity, ref, extra)
 
 
+def capture_delta(config, source, delta_key, job, base, plan_path, parts=None, part=None):
+    """The evidence of a delta run's job: its plan job (job "plan", with the number of parts) or one
+    of its parts (job "part", part "<k>/<n>"), in a workflow_dispatch run of the route's delta workflow
+    on the trusted branch at the commit. It records no check: the base the run was dispatched with,
+    which must be an ancestor of the commit and not the commit, the SHA-256 of the plan file the job
+    holds, the number of parts and its own part."""
+    route = delta_route(config, delta_key)
+    need(route is not None, 'capture-job', 'no delta %s' % delta_key)
+    need(job in ('plan', 'part'), 'capture-job', 'a delta job is plan or part, not %s' % job)
+    spec = route['plan_job' if job == 'plan' else 'part_jobs']
+    ref = 'refs/heads/' + config['branch']
+    need(os.environ.get('GITHUB_EVENT_NAME') == DELTA_EVENT, 'capture-event', 'a delta run is a dispatch')
+    need(os.environ.get('GITHUB_REF') == ref, 'capture-ref')
+    need(os.environ.get('GITHUB_JOB') == spec['job_id'], 'capture-job')
+    need(os.environ.get('GITHUB_WORKFLOW_REF') == '%s/%s@%s' % (source['repository'], route['path'], ref) and
+         os.environ.get('GITHUB_WORKFLOW_SHA') == source['source'], 'capture-workflow')
+    run_id, attempt = int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT'])
+    need(positive(run_id) and positive(attempt), 'capture-run')
+    # The base is the dispatch's own input, read from the event, not a value a step passed on alone.
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+    dispatched = (event.get('inputs') or {}).get(DELTA_INPUT)
+    need(isinstance(base, str) and SHA.fullmatch(base) and base == dispatched, 'capture-delta',
+         'the base is not the commit the run was dispatched with')
+    need(base != source['source'] and is_ancestor(base, source['source']), 'capture-delta',
+         'the base %s is not an ancestor of %s' % (base, source['source']))
+    if job == 'plan':
+        need(part is None and type(parts) is int and parts >= 0, 'capture-delta',
+             'the plan job records the number of parts and no part')
+        job_key, number = 'plan', None
+    else:
+        matched = PART.fullmatch(part or '')
+        need(parts is None and matched and int(matched.group(1)) <= int(matched.group(2)), 'capture-delta',
+             'a part records <k>/<n>, k from 1 to n')
+        number, parts = int(matched.group(1)), int(matched.group(2))
+        job_key = 'part-%d' % number
+    need(isinstance(plan_path, str) and plan_path, 'capture-delta', 'no plan file')
+    plan = digest(Path(plan_path).read_bytes())
+    profile = config['profiles'][spec['profile']]
+    identity, variant = None, None
+    if 'identity' in config:
+        context = identity_context(config, source['source'])
+        identity, variant = job_identity(context, profile, delta_key), context['variants'][profile['variant']]
+    return evidence(source, delta_key, route, job_key, run_id, attempt, DELTA_EVENT, config['branch'],
+                    runtime(profile, variant), {}, identity, ref,
+                    {'delta': {'base': base, 'plan': plan, 'parts': parts, 'part': number}})
+
+
 # --- the release's verification -----------------------------------------------------------------
 
 def run_identity(run, source, workflow, workflow_id, branch):
@@ -939,12 +1083,53 @@ def check_jobs(jobs, run, workflow, branch):
         job = by_name[spec['name']]
         need(job['conclusion'] != 'skipped', 'job-skipped', spec['name'])
         need(job['conclusion'] == 'success', 'job-result', '%s: %s' % (spec['name'], job['conclusion']))
-        need(job['labels'] == spec['labels'] and
-             (job['runner_group_id'], job['runner_group_name']) == HOSTED, 'job-runner', spec['name'])
+        # The runner group is held where the job ran (execution, below): a job a re-run of failed
+        # jobs did not run again is listed in the newer attempt without one.
+        need(job['labels'] == spec['labels'], 'job-runner', spec['name'])
     for name in workflow.get('skipped_jobs', []):
         need(by_name[name]['conclusion'] == 'skipped', 'job-not-skipped',
              '%s: %s' % (name, by_name[name]['conclusion']))
     return by_name
+
+
+def execution(api, run, workflow, branch, key, job_key, job, artifacts, earlier):
+    """The attempt of the run in which a job last ran, and that attempt's record of the job.
+
+    A re-run of failed jobs is a new attempt that runs the failed jobs and their dependents only.
+    Its job listing holds every job: one it did not run again under a new id, the new attempt's
+    number and no runner group, with the times, steps and runner of the attempt it last ran in,
+    which keeps its evidence. So a job's evidence is the newest attempt's artifact of it, or, when
+    that attempt has none, the artifact of the newest earlier attempt that has one: taken only when
+    that attempt is this run's, at its commit and completed, and its own listing records the job as
+    run and succeeded there, with the very times and runner the newest attempt reports for it, so
+    that it ran in no attempt since. Anything else refuses. `earlier` caches each earlier attempt
+    read: its record and its jobs."""
+    newest = run['run_attempt']
+    names = {artifact['name'] for artifact in artifacts}
+    attempt = next((number for number in range(newest, 0, -1)
+                    if 'ci-evidence-%s-%s-%d' % (key, job_key, number) in names), newest)
+    if attempt == newest:
+        return attempt, job
+    if attempt not in earlier:
+        record = api.get('actions/runs/%d/attempts/%d' % (run['id'], attempt))
+        need((record['id'], record['run_attempt'], record['head_sha'], record['status']) ==
+             (run['id'], attempt, run['head_sha'], 'completed'), 'attempt-identity',
+             'run %d attempt %d' % (run['id'], attempt))
+        listed = api.pages('actions/runs/%d/attempts/%d/jobs' % (run['id'], attempt), 'jobs')
+        need(len({row['name'] for row in listed}) == len(listed), 'job-coverage',
+             'a job name is repeated in attempt %d' % attempt)
+        earlier[attempt] = (record, {row['name']: row for row in listed})
+    ran = earlier[attempt][1].get(job['name'])
+    need(ran is not None, 'job-coverage', '%s is not in attempt %d' % (job['name'], attempt))
+    need(ran['run_id'] == run['id'] and ran['run_attempt'] == attempt and
+         ran['head_sha'] == run['head_sha'] and ran['head_branch'] == branch and
+         ran['workflow_name'] == workflow['name'] and ran['labels'] == job['labels'], 'job-identity',
+         '%s in attempt %d' % (job['name'], attempt))
+    need(ran['status'] == 'completed' and ran['conclusion'] == 'success', 'job-result',
+         '%s in attempt %d: %s' % (job['name'], attempt, ran['conclusion']))
+    need(all(ran[field] == job[field] for field in ('started_at', 'completed_at', 'runner_id', 'runner_name')),
+         'job-execution', '%s: attempt %d did not carry the run of attempt %d' % (job['name'], newest, attempt))
+    return attempt, ran
 
 
 def nesting_within(data, limit):
@@ -1376,13 +1561,16 @@ def verify_workflow(api, config, source, key, now, here, trail, drift, identity=
     by_name = check_jobs(jobs, run, workflow, branch)
     artifacts = api.pages('actions/runs/%d/artifacts' % run['id'], 'artifacts')
     trail['jobs'] = {}
+    earlier = {}
     for job_key, spec in workflow['jobs'].items():
         job = by_name[spec['name']]
-        name = 'ci-evidence-%s-%s-%d' % (key, job_key, run['run_attempt'])
+        attempt, ran = execution(api, run, workflow, branch, key, job_key, job, artifacts, earlier)
+        name = 'ci-evidence-%s-%s-%d' % (key, job_key, attempt)
         matching = [artifact for artifact in artifacts if artifact['name'] == name]
         need(len(matching) == 1, 'artifact-coverage', '%d artifacts named %s' % (len(matching), name))
-        payload = read_artifact(api, matching[0], run, job)
-        expected = evidence(source, key, workflow, job_key, run['id'], run['run_attempt'], run['event'],
+        need((ran['runner_group_id'], ran['runner_group_name']) == HOSTED, 'job-runner', spec['name'])
+        payload = read_artifact(api, matching[0], run, ran)
+        expected = evidence(source, key, workflow, job_key, run['id'], attempt, run['event'],
                             branch, payload.get('runtime'), payload.get('coverage'),
                             payload.get('identity') if identity else None, None,
                             {'environment': payload.get('environment'), 'reused': payload.get('reused')}
@@ -1420,7 +1608,8 @@ def verify_workflow(api, config, source, key, now, here, trail, drift, identity=
         if differs:
             drift.append((differs[0], dict(workflow=key, job=job_key, **differs[1])))
         trail['jobs'][job_key] = {
-            'name': spec['name'], 'job_id': job['id'], 'result': job['conclusion'],
+            'name': spec['name'], 'job_id': job['id'], 'attempt': attempt, 'ran_job_id': ran['id'],
+            'result': job['conclusion'],
             'labels': job['labels'], 'started_at': job['started_at'],
             'completed_at': job['completed_at'],
             'artifact': {'id': matching[0]['id'], 'name': name, 'digest': matching[0]['digest']},
@@ -1429,6 +1618,16 @@ def verify_workflow(api, config, source, key, now, here, trail, drift, identity=
             trail['jobs'][job_key]['reused'] = reused_trail
     trail['skipped_jobs'] = {name: by_name[name]['conclusion']
                              for name in workflow.get('skipped_jobs', [])}
+    # The age is the oldest evidence's: the start of the earliest attempt any of it was taken from.
+    # Each job's own start bounds it too, whatever an attempt's record says of the attempt's start.
+    oldest = min([run['run_started_at']] + [record['run_started_at'] for record, _ in earlier.values()] +
+                 [value['started_at'] for value in trail['jobs'].values()], key=timestamp)
+    age = (now - timestamp(oldest)).total_seconds()
+    need(0 <= age <= config['max_age_hours'] * 3600, 'run-age',
+         'run %d: evidence of an attempt started %.1f hours ago; the limit is %d' % (
+             run['id'], age / 3600, config['max_age_hours']))
+    trail['age_hours'] = round(age / 3600, 2)
+    trail['evidence_attempts'] = sorted({value['attempt'] for value in trail['jobs'].values()})
 
     # The attempt read is still the run's latest, and the run still the newest applicable one.
     fields = ('id', 'run_attempt', 'status', 'conclusion', 'run_started_at', 'updated_at')
@@ -1439,6 +1638,246 @@ def verify_workflow(api, config, source, key, now, here, trail, drift, identity=
     need(selection(latest) == selection(run), 'latest-changed', 'run %d attempt %d' % (
         latest['id'], latest['run_attempt']))
     return resolved['id'], run
+
+
+# --- the ancestor route ------------------------------------------------------------------------
+
+def git_status(*args):
+    try:
+        return subprocess.run(['git', *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=45, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refusal('git-unavailable', 'git did not run') from error
+
+
+def history_complete():
+    """The checkout holds the release commit's whole history: a shallow one cannot tell an ancestor."""
+    shallow = git('rev-parse', '--is-shallow-repository', code='ancestor-history').decode().strip()
+    need(shallow == 'false', 'ancestor-history',
+         'the checkout of the release commit is shallow: check it out with its history (fetch-depth: 0)')
+
+
+def is_ancestor(sha, of):
+    """Whether the commit sha is the commit of or on its first-parent line: a commit the trusted branch
+    itself passed through. A commit reached only through a merge's other parent is not one, though git
+    calls it an ancestor: a run on the branch at such a commit (a tag named like the branch, say) tested
+    code the branch never held. A commit this checkout does not hold is neither: the checkout holds the
+    whole history of the commit it is at (history_complete)."""
+    need(isinstance(sha, str) and SHA.fullmatch(sha) and SHA.fullmatch(of), 'ancestor-history',
+         'not a commit id: %r' % (sha,))
+    if git_status('cat-file', '-e', sha + '^{commit}') != 0:
+        return False
+    code = git_status('merge-base', '--is-ancestor', sha, of)
+    need(code in (0, 1), 'ancestor-history', 'git merge-base --is-ancestor exited %d' % code)
+    if code != 0:
+        return False
+    try:
+        line = subprocess.run(['git', 'rev-list', '--first-parent', of], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=False,
+                              text=True)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refusal('git-unavailable', 'git did not run') from error
+    need(line.returncode == 0, 'ancestor-history', 'git rev-list --first-parent exited %d' % line.returncode)
+    return sha in line.stdout.split()
+
+
+def history_select(api, source, workflow, workflow_id, branch, now, trail=None):
+    """select() over the commit's history instead of the commit: the workflow's runs on the trusted
+    branch created in the re-run window, at the commit or one of its ancestors. An applicable one is
+    evidence; every one not of a pull request or merge queue event takes part in the scan: none may be
+    unfinished, the selected run is the applicable one whose latest attempt started last, whatever its
+    result, and none whose latest attempt started after it may have failed. A run at a commit outside
+    the history tests code the release does not hold: it is neither evidence nor a block."""
+    since = (now - dt.timedelta(days=RERUN_DAYS)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    runs = api.pages('actions/workflows/%d/runs?branch=%s&created=%s' % (
+        workflow_id, quote(branch, safe=''), quote('>=' + since, safe=':')), 'workflow_runs')
+    on_branch = [run for run in runs if run.get('head_branch') == branch]
+    inside = {}
+    for run in on_branch:
+        if run.get('head_sha') not in inside:
+            inside[run.get('head_sha')] = is_ancestor(run.get('head_sha'), source['source'])
+    history = [run for run in on_branch if inside[run['head_sha']]]
+    applicable = [run for run in history if run.get('event') in workflow['events']]
+    if trail is not None:
+        trail.update(created_since=since, runs_listed=len(runs), runs_in_history=len(history),
+                     applicable=len(applicable),
+                     commits_outside_history=sorted(sha for sha, held in inside.items() if not held))
+    need(applicable, 'ancestor-missing', 'no %s run of %s at %s or at an ancestor of it, of the runs on %s '
+         'created since %s' % ('/'.join(workflow['events']), workflow['path'], source['source'], branch, since))
+    for run in applicable:
+        run_identity(run, dict(source, source=run['head_sha']), workflow, workflow_id, branch)
+    scanned = [run for run in history if not str(run.get('event')).startswith(OUTSIDE_EVENT_PREFIX) and
+               run.get('event') not in OUTSIDE_EVENTS and
+               (run.get('head_repository') or {}).get('id') == source['repository_id']]
+    unfinished = [run['id'] for run in scanned if run['status'] != 'completed']
+    need(not unfinished, 'run-unfinished', 'runs %s of %s in the history of %s have not completed' % (
+        unfinished, workflow['path'], source['source']))
+    chosen = max(applicable, key=attempt_order)
+    newer = ['%s (%s, %s)' % (run['id'], run['event'], run['conclusion']) for run in scanned
+             if attempt_order(run) > attempt_order(chosen) and run['conclusion'] != 'success']
+    need(not newer, 'run-newer-failed', 'runs %s started after run %s and did not succeed' % (newer, chosen['id']))
+    return chosen
+
+
+def verify_ancestor(api, config, source, key, now, here, trail, drift, identity, refused):
+    """The ancestor route of a workflow with no applicable run at the release commit (refused, the
+    run-missing refusal there): the newest run in the commit's history, verified at its own commit as
+    verify_workflow verifies a run at the release commit, under the release commit's configuration; a
+    planner unchanged since that commit; and the delta run at the release commit, planned from it."""
+    workflow, branch = config['workflows'][key], config['branch']
+    route = workflow['ancestor']
+    trail.update(route='ancestor', release_commit=refusal_of(refused), history={})
+    history_complete()
+    resolved = resolve_workflow(api, workflow)
+    chosen = history_select(api, source, workflow, resolved['id'], branch, now, trail['history'])
+    ancestor = chosen['head_sha']
+    trail['ancestor'] = ancestor
+    # The plan is the release commit's planner's, which must be the one the ancestor's table ran
+    # under: a change to it is planned by what it changed, so the full table at the commit is due.
+    planner = sorted(route['planner'])
+    before = inputs_at(planner, ancestor, 'ancestor-planner-changed')
+    after = inputs_at(planner, source['source'], 'ancestor-planner-changed')
+    changed = [name for name in planner if before[name] != after[name]]
+    need(not changed, 'ancestor-planner-changed', '%s changed between the ancestor %s and %s' % (
+        changed, ancestor, source['source']))
+    trail['planner'] = after
+    # The ancestor's evidence names the ancestor and its inputs; its image identity is the policy's at
+    # that commit, held to the release commit's configuration.
+    at = dict(source, source=ancestor, inputs=inputs_at(sorted(source['inputs']), ancestor, 'input-identity'))
+    held = None
+    if identity:
+        held = {'context': identity_context(config, ancestor, deltas=False), 'groups': identity['groups']}
+    workflow_id, run = verify_workflow(api, config, at, key, now, here, trail, drift, held)
+    need(selection(run) == selection(chosen), 'latest-changed', 'run %d attempt %d' % (run['id'], run['run_attempt']))
+    trail['delta'] = {}
+    try:
+        delta = verify_delta(api, config, source, key, now, here, trail['delta'], drift, identity, ancestor)
+    except Refusal as error:
+        raise Refusal(error.code, 'the delta run of %s: %s' % (route['path'], error.detail)) from error
+    return workflow_id, run, delta
+
+
+def verify_delta(api, config, source, key, now, here, trail, drift, identity, ancestor):
+    """The delta run at the release commit: the newest workflow_dispatch run on the trusted branch of
+    the route's delta workflow there, passed and within the age limit; its plan job's evidence planned
+    from the ancestor; a part job for each part that plan names and no other; the result job passed;
+    and each part's evidence of the same base and plan, and of its own part."""
+    route, branch = config['workflows'][key]['ancestor'], config['branch']
+    delta = delta_workflow(route)
+    resolved = resolve_workflow(api, delta)
+    trail.update(workflow_id=resolved['id'], path=delta['path'], name=delta['name'], events=delta['events'],
+                 base=ancestor)
+    try:
+        chosen = select(api, source, delta, resolved['id'], branch, trail)
+    except Refusal as error:
+        need(error.code != 'run-missing', 'delta-missing', 'no %s run at %s: dispatch it on %s with %s %s' % (
+            DELTA_EVENT, source['source'], branch, DELTA_INPUT, ancestor))
+        raise
+    trail.update(run_id=chosen['id'], attempt=chosen['run_attempt'], event=chosen['event'],
+                 status=chosen['status'], conclusion=chosen['conclusion'], run_started_at=chosen['run_started_at'])
+    run = api.get('actions/runs/%d' % chosen['id'])
+    run_identity(run, source, delta, resolved['id'], branch)
+    need((run['id'], run['run_attempt']) == (chosen['id'], chosen['run_attempt']), 'run-race')
+    need(run['status'] == 'completed' and run['conclusion'] == 'success', 'run-result',
+         'run %d attempt %d: %s %s' % (run['id'], run['run_attempt'], run['status'], run['conclusion']))
+    jobs = api.pages('actions/runs/%d/attempts/%d/jobs' % (run['id'], run['run_attempt']), 'jobs')
+    names = [job['name'] for job in jobs]
+    need(len(names) == len(set(names)), 'job-coverage', 'a job name is repeated')
+    for job in jobs:
+        need(job['run_id'] == run['id'] and job['run_attempt'] == run['run_attempt'] and
+             job['head_sha'] == run['head_sha'] and job['head_branch'] == branch and
+             job['workflow_name'] == delta['name'], 'job-identity', job['name'])
+        need(job['status'] == 'completed', 'job-result', '%s is %s' % (job['name'], job['status']))
+    by_name = {job['name']: job for job in jobs}
+    plan_name, result_name = route['plan_job']['name'], route['result_job']
+    need(plan_name in by_name and result_name in by_name, 'job-coverage', 'missing %s' % sorted(
+        {plan_name, result_name} - set(by_name)))
+    artifacts = api.pages('actions/runs/%d/artifacts' % run['id'], 'artifacts')
+    earlier, entries = {}, {}
+    plan = delta_job(api, config, source, route, run, 'plan', route['plan_job'], by_name[plan_name], artifacts,
+                     earlier, identity, here, drift, entries)
+    need(plan['base'] == ancestor, 'delta-base', 'the plan job planned from %s, not from the ancestor %s' % (
+        plan['base'], ancestor))
+    need(plan['part'] is None, 'delta-plan', 'the plan job recorded a part')
+    parts = plan['parts']
+    wanted = {plan_name, result_name} | {part_name(route, number, parts) for number in range(1, parts + 1)}
+    missing, unexpected = sorted(wanted - set(by_name)), sorted(set(by_name) - wanted)
+    need(not missing, 'job-coverage', 'missing %s, for a plan of %d parts' % (missing, parts))
+    # With no part to run, the matrix job is skipped without being expanded: it is the one other job.
+    need(not unexpected or (parts == 0 and len(unexpected) == 1 and by_name[unexpected[0]]['conclusion'] == 'skipped'),
+         'job-coverage', 'unexpected %s, for a plan of %d parts' % (unexpected, parts))
+    need(by_name[result_name]['conclusion'] == 'success', 'job-result', '%s: %s' % (
+        result_name, by_name[result_name]['conclusion']))
+    for number in range(1, parts + 1):
+        recorded = delta_job(api, config, source, route, run, 'part-%d' % number, route['part_jobs'],
+                             by_name[part_name(route, number, parts)], artifacts, earlier, identity, here, drift,
+                             entries)
+        need(recorded['base'] == ancestor, 'delta-base', 'part %d of %d planned from %s, not from the ancestor %s' % (
+            number, parts, recorded['base'], ancestor))
+        need(recorded['plan'] == plan['plan'], 'delta-plan', 'part %d of %d ran the plan %s, the plan job made %s' % (
+            number, parts, recorded['plan'], plan['plan']))
+        need((recorded['part'], recorded['parts']) == (number, parts), 'delta-plan',
+             'part %d of %d recorded part %r of %r' % (number, parts, recorded['part'], recorded['parts']))
+    trail.update(plan=plan['plan'], parts=parts, jobs=entries)
+    oldest = min([run['run_started_at']] + [record['run_started_at'] for record, _ in earlier.values()] +
+                 [entry['started_at'] for entry in entries.values()], key=timestamp)
+    age = (now - timestamp(oldest)).total_seconds()
+    need(0 <= age <= config['max_age_hours'] * 3600, 'run-age', 'run %d: evidence of an attempt started %.1f '
+         'hours ago; the limit is %d' % (run['id'], age / 3600, config['max_age_hours']))
+    trail['age_hours'] = round(age / 3600, 2)
+    fields = ('id', 'run_attempt', 'status', 'conclusion', 'run_started_at', 'updated_at')
+    after = api.get('actions/runs/%d' % run['id'])
+    need({field: after.get(field) for field in fields} == {field: run.get(field) for field in fields},
+         'attempt-changed', 'run %d' % run['id'])
+    latest = select(api, source, delta, resolved['id'], branch)
+    need(selection(latest) == selection(run), 'latest-changed', 'run %d attempt %d' % (
+        latest['id'], latest['run_attempt']))
+    return resolved['id'], run
+
+
+def delta_job(api, config, source, route, run, job_key, spec, job, artifacts, earlier, identity, here, drift,
+              entries):
+    """One job of the delta run, verified as verify_workflow verifies a job; its evidence records no
+    check, and the delta record: the base it planned from, the plan's digest, the parts and its own."""
+    branch, delta_key, delta = config['branch'], route['delta'], delta_workflow(route)
+    need(job['conclusion'] == 'success', 'job-result', '%s: %s' % (job['name'], job['conclusion']))
+    need(job['labels'] == spec['labels'], 'job-runner', job['name'])
+    attempt, ran = execution(api, run, delta, branch, delta_key, job_key, job, artifacts, earlier)
+    name = 'ci-evidence-%s-%s-%d' % (delta_key, job_key, attempt)
+    matching = [artifact for artifact in artifacts if artifact['name'] == name]
+    need(len(matching) == 1, 'artifact-coverage', '%d artifacts named %s' % (len(matching), name))
+    need((ran['runner_group_id'], ran['runner_group_name']) == HOSTED, 'job-runner', job['name'])
+    payload = read_artifact(api, matching[0], run, ran)
+    expected = evidence(source, delta_key, delta, job_key, run['id'], attempt, run['event'], branch,
+                        payload.get('runtime'), {}, payload.get('identity') if identity else None, None,
+                        {'delta': payload.get('delta')})
+    for field in ('schema', 'repository', 'repository_id', 'source', 'workflow', 'workflow_path',
+                  'workflow_name', 'job', 'run_id', 'attempt', 'event', 'ref'):
+        need(payload.get(field) == expected[field], 'evidence-identity',
+             '%s: %s is %r' % (job_key, field, payload.get(field)))
+    need(payload.get('inputs') == source['inputs'], 'input-identity', job_key)
+    need(payload.get('coverage') == {}, 'check-coverage', job_key + ': a delta job records no check')
+    recorded = payload.get('delta')
+    need(isinstance(recorded, dict) and set(recorded) == set(DELTA_FIELDS), 'delta-plan', job_key + ': no delta record')
+    need(isinstance(recorded['base'], str) and SHA.fullmatch(recorded['base']), 'delta-base', job_key)
+    need(isinstance(recorded['plan'], str) and DIGEST.fullmatch(recorded['plan']) and
+         type(recorded['parts']) is int and recorded['parts'] >= 0 and
+         (recorded['part'] is None or type(recorded['part']) is int), 'delta-plan', job_key + ': the delta record')
+    profile = config['profiles'][spec['profile']]
+    if identity:
+        check_identity(identity['context'], profile, payload, delta_key, job_key)
+        identity['groups'].setdefault((profile['variant'], spec['profile']), []).append(
+            ('%s/%s' % (delta_key, job_key), payload['runtime']))
+    need(payload == expected, 'evidence-identity', job_key + ': unexpected members')
+    # The profile compares pins or release-os (check_config): a difference refuses, never a drift.
+    check_runtime(profile, payload.get('runtime'), here.get(spec['profile']), '%s/%s' % (delta_key, job_key))
+    entries[job_key] = {
+        'name': job['name'], 'job_id': job['id'], 'attempt': attempt, 'ran_job_id': ran['id'],
+        'result': job['conclusion'], 'labels': job['labels'], 'started_at': job['started_at'],
+        'completed_at': job['completed_at'],
+        'artifact': {'id': matching[0]['id'], 'name': name, 'digest': matching[0]['digest']},
+        'runtime': payload['runtime'], 'delta': recorded}
+    return recorded
 
 
 def identity_group(compare, variant, name, members, release_runner=None):
@@ -1507,8 +1946,18 @@ def verify(api, config, source, release_tag, now, record):
             here[name] = {'runner': runner_runtime(profile, identity['context']['variants'][profile['variant']])}
     for key in config['workflows']:
         record['workflows'][key] = {}
-        chosen[key] = verify_workflow(api, config, source, key, now, here, record['workflows'][key],
-                                      drift, identity)
+        try:
+            chosen[key] = verify_workflow(api, config, source, key, now, here, record['workflows'][key],
+                                          drift, identity) + (None,)
+        except Refusal as error:
+            # Only for want of any applicable run at the commit, refused before any run was read, and
+            # only where the workflow has an ancestor route: every other refusal at the commit stands.
+            if (error.code != 'run-missing' or 'run_id' in record['workflows'][key] or
+                    'ancestor' not in config['workflows'][key]):
+                raise
+            record['workflows'][key] = {}
+            chosen[key] = verify_ancestor(api, config, source, key, now, here, record['workflows'][key],
+                                          drift, identity, error)
     if identity:
         # Identity is compared per variant and profile, never across them.
         for (variant, name), members in sorted(identity['groups'].items()):
@@ -1518,9 +1967,24 @@ def verify(api, config, source, release_tag, now, record):
             record['identity']['groups']['%s/%s' % (variant, name)] = group
             need(changed is None, 'identity-changed', changed)
     # Collection takes time: every workflow's selection, then the tag, once more at the end.
-    for key, (workflow_id, run) in chosen.items():
-        final = select(api, source, config['workflows'][key], workflow_id, branch)
+    for key, (workflow_id, run, delta) in chosen.items():
+        workflow = config['workflows'][key]
+        if delta is None:
+            final = select(api, source, workflow, workflow_id, branch)
+            need(selection(final) == selection(run), 'final-latest-changed', key)
+            continue
+        # The ancestor route: still no applicable run at the commit, the same newest run in its
+        # history, and the same delta run.
+        try:
+            select(api, source, workflow, workflow_id, branch)
+        except Refusal as error:
+            need(error.code == 'run-missing', 'final-latest-changed', '%s: %s at the commit' % (key, error.code))
+        else:
+            raise Refusal('final-latest-changed', key + ': a run at the commit appeared')
+        final = history_select(api, source, workflow, workflow_id, branch, now)
         need(selection(final) == selection(run), 'final-latest-changed', key)
+        final = select(api, source, delta_workflow(workflow['ancestor']), delta[0], branch)
+        need(selection(final) == selection(delta[1]), 'final-latest-changed', key + ': the delta run')
     if publication:
         need(tag_object(api, release_tag, source['source'], grammar) == first_tag, 'tag-changed')
     # Last of all, after every other check has passed: the release runner's drift from the
@@ -1613,10 +2077,7 @@ def run_verify(args):
         return 1
     if record['decision'] == 'validated':
         print('release-evidence: validated, validation-only and never a publication decision: %s at %s '
-              '(decision record: %s)' % (', '.join(
-                  '%s run %s attempt %s' % (key, value['run_id'], value['attempt'])
-                  for key, value in record['workflows'].items()), record['source'], output),
-              file=sys.stderr)
+              '(decision record: %s)' % (taken(record), record['source'], output), file=sys.stderr)
         return 0
     if record['decision'] == 'revalidate':
         print('release-evidence: revalidate: %s; every other check passed, and only the check list run '
@@ -1629,18 +2090,35 @@ def run_verify(args):
             refusal['code'], ': ' + refusal['detail'] if refusal['detail'] else '', output),
             file=sys.stderr)
         return 1
-    print('release-evidence: reuse: %s (decision record: %s)' % (', '.join(
-        '%s run %s attempt %s' % (key, value['run_id'], value['attempt'])
-        for key, value in record['workflows'].items()), output), file=sys.stderr)
+    print('release-evidence: reuse: %s (decision record: %s)' % (taken(record), output), file=sys.stderr)
     return 0
+
+
+def taken(record):
+    """Each workflow's run the decision took: at the commit, or at an ancestor with its delta run."""
+    lines = []
+    for key, value in record['workflows'].items():
+        line = '%s run %s attempt %s' % (key, value['run_id'], value['attempt'])
+        if value.get('route') == 'ancestor':
+            line += ' at the ancestor %s, with delta run %s attempt %s' % (
+                value['ancestor'], value['delta']['run_id'], value['delta']['attempt'])
+        lines.append(line)
+    return ', '.join(lines)
 
 
 def run_capture(args):
     try:
         config, source = source_context(args.config)
-        result = capture(config, source, args.workflow, args.job,
-                         [('check', path) for path in args.check_log] +
-                         [('setup', path) for path in args.setup_log], args.reuse_plan)
+        delta = (args.delta_base, args.delta_plan, args.delta_parts, args.delta_part)
+        if delta_route(config, args.workflow) is not None:
+            need(not args.check_log and not args.setup_log and args.reuse_plan is None, 'capture-delta',
+                 'a delta job records no check')
+            result = capture_delta(config, source, args.workflow, args.job, *delta)
+        else:
+            need(delta == (None,) * len(delta), 'capture-delta', 'the delta options are for a delta workflow')
+            result = capture(config, source, args.workflow, args.job,
+                             [('check', path) for path in args.check_log] +
+                             [('setup', path) for path in args.setup_log], args.reuse_plan)
         Path(args.output or 'evidence.json').write_text(json.dumps(result, sort_keys=True) + '\n',
                                                         encoding='utf-8')
         return 0
@@ -1696,6 +2174,10 @@ def main(argv=None):
     parser.add_argument('--check-log', action='append', default=[])
     parser.add_argument('--setup-log', action='append', default=[])
     parser.add_argument('--reuse-plan', help='capture on the branch: the plan the job\'s reuse step wrote')
+    parser.add_argument('--delta-base', help='capture in a delta run: the base it was dispatched with')
+    parser.add_argument('--delta-plan', help='capture in a delta run: the plan file the job holds')
+    parser.add_argument('--delta-parts', type=int, help='capture in a delta run\'s plan job: its number of parts')
+    parser.add_argument('--delta-part', help='capture in a delta run\'s part: <part>/<parts>')
     parser.add_argument('--output', help='capture: evidence.json; verify: release-evidence.json; '
                                          'reuse: reuse-plan.json')
     args = parser.parse_args(argv)

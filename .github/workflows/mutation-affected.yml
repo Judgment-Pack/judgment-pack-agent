@@ -25,22 +25,37 @@ name: Mutation check, affected rows
 # The plan names both numbers (`parts=`, `parallel=`). `every affected row` is the one job a required check
 # names: it passes when the plan chose nothing, or when every part passed.
 #
-# This is not release evidence yet: release.yml takes only the full table's dispatch run at the release
-# commit (docs/releasing.md). Admitting these runs is the second part of agent#400.
+# A release's rows since its full table (agent#400, part 2): dispatched on main with `base`, the commit of
+# the newest full table in the release commit's history (mutation.yml, nightly or dispatched), this
+# workflow plans the rows every change since that commit can affect, once over the whole range, and runs
+# them. The plan job and each part record release evidence (the base, the plan's SHA-256, the number of
+# parts and their own), and release.yml's gate takes the table at that commit together with this run at
+# the release commit, bound to the two commits and the plan (.github/ci-evidence.json, its ancestor route;
+# docs/ci-evidence.md, docs/releasing.md). The gate takes the run only while this file and the runner
+# script are those the table ran under, so a change cannot decide its own selection. A pull request's run
+# is never evidence: it records nothing.
 on:
   # No path filter, on purpose: a workflow a path filter skips reports no check, so a required check would
   # wait forever on every other pull request, and a file the rule above names (package-lock.json, dev.json,
   # a vector under contract/) lies outside packages/harness. The plan sets up no dependencies and takes
   # well under a minute; a change that affects no row starts no part.
   pull_request:
+  # A release's affected rows: at the commit main names when the run starts, from the base given.
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit of the full mutation table the release takes, an ancestor of main's tip (40 hex digits)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-# A newer push replaces the run before it.
+# A newer push replaces the pull request's run before it. A dispatch is in a group of its commit and base,
+# and nothing cancels it: neither a pull request's run nor another release's dispatch can touch it.
 concurrency:
-  group: mutation-affected-${{ github.ref }}
-  cancel-in-progress: true
+  group: mutation-affected-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}-{1}', github.sha, inputs.base) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
@@ -54,10 +69,11 @@ jobs:
       parallel: ${{ steps.plan.outputs.parallel }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      # The pull request merged into its base, and that merge's parents: the first is the base.
+      # The pull request merged into its base, and that merge's parents: the first is the base. A dispatch's
+      # whole history, which its base is held to.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
       - name: Read the Node version from dev.json
         id: dev
@@ -67,14 +83,30 @@ jobs:
           node-version: ${{ steps.dev.outputs.node }}
       - name: Plan the rows and their parts
         id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_INPUT: ${{ inputs.base }}
         run: |
           set -euo pipefail
-          # The change is the merge's against its first parent: the pull request as it would merge.
-          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
-            echo "::error::the checkout is not the pull request's merge commit, so there is no base to compare with"
-            exit 1
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # A release's change: every commit since the base, an ancestor of this commit and not this commit.
+            if ! printf '%s\n' "$BASE_INPUT" | grep -Eqx '[0-9a-f]{40}'; then
+              echo "::error::the base is not a full commit id"
+              exit 1
+            fi
+            if [ "$BASE_INPUT" = "$(git rev-parse HEAD)" ] || ! git merge-base --is-ancestor "$BASE_INPUT" HEAD; then
+              echo "::error::the base is not an ancestor of this commit"
+              exit 1
+            fi
+            base="$BASE_INPUT"
+          else
+            # The change is the merge's against its first parent: the pull request as it would merge.
+            if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
+              echo "::error::the checkout is not the pull request's merge commit, so there is no base to compare with"
+              exit 1
+            fi
+            base="$(git rev-parse HEAD^1)"
           fi
-          base="$(git rev-parse HEAD^1)"
           node packages/harness/scripts/mutation-check.mjs --affected "$base" --plan > "$RUNNER_TEMP/plan.txt"
           cat "$RUNNER_TEMP/plan.txt"
           parts="$(sed -n 's/^parts=\([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/plan.txt")"
@@ -91,6 +123,22 @@ jobs:
           digest="$(sha256sum "$RUNNER_TEMP/plan.txt" | cut -d' ' -f1)"
           { echo "base=$base"; echo "digest=$digest"; echo "parts=$parts"; echo "parallel=$parallel"; echo "matrix=$matrix"; } >> "$GITHUB_OUTPUT"
           { echo '```'; grep -v '^row: ' "$RUNNER_TEMP/plan.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # A dispatch on main records the plan for the release gate: the base, the plan's SHA-256 and its number of
+      # parts (docs/ci-evidence.md). The gate refuses a run without it.
+      - name: Record the plan for the release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        env:
+          BASE: ${{ steps.plan.outputs.base }}
+          PARTS: ${{ steps.plan.outputs.parts }}
+        run: python3 scripts/dev/release_evidence.py capture --workflow mutation-affected --job plan --delta-base "$BASE" --delta-plan "$RUNNER_TEMP/plan.txt" --delta-parts "$PARTS" --output "$RUNNER_TEMP/evidence.json"
+      - name: Upload immutable CI evidence
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-evidence-mutation-affected-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence.json
+          if-no-files-found: error
+          retention-days: 7
 
   rows:
     name: affected rows (part ${{ matrix.part }} of ${{ needs.plan.outputs.parts }})
@@ -110,7 +158,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
       - name: Read the Node version from dev.json
         id: dev
@@ -124,14 +172,18 @@ jobs:
         run: npm run build
       - name: The rows of this part
         env:
+          EVENT: ${{ github.event_name }}
+          BASE_INPUT: ${{ inputs.base }}
           BASE: ${{ needs.plan.outputs.base }}
           DIGEST: ${{ needs.plan.outputs.digest }}
           PART: ${{ matrix.part }}
           PARTS: ${{ needs.plan.outputs.parts }}
         run: |
           set -euo pipefail
-          # Every part splits the plan's own rows: the same base, and the same plan to the byte.
-          if [ "$(git rev-parse HEAD^1)" != "$BASE" ]; then
+          # Every part splits the plan's own rows: the same base (the merge's first parent, or the base a
+          # dispatch was given), and the same plan to the byte.
+          if [ "$EVENT" = workflow_dispatch ]; then expected="$BASE_INPUT"; else expected="$(git rev-parse HEAD^1)"; fi
+          if [ "$expected" != "$BASE" ]; then
             echo "::error::this part's base is not the plan's"
             exit 1
           fi
@@ -144,6 +196,23 @@ jobs:
           node packages/harness/scripts/mutation-check.mjs --affected "$BASE" --part "$PART/$PARTS" --timeout 1500
           # Past half the job's limit the costs are out of date: record them again (docs/ci-evidence.md).
           if [ "$SECONDS" -gt 5400 ]; then echo "::warning::part $PART of $PARTS took ${SECONDS}s, past three quarters of its 120-minute limit"; fi
+      # A dispatch on main records the part for the release gate: the base, the SHA-256 of the plan this part
+      # made again (the plan job's, or the step above failed) and its own part of the parts.
+      - name: Record this part for the release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ needs.plan.outputs.parts }}
+        run: python3 scripts/dev/release_evidence.py capture --workflow mutation-affected --job part --delta-base "$BASE" --delta-plan "$RUNNER_TEMP/plan.txt" --delta-part "$PART/$PARTS" --output "$RUNNER_TEMP/evidence.json"
+      - name: Upload immutable CI evidence
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-evidence-mutation-affected-part-${{ matrix.part }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence.json
+          if-no-files-found: error
+          retention-days: 7
 
   # The fixed name a required check can name. always(), so that a cancelled or failed plan or part makes this
   # job fail rather than be skipped, which a required check would count as passing.
