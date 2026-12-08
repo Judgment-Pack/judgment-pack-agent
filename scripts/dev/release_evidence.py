@@ -1658,15 +1658,27 @@ def history_complete():
 
 
 def is_ancestor(sha, of):
-    """Whether the commit sha is the commit of or one of its ancestors. A commit this checkout does not
-    hold is neither: the checkout holds the whole history of the commit it is at (history_complete)."""
+    """Whether the commit sha is the commit of or on its first-parent line: a commit the trusted branch
+    itself passed through. A commit reached only through a merge's other parent is not one, though git
+    calls it an ancestor: a run on the branch at such a commit (a tag named like the branch, say) tested
+    code the branch never held. A commit this checkout does not hold is neither: the checkout holds the
+    whole history of the commit it is at (history_complete)."""
     need(isinstance(sha, str) and SHA.fullmatch(sha) and SHA.fullmatch(of), 'ancestor-history',
          'not a commit id: %r' % (sha,))
     if git_status('cat-file', '-e', sha + '^{commit}') != 0:
         return False
     code = git_status('merge-base', '--is-ancestor', sha, of)
     need(code in (0, 1), 'ancestor-history', 'git merge-base --is-ancestor exited %d' % code)
-    return code == 0
+    if code != 0:
+        return False
+    try:
+        line = subprocess.run(['git', 'rev-list', '--first-parent', of], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=False,
+                              text=True)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refusal('git-unavailable', 'git did not run') from error
+    need(line.returncode == 0, 'ancestor-history', 'git rev-list --first-parent exited %d' % line.returncode)
+    return sha in line.stdout.split()
 
 
 def history_select(api, source, workflow, workflow_id, branch, now, trail=None):
