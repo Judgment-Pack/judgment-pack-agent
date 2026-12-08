@@ -131,6 +131,24 @@ describe('a descriptor pin is read after the signature, and its run capture befo
  }
 })
 
+// The verification input is read before the pin's run capture (#398), as the Go verifier reads it; and the call verifies
+// under its own copy of the pin, taken before its first await: a host that moves its run while a key's admission is
+// looked up changes nothing this call accepts.
+describe('a descriptor pin is read once, after the verification input',()=>{
+ it('refuses a malformed session as the input, though the run capture is not approved',async()=>{
+  const trust:GatewayReceiptTrust={publicKey:'ab'.repeat(32),authority:vector.authority,descriptors:ticketsPin(previous,current)}
+  for(const session of ['','agent-','unbound'])await expect(verifyGatewayResult(outer(core()),trust,approval(),snapshot(),vector.tool,vector.args,{receiptSession:session},GATEWAY_RECEIPT_ENVELOPE_BYTES,new AbortController().signal)).rejects.not.toBeInstanceOf(GatewayDescriptorRefusal)
+ })
+ for(const [path,alg] of paths.filter(([,,admitted])=>admitted)){
+  it(path,async()=>{
+   const {receipt,trust}=signedWith(alg,true,previous),descriptors=ticketsPin(current,previous,current),lookup=trust.admission!
+   const moving:GatewayReceiptTrust={...trust,descriptors,admission:async(id,signal)=>{(descriptors.tickets as {run:GatewayDescriptorPair}).run=previous;return lookup(id,signal)}}
+   expect(await verdict(receipt,moving)).toBe('descriptor-pair-not-run')
+   expect(await verdict(receipt,moving)).toBe('')
+  })
+ }
+})
+
 describe('a descriptor pin\'s form',()=>{
  const malformed='invalid pinned Gateway descriptor provenance'
  const four=['a','b','c','d'].map(capture)

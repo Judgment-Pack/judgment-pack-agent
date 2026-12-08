@@ -200,6 +200,42 @@ func TestGatewayReceiptDescriptorPinOrder(t *testing.T) {
 	}
 }
 
+// The verification input is read before the pin's run capture (#398): an unapproved run capture with a
+// malformed session is refused as the input, as the TypeScript verifier refuses it. And the call verifies
+// under its own copy of the pin: a host that moves its run while a key's admission is looked up changes
+// nothing this call accepts.
+func TestGatewayReceiptDescriptorPinReadOnce(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	v := receiptVectors(t)
+	trust := &GatewayReceiptTrust{PublicKey: strings.Repeat("ab", 32), Authority: v.Authority, Descriptors: ticketsPin(previousCapture, currentCapture)}
+	for _, session := range []string{"", "agent-", "unbound"} {
+		_, _, err := VerifyGatewayResult(context.Background(), ToolResult{}, trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: session}, GatewayReceiptEnvelopeBytes)
+		var refusal *GatewayDescriptorRefusal
+		if err == nil || errors.As(err, &refusal) {
+			t.Fatalf("session %q: %v", session, err)
+		}
+	}
+	for _, path := range descriptorPaths[2:] {
+		t.Run(path.name, func(t *testing.T) {
+			receipt, trust := path.signedWith(t, provenanceOf(previousCapture))
+			trust.Descriptors = ticketsPin(currentCapture, previousCapture, currentCapture)
+			lookup := trust.Admission
+			trust.Admission = func(ctx context.Context, keyID string) ([]byte, error) {
+				entry := trust.Descriptors["tickets"]
+				entry.Run = previousCapture
+				trust.Descriptors["tickets"] = entry
+				return lookup(ctx, keyID)
+			}
+			if got := verdict(t, receipt, trust); got != GatewayDescriptorPairNotRun {
+				t.Fatalf("the pin moved during the lookup: %q", got)
+			}
+			if got := verdict(t, receipt, trust); got != "" {
+				t.Fatalf("the next call, under the moved pin: %q", got)
+			}
+		})
+	}
+}
+
 func TestGatewayReceiptDescriptorPinForm(t *testing.T) {
 	pinOf := func(change func(map[string]GatewayDescriptorPin)) map[string]GatewayDescriptorPin {
 		pin := ticketsPin(currentCapture, previousCapture, currentCapture)

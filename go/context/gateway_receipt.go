@@ -108,11 +108,27 @@ func gatewayReceiptError() error { return errors.New("Gateway receipt verificati
 // VerifyGatewayResult verifies signed receipt fields and exact artifact/call; descriptor taxonomy is separately approved.
 func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayReceiptTrust, approval *DescriptorApproval, snapshotBytes []byte, tool string, args json.RawMessage, invocation GatewayExecutionContext, maxBytes int) (ToolResult, string, error) {
 	fail := func() (ToolResult, string, error) { return ToolResult{}, "", gatewayReceiptError() }
+	// The trust is read once, here (#398): the call verifies under its own copy of the pins, so nothing the
+	// host does to its trust while a key's admission is looked up changes what this call accepts.
+	if trust != nil {
+		pinned := *trust
+		pinned.Descriptors = cloneGatewayDescriptors(trust.Descriptors)
+		if trust.Adapter != nil {
+			adapter := *trust.Adapter
+			pinned.Adapter = &adapter
+		}
+		trust = &pinned
+	}
+	if ctx == nil || ctx.Err() != nil || approval == nil || invocation.ReceiptSession == "" || len(invocation.ReceiptSession) != 70 || !strings.HasPrefix(invocation.ReceiptSession, "agent-") || !gatewayHex(strings.TrimPrefix(invocation.ReceiptSession, "agent-"), 32) || maxBytes <= 0 || maxBytes > GatewayReceiptEnvelopeBytes || tool == "" || U16Length(tool) > 128 || len(args) > 1<<20 {
+		return fail()
+	}
+	// A pin whose run capture it does not approve is the host's error, refused with its reason after the
+	// verification input is read and before the response is, as the TypeScript verifier does (#398).
 	trustProblem := GatewayTrustProblem(trust)
 	if trustProblem == GatewayDescriptorRunNotApproved {
 		return ToolResult{}, "", &GatewayDescriptorRefusal{Reason: trustProblem}
 	}
-	if ctx == nil || ctx.Err() != nil || trustProblem != "" || approval == nil || invocation.ReceiptSession == "" || len(invocation.ReceiptSession) != 70 || !strings.HasPrefix(invocation.ReceiptSession, "agent-") || !gatewayHex(strings.TrimPrefix(invocation.ReceiptSession, "agent-"), 32) || maxBytes <= 0 || maxBytes > GatewayReceiptEnvelopeBytes || tool == "" || U16Length(tool) > 128 || len(args) > 1<<20 {
+	if trustProblem != "" {
 		return fail()
 	}
 	snapshot, err := ReadDescriptorSnapshot(snapshotBytes)

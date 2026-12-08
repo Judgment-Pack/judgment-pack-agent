@@ -57,7 +57,8 @@ export const GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING=4
  * - `descriptor-pair-not-approved`: the receipt names a capture the binding's pin does not approve;
  * - `descriptor-pair-not-run`: the receipt names an approved capture that is not the one the run started under;
  * - `descriptor-run-not-approved`: the run's own capture is not among its binding's approved ones. This is the host's
- *   error: `gatewayTrustProblem` gives it, and `verifyGatewayResult` refuses with it before it reads the response;
+ *   error: `gatewayTrustProblem` gives it, and `verifyGatewayResult` refuses with it after it reads its input and before it
+ *   reads the response;
  * - `descriptor-statement-differs`: the binding's pin is marked `customer` and the receipt's statement is not the
  *   customer statement of this call: the call, the approved binding reference and the run capture's snapshot;
  * - `descriptor-statement-customer`: the receipt's statement is the customer statement of this call, and the binding's
@@ -247,6 +248,9 @@ export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceipt
  const trustProblem=gatewayTrustProblem(trust)
  if(trustProblem==='descriptor-run-not-approved')throw new GatewayDescriptorRefusal(trustProblem)
  if(trustProblem)throw Error('invalid Gateway trust')
+ // The trust is read once, here, before the first await (#398): the call verifies under its own copy of the pins, so
+ // nothing the host does to its trust while a key's admission is looked up changes what this call accepts.
+ trust=copyGatewayTrust(trust)
  const snapshot=readDescriptorSnapshot(snapshotBytes)
  if(descriptorApprovalProblem(snapshot,approval)||descriptorApprovalProblem(snapshot,approval,tool,approval.toolTaxonomies[tool]))throw Error('unapproved Gateway source')
  if(!object(raw)||Object.keys(raw).some(k=>!['content','structuredContent','isError'].includes(k))||raw.isError===true||!Array.isArray(raw.content)||raw.content.length!==1)throw Error('invalid Gateway envelope')

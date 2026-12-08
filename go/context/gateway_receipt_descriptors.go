@@ -33,7 +33,7 @@ const (
 	GatewayDescriptorPairNotRun = "descriptor-pair-not-run"
 	// GatewayDescriptorRunNotApproved: the run's own capture is not among its binding's approved
 	// ones. This is the host's error: GatewayTrustProblem gives it, and VerifyGatewayResult refuses
-	// with it before it reads the response.
+	// with it after it reads its input and before it reads the response.
 	GatewayDescriptorRunNotApproved = "descriptor-run-not-approved"
 	// GatewayDescriptorStatementDiffers: the binding's pin is marked Customer and the receipt's
 	// statement is not the customer statement of this call: the call, the approved binding
