@@ -1,4 +1,4 @@
-"""The agent's adoption of the devkit release evidence gate, v0.16.0 (agent #239, #240), whose release-os
+"""The agent's adoption of the devkit release evidence gate, v0.16.1 (agent #239, #240), whose release-os
 compare mode every profile takes: the mutation table's since agent #332, the CI jobs' since #336 (devkit #79),
 and whose ancestor route the mutation table takes since agent #400.
 
@@ -31,12 +31,12 @@ g = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(g)
 
 # Each vendored file: the kit release and file it copies (line 2 names both) and the SHA-256 of the copy.
-# The gate is the kit's v0.16.0 lib/release_evidence.py, with line 2 naming that release (agent #400: its
+# The gate is the kit's v0.16.1 lib/release_evidence.py, with line 2 naming that release (agent #400: its
 # ancestor route); the other three are as the kit's v0.15.0 tag (commit
 # 9651d531d978be6c8cd296ffe644e8fd3dc0fe9b) ships them under scripts/dev/, unchanged since.
 VENDORED = {
-    'scripts/dev/release_evidence.py': ('v0.16.0', 'lib/release_evidence.py',
-                                        '95ed49da27ee6bac14a2d5201c5f033837d9e762dce6309e7695343de1a0de01'),
+    'scripts/dev/release_evidence.py': ('v0.16.1', 'lib/release_evidence.py',
+                                        'fababbd0e6e8d1b9bd139718097ad9d77c28bd4672dd7266824431e5a195bc6b'),
     'scripts/dev/check.sh': ('v0.15.0', 'templates/check.sh',
                              'e25ad69477cbb3c923cae51a557a6cb7d18598cdeaad1a78ddeca226279c686b'),
     'scripts/dev/handover_check.sh': ('v0.15.0', 'lib/handover_check.sh',

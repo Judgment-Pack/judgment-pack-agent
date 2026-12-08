@@ -1,6 +1,6 @@
 {
   "$comment": [
-    "The release evidence gate (scripts/dev/release_evidence.py, judgment-pack-devkit v0.16.0), schema 2: docs/ci-evidence.md.",
+    "The release evidence gate (scripts/dev/release_evidence.py, judgment-pack-devkit v0.16.1), schema 2: docs/ci-evidence.md.",
     "Every job records the image identity its standard GitHub-hosted runner reports (identity), a reported identity and",
     "not a pinned VM image. Every profile is release-os: the mutation profile since #332, base and check since #336.",
     "Each job's tools must equal its profile's pins, and its image name, platform and OS-release digest what the release",
@@ -12,7 +12,7 @@
     "tests/test_release_evidence.py holds every check of those jobs to one side or the other.",
     "The mutation table is taken at the release commit (a dispatch or nightly run there), or, by its ancestor route (agent#400),",
     "the newest table in the commit's history with mutation-affected.yml dispatched at the commit from that table's commit:",
-    "the rows every change since can affect, planned once over the whole range by the planner the table ran under."
+    "the rows the planner selects for every change since (docs/ci-evidence.md names what it does not select), planned once over the whole range by the planner the table ran under."
   ],
   "schema": 2,
   "repository": "Judgment-Pack/judgment-pack-agent",
