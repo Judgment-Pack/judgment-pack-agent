@@ -120,7 +120,8 @@ Each section of the [upgrade guide](upgrade/v0.15.0.md) names its own changes:
   carry the response's newest continuation gets a fresh request instead of a re-send.
 - **Source schemas** (#308). A source past the bounds on the words its schemas keep as written is
   offered as catalogue entries, and its schemas reach the model only in `load_tool`'s answer, framed
-  as data. An `enum` or `const` holding a lone surrogate is dropped with a guardrail, and the
+  as data. An `enum` or `const` holding a lone surrogate is dropped with a guardrail, as is a
+  `description`, a `required` entry or a map of names holding one (#357), and the
   refusal of a call missing a `required` member names the entry by its place, not its text.
 - **Redacted forms** (#343, #352, #367). Under redaction on store, a durable run gives the model the
   form the record guard leaves of a host or Runtime call's result, a Runtime read, a chat entry read

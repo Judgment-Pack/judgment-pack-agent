@@ -155,7 +155,22 @@ escape of half a pair alone), or an `enum` that is no list, is dropped whole, si
 implementations would not offer it the same. Bytes that are not UTF-8 in a Go host's schema are read
 as U+FFFD, as a host that decodes them to a JavaScript string reads them, and are kept (#357). Each
 such drop earns a `guardrail` naming where, at the start of the run, since the host still validates
-what it executes. A branch deeper than sixteen levels is offered empty. A schema `load_tool` loads is
+what it executes.
+
+One rule holds for lone surrogates and for bytes that are not UTF-8 in a source's declared text
+(#357). A lone UTF-16 surrogate (a `\u` escape of half a pair alone, in a Go host's schema bytes; an
+unpaired code unit in a JavaScript string) is refused, never replaced: Go holds it as U+FFFD and
+JSON.stringify writes it as an escape, so the two languages would offer and count other bytes. In
+a source's input schema the refusal is of the text it sits in: an `enum` or `const` holding one is
+dropped whole; a `description` or a `required` entry holding one is not offered; a `properties`,
+`$defs` or `definitions` map with a name holding one is not offered, with every name beside it
+(two such names are one name, U+FFFD, in Go, so the languages could not agree which to keep); a
+`$ref` holding one matches no pointer and is not offered. Each earns a `guardrail`, except a
+`$ref`, which is dropped as any `$ref` that is no short pointer is. A tool whose name or description
+holds one is withheld in TypeScript: Go holds both as Go strings, which cannot hold one. Bytes that
+are not UTF-8 are read as U+FFFD by both languages (a host that decodes them for a JavaScript string
+does so before the harness sees them) and are kept; no bound is bypassed, for both count U+FFFD as
+three bytes. The shared vector `contract/testdata/tool-offer/schema-bounds.json` holds each case. A branch deeper than sixteen levels is offered empty. A schema `load_tool` loads is
 treated the same, its descriptions cut and unframed, for it rides inside a block framed as a whole.
 Its results are framed the same way whatever its effect class.
 

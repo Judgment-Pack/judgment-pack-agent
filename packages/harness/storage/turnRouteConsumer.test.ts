@@ -1,4 +1,5 @@
 import {it,expect,vi,describe} from 'vitest'
+import {createHash} from 'node:crypto'
 import {vercel} from '../engines/vercel'
 import {deepagents} from '../engines/deepagents'
 import {codex} from '../engines/codex'
@@ -7,6 +8,7 @@ import {MemoryRunStore,type RunStore} from './run'
 import {MemoryUsageBudgetStore} from './usageBudget'
 import type {AssistantSession,AssistantEvent} from '../engine'
 import type {RouteSelection} from '../turnRoute'
+import classifierRequests from '../../../contract/fixtures/turn-route/classifier-request.json'
 const selection:RouteSelection={route:'agent',tier:'off',skills:[],tools:[],operations:'all',planning:'withheld'}
 const response=(text='Done.',name?:string)=>new Response(JSON.stringify({id:'one',object:'chat.completion',model:'fixture',choices:[{index:0,message:{role:'assistant',content:name?null:text,...(name?{tool_calls:[{id:'call-one',type:'function',function:{name,arguments:'{}'}}]}:{})},finish_reason:name?'tool_calls':'stop'}],usage:{prompt_tokens:3,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
 function fixture(store:MemoryRunStore,call:AssistantSession['model']['call'],id='route'):AssistantSession{return {prompt:'Answer this request.',testPrompt:'',model:{family:'openai-compatible',model:'fixture',call},tools:[],hostTools:[{name:'lookup',description:'Read one value.',inputSchema:{type:'object',properties:{}},effect:'read',taxonomy:{operation:'read',effect:'read'},execute:vi.fn(async()=>({content:[{type:'text',text:'Value.'}]}))}],callTool:vi.fn(),allowConversation:true,interactive:false,critic:'off',signal:new AbortController().signal,policy:{version:2,routing:{mode:'rules',tiers:['off','on']}},route:structuredClone(selection),context:{connection:{connectionId:'provider',connectionRevision:'one'},connectionRevisions:{provider:'one'},currentRequest:{message:'Question',input:'Fixed'},runStore:{store,id}}}}
@@ -29,6 +31,19 @@ for(const engine of [vercel,deepagents])describe(`${engine.id} actual classifier
   const cp=await saved(store);expect(cp.used).toBe(2);expect(cp.turnRoute.decidedBy).toBe(outcome==='label'?'classifier':'default');expect(cp.turnRoute.classifier.promptDigest).toBe('sha256:'+cp.prompts[0].sha256)
   const line=cp.usage.rows.find((row:{role:string})=>row.role==='classifier');expect(line.requests).toBe(1);if(outcome!=='refusal'){expect(line.tokens.inputTokens).toBe(3);expect(line.tokens.outputTokens).toBe(2)}
   expect(cp.completions[0].role).toBe('classifier');expect(cp.turnRoute.classifier.status).toBe(outcome==='label'?'label':outcome==='unknown'?'unknown-label':'refused')
+ })
+ // #429: the classifier's instruction text and its digest are the contract's vector, which the Go engine holds to as well; each engine's whole request and prompt digest are its own bytes (the undescribed request is the one v0.17.0 built, before label descriptions).
+ for(const c of classifierRequests.cases)it(`builds the classifier's request byte for byte, and its prompt digest, as the contract's vector (${c.id})`,async()=>{
+  const store=new MemoryRunStore(),bodies:string[]=[]
+  const session=fixture(store,async(_suffix,r)=>{bodies.push(r.body);return response(bodies.length===1?JSON.stringify({label:'cheap'}):'Done.')})
+  delete session.route
+  session.policy={version:2,routing:{mode:'auto',tiers:classifierRequests.run.tiers,classifier:{labels:{cheap:{...selection,...('description' in c?{description:c.description}:{})},general:selection},maxOutputTokens:classifierRequests.run.maxOutputTokens,timeoutMilliseconds:1000}}}
+  expect(session.prompt).toBe(classifierRequests.run.prompt)
+  const events=await consume(engine.start(session));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(bodies).toHaveLength(2)
+  const system=JSON.parse(bodies[0]!).messages[0].content as string
+  expect(system).toBe(c.system);expect(createHash('sha256').update(system).digest('hex')).toBe(c.systemSha256)
+  expect(bodies[0]).toBe(c.typescript.body)
+  const cp=await saved(store);expect(cp.turnRoute.classifier.promptDigest).toBe(c.typescript.promptDigest);expect('sha256:'+cp.prompts[0].sha256).toBe(c.typescript.promptDigest)
  })
  for(const described of [false,true])it(`shows label descriptions to the classifier only (${described?'described':'undescribed'})`,async()=>{
   const store=new MemoryRunStore(),bodies:string[]=[]
