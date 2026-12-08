@@ -1,5 +1,6 @@
-"""The agent's adoption of the devkit release evidence gate, v0.15.0 (agent #239, #240), whose release-os
-compare mode every profile takes: the mutation table's since agent #332, the CI jobs' since #336 (devkit #79).
+"""The agent's adoption of the devkit release evidence gate, v0.16.0 (agent #239, #240), whose release-os
+compare mode every profile takes: the mutation table's since agent #332, the CI jobs' since #336 (devkit #79),
+and whose ancestor route the mutation table takes since agent #400.
 
 The gate itself is the kit's, vendored unchanged as scripts/dev/release_evidence.py; the kit's own
 suite tests its contract. These tests hold the agent's side of it: the vendored copies, the
@@ -29,17 +30,18 @@ _spec = importlib.util.spec_from_file_location('release_evidence', ROOT / 'scrip
 g = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(g)
 
-KIT = 'v0.15.0'
-# Each vendored file: the kit file it copies (line 2 names both) and the SHA-256 of the copy as the
-# kit's v0.15.0 tag (commit 9651d531d978be6c8cd296ffe644e8fd3dc0fe9b) ships it under scripts/dev/.
+# Each vendored file: the kit release and file it copies (line 2 names both) and the SHA-256 of the copy.
+# The gate is the kit's v0.16.0 lib/release_evidence.py, with line 2 naming that release (agent #400: its
+# ancestor route); the other three are as the kit's v0.15.0 tag (commit
+# 9651d531d978be6c8cd296ffe644e8fd3dc0fe9b) ships them under scripts/dev/, unchanged since.
 VENDORED = {
-    'scripts/dev/release_evidence.py': ('lib/release_evidence.py',
-                                        'd6a4ead2421dea0475e47a7c5536c66efec2c95bfdabda3217bc521793bd2742'),
-    'scripts/dev/check.sh': ('templates/check.sh',
+    'scripts/dev/release_evidence.py': ('v0.16.0', 'lib/release_evidence.py',
+                                        '794e8d18733f36997edab747aeea341142854451a51102b07766bda8af723a3c'),
+    'scripts/dev/check.sh': ('v0.15.0', 'templates/check.sh',
                              'e25ad69477cbb3c923cae51a557a6cb7d18598cdeaad1a78ddeca226279c686b'),
-    'scripts/dev/handover_check.sh': ('lib/handover_check.sh',
+    'scripts/dev/handover_check.sh': ('v0.15.0', 'lib/handover_check.sh',
                                       '053bbc0b526634307ee949e782a40d247e2049ed3b7867e3d12d2eb43f8969f7'),
-    'scripts/dev/changed_checks.py': ('lib/changed_checks.py',
+    'scripts/dev/changed_checks.py': ('v0.15.0', 'lib/changed_checks.py',
                                       '7be3b8297e08df021b883961da29173149404b4cad4e4e764064f9c7230dcd16'),
 }
 MANIFEST = '.github/runner-identity.json'
@@ -267,11 +269,11 @@ def step_block(job, name):
 
 class VendoredCopies(unittest.TestCase):
     def test_each_vendored_script_is_the_kit_release_copy(self):
-        for path, (source, expected) in VENDORED.items():
+        for path, (kit, source, expected) in VENDORED.items():
             with self.subTest(path=path):
                 data = (ROOT / path).read_bytes()
                 self.assertEqual(data.decode('utf-8').splitlines()[1],
-                                 '# from judgment-pack-devkit %s (%s)' % (KIT, source))
+                                 '# from judgment-pack-devkit %s (%s)' % (kit, source))
                 self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
 
     def test_the_runner_identity_manifest_is_the_shared_revision_the_configuration_pins(self):
@@ -386,8 +388,18 @@ class Configuration(unittest.TestCase):
         # no pull request job to skip.
         self.assertEqual(mutation['skipped_jobs'], ['report a failed nightly table'])
         self.assertNotIn('pull_request_reuse', mutation)
-        # Only a dispatch run is evidence (#299): a push does not run the table, and a schedule is not trusted.
-        self.assertEqual(mutation['events'], ['workflow_dispatch'])
+        # A dispatch or a nightly run on main is evidence (#400; a push does not run the table, #299), at the
+        # commit or, by the ancestor route, in its history with the affected rows since.
+        self.assertEqual(mutation['events'], ['workflow_dispatch', 'schedule'])
+        self.assertEqual(mutation['ancestor'], {
+            'delta': 'mutation-affected', 'path': '.github/workflows/mutation-affected.yml',
+            'name': 'Mutation check, affected rows',
+            'planner': ['.github/workflows/mutation-affected.yml', 'packages/harness/scripts/mutation-check.mjs'],
+            'plan_job': {'name': 'plan the affected rows', 'job_id': 'plan', 'labels': ['ubuntu-latest'],
+                         'profile': 'mutation'},
+            'part_jobs': {'name': 'affected rows (part {part} of {parts})', 'job_id': 'rows',
+                          'labels': ['ubuntu-latest'], 'profile': 'mutation'},
+            'result_job': 'every affected row'})
 
     def test_every_check_of_the_planning_jobs_is_either_reusable_or_fresh_on_main(self):
         workflow = config()['workflows']['ci']
@@ -480,11 +492,15 @@ class Workflows(unittest.TestCase):
         ran on the image's own Node, and the gate would pass them."""
         current = config()
         uses_node = re.compile(r'(?<![\w"\'./-])(?:node|npm|npx)(?=\s)|scripts/dev/check\.sh|release_evidence\.py capture ')
-        first = {'check': 'Setup steps', 'go-race': 'Setup steps', 'full': 'Install the locked dependencies'}
-        jobs = sorted({(workflow['path'], spec['job_id']) for workflow in current['workflows'].values()
-                       for spec in workflow['jobs'].values()
+        first = {'check': 'Setup steps', 'go-race': 'Setup steps', 'full': 'Install the locked dependencies',
+                 'plan': 'Plan the rows and their parts', 'rows': 'Install the locked dependencies'}
+        specs = [(workflow['path'], spec) for workflow in current['workflows'].values()
+                 for spec in workflow['jobs'].values()]
+        specs += [(route['path'], route[member]) for route in (workflow['ancestor'] for workflow in
+                  current['workflows'].values() if 'ancestor' in workflow) for member in ('plan_job', 'part_jobs')]
+        jobs = sorted({(path, spec['job_id']) for path, spec in specs
                        if 'node' in current['profiles'][spec['profile']]['tools']})
-        self.assertEqual([job_id for _, job_id in jobs], ['check', 'go-race', 'full'])
+        self.assertEqual([job_id for _, job_id in jobs], ['check', 'go-race', 'plan', 'rows', 'full'])
         for path, job_id in jobs:
             with self.subTest(job=job_id):
                 job = job_block(read(path), job_id)
@@ -530,7 +546,7 @@ class Workflows(unittest.TestCase):
         self.assertIn('      fail-fast: false\n      matrix:\n        part: [a, b, c, d]\n', race)
         self.assertEqual(['go-race-%s' % part for part in ('a', 'b', 'c', 'd')], RACE_JOBS)
 
-    def test_the_table_runs_nightly_and_by_dispatch_and_only_a_dispatch_records_evidence(self):
+    def test_the_table_runs_nightly_and_by_dispatch_and_both_record_evidence_on_main(self):
         mutation = read('.github/workflows/mutation.yml')
         triggers = mutation[mutation.index('\non:\n'):mutation.index('\npermissions:')]
         self.assertNotIn('  push:', triggers)
@@ -539,7 +555,8 @@ class Workflows(unittest.TestCase):
         # A pull request never runs the table: its affected rows are mutation-affected.yml's (agent#400).
         self.assertNotIn('pull_request', triggers)
         self.assertIn("    if: github.event_name != 'pull_request'\n", job_block(mutation, 'full'))
-        main = "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
+        main = ("github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || "
+                "github.event_name == 'schedule')")
         conditions = re.findall(r'^        if: (.*)$', job_block(mutation, 'full'), re.M)
         self.assertEqual(conditions, [main, main])
         # The duplicate rows-applicability job is gone: dev.json's mutation-rows step is the one run.
@@ -557,9 +574,43 @@ class Workflows(unittest.TestCase):
                       "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
                       read('.github/workflows/mutation.yml'))
 
+    def test_a_release_delta_run_is_bound_to_its_commit_and_base_and_nothing_cancels_it(self):
+        """mutation-affected.yml (#400): a pull request's newer push replaces its older run; a dispatch is in a
+        group of its own commit and base and is never cancelled; it fetches the whole history its base is held
+        to, and records the plan and each part on main alone, under the names the gate reads."""
+        affected = read('.github/workflows/mutation-affected.yml')
+        self.assertIn("concurrency:\n  group: mutation-affected-${{ github.ref }}${{ github.event_name == "
+                      "'workflow_dispatch' && format('-{0}-{1}', github.sha, inputs.base) || '' }}\n"
+                      "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", affected)
+        self.assertIn('  workflow_dispatch:\n    inputs:\n      base:\n', affected)
+        main = "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
+        route = config()['workflows']['mutation']['ancestor']
+        for job_id, capture, name in (
+                ('plan', '--job plan --delta-base "$BASE" --delta-plan "$RUNNER_TEMP/plan.txt" --delta-parts "$PARTS" ',
+                 'ci-evidence-mutation-affected-plan-${{ github.run_attempt }}'),
+                ('rows', '--job part --delta-base "$BASE" --delta-plan "$RUNNER_TEMP/plan.txt" --delta-part "$PART/$PARTS" ',
+                 'ci-evidence-mutation-affected-part-${{ matrix.part }}-${{ github.run_attempt }}')):
+            with self.subTest(job=job_id):
+                job = job_block(affected, job_id)
+                self.assertIn("          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}\n", job)
+                self.assertEqual(re.findall(r'^        if: (.*)$', job, re.M), [main, main])
+                self.assertIn('python3 scripts/dev/release_evidence.py capture --workflow %s %s' % (route['delta'], capture), job)
+                self.assertIn('          name: %s\n' % name, job)
+        self.assertIn('    name: %s\n' % route['plan_job']['name'], job_block(affected, 'plan'))
+        self.assertIn('    name: %s\n' % route['part_jobs']['name'].format(part='${{ matrix.part }}',
+                                                                         parts='${{ needs.plan.outputs.parts }}'),
+                      job_block(affected, 'rows'))
+        self.assertIn('    name: %s\n' % route['result_job'], job_block(affected, 'affected'))
+        self.assertTrue(affected.startswith('name: %s\n' % route['name']))
+        # The release's checkout holds the commit's history, which the ancestor route reads.
+        verify = job_block(read('.github/workflows/release.yml'), 'verify')
+        self.assertIn('        with:\n          fetch-depth: 0\n          persist-credentials: false\n', verify)
+
     def test_releasing_states_the_step_and_tags_the_commit_the_table_ran_at(self):
         releasing = read('docs/releasing.md')
         self.assertIn('gh workflow run mutation.yml --repo %s --ref main\n' % REPO, releasing)
+        self.assertIn('gh workflow run mutation-affected.yml --repo %s --ref main -f base=<the table\'s commit>\n' % REPO,
+                      releasing)
         self.assertIn('--event workflow_dispatch --commit "$(git rev-parse origin/main)"\n', releasing)
         # Main may have moved since the table started: its tip is not the commit to tag.
         self.assertNotIn('git tag -s <tag> -m "agent harness <tag>" "$(git rev-parse origin/main)"', releasing)
@@ -1042,7 +1093,7 @@ class Workflows(unittest.TestCase):
 
     def test_producers_and_the_consumer_use_the_same_action_pins(self):
         pins = {}
-        for name in ('ci.yml', 'mutation.yml', 'release.yml', 'dependency-audit.yml'):
+        for name in ('ci.yml', 'mutation.yml', 'mutation-affected.yml', 'release.yml', 'dependency-audit.yml'):
             for action, sha in re.findall(r'uses: ([a-z-]+/[a-z-]+)@([0-9a-f]{40})', read('.github/workflows/' + name)):
                 pins.setdefault(action, set()).add(sha)
         for action, shas in sorted(pins.items()):
@@ -1066,7 +1117,8 @@ def git_fixture(root, paths):
 
 
 FIXTURE_FILES = ['.github/ci-evidence.json', MANIFEST, '.github/workflows/ci.yml', '.github/workflows/mutation.yml',
-                 '.github/workflows/release.yml', 'dev.json']
+                 '.github/workflows/mutation-affected.yml', '.github/workflows/release.yml', 'dev.json',
+                 'packages/harness/scripts/mutation-check.mjs']
 REPO = 'Judgment-Pack/judgment-pack-agent'
 REPO_ID = 1424951648
 TAG = 'v0.13.0'
@@ -1106,12 +1158,29 @@ def pack(data, artifact, payload):
     artifact.update(size_in_bytes=len(raw), digest='sha256:' + hashlib.sha256(raw).hexdigest())
 
 
+# A workflow's runs on main created since a time: the ancestor route's listing (#400).
+HISTORY = re.compile(r'actions/workflows/([0-9]+)/runs\?branch=main&created=%3E%3D[0-9T:-]+Z&per_page=100&page=1')
+
+
 class FakeAPI(g.API):
     def __init__(self, responses):
         super().__init__(REPO)
         self.responses = responses
+        self.calls = []
 
     def get(self, suffix, binary=False):
+        self.calls.append(suffix)
+        history = HISTORY.fullmatch(suffix)
+        if history and suffix not in self.responses:
+            # Unless a test gives it, every run of the workflow the fixtures list at a commit, once each:
+            # all of them on main and created that day, inside the 30 days the listing asks for.
+            prefix = 'actions/workflows/%s/runs?head_sha=' % history.group(1)
+            runs = {}
+            for key, listing in sorted(self.responses.items()):
+                if key.startswith(prefix):
+                    for run in listing['workflow_runs']:
+                        runs.setdefault(run['id'], run)
+            return copy.deepcopy({'total_count': len(runs), 'workflow_runs': list(runs.values())})
         if suffix not in self.responses:
             raise g.Refusal('api-unavailable', 'no fixture for ' + suffix)
         return copy.deepcopy(self.responses[suffix])
@@ -1194,16 +1263,56 @@ class AgentWorld(AtCommit):
             result['dependency-audit-live'] = 'SKIP'
         return result
 
-    def payload(self, key, job_key, run_id, coverage, extra=None, attempt=1):
+    def payload(self, key, job_key, run_id, coverage, extra=None, attempt=1, event=None, sha=None):
         workflow = self.config['workflows'][key]
         spec = workflow['jobs'][job_key]
         profile = self.config['profiles'][spec['profile']]
         if 'pull_request_reuse' in workflow and extra is None:
             extra = {'environment': environment_record(workflow['pull_request_reuse']['environment'],
                                                        job_key if job_key in JOB_ENVIRONMENT else 'check'), 'reused': None}
-        return g.evidence(self.source, key, workflow, job_key, run_id, attempt, workflow['events'][0], 'main',
+        return g.evidence(dict(self.source, source=sha or self.sha), key, workflow, job_key, run_id, attempt,
+                          event or workflow['events'][0], 'main',
                           {'runner': dict(RUNNER), 'tools': dict(TOOLS[spec['profile']])}, coverage,
                           g.job_identity(self.context, profile, key), None, extra)
+
+    def table_run(self, run_id, event='schedule', started='2026-10-30T11:00:00Z', conclusion='success',
+                  status='completed', attempt=1, sha=None):
+        """Another run of the mutation table at the commit sha (the fixture's by default), listed at it and
+        readable by its id. Where it passed, every shard of the attempt passed and recorded its evidence, as
+        run 110's did, and its report job was skipped."""
+        sha = sha or self.sha
+        run = dict(self.data['actions/runs/110'], id=run_id, run_attempt=attempt, event=event, head_sha=sha,
+                   created_at=started, run_started_at=started, updated_at=started, status=status,
+                   conclusion=conclusion)
+        listing = self.data.setdefault('actions/workflows/10/runs?head_sha=%s&per_page=100&page=1' % sha,
+                                       {'total_count': 0, 'workflow_runs': []})
+        listing['workflow_runs'].append(run)
+        listing['total_count'] = len(listing['workflow_runs'])
+        self.data['actions/runs/%d' % run_id] = run
+        if conclusion != 'success':
+            return run
+        at = g.timestamp(started)
+        jobs = copy.deepcopy(self.data['actions/runs/110/attempts/%d/jobs?per_page=100&page=1' % self.table_attempt]['jobs'])
+        artifacts = []
+        for job in jobs:
+            number = job['id'] - 1100
+            job.update(id=run_id * 10 + number, run_id=run_id, run_attempt=attempt, head_sha=sha,
+                       started_at=(at + dt.timedelta(seconds=5)).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                       completed_at=(at + dt.timedelta(minutes=50)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+            if job['conclusion'] == 'skipped':
+                continue
+            job_key = 'full-%d' % (number + 1)
+            artifact = {'id': run_id * 10 + 500 + number, 'name': 'ci-evidence-mutation-%s-%d' % (job_key, attempt),
+                        'expired': False, 'created_at': job['completed_at'],
+                        'workflow_run': {'id': run_id, 'head_sha': sha, 'head_branch': 'main',
+                                         'repository_id': REPO_ID, 'head_repository_id': REPO_ID}}
+            pack(self.data, artifact, self.payload('mutation', job_key, run_id, {}, attempt=attempt, event=event, sha=sha))
+            artifacts.append(artifact)
+        self.data['actions/runs/%d/attempts/%d/jobs?per_page=100&page=1' % (run_id, attempt)] = {
+            'total_count': len(jobs), 'jobs': jobs}
+        self.data['actions/runs/%d/artifacts?per_page=100&page=1' % run_id] = {
+            'total_count': len(artifacts), 'artifacts': artifacts}
+        return run
 
     def world(self):
         data = {'': {'id': REPO_ID, 'full_name': REPO, 'default_branch': 'main'},
@@ -1548,21 +1657,22 @@ class AgentGate(AgentWorld):
                     if run_says == 'success':
                         self.assertIn('every row (shard %d of %d): cancelled' % (shard, SHARDS), self.record['refusal']['detail'])
 
-    def test_a_newer_failed_scheduled_mutation_run_refuses_and_a_green_one_is_not_evidence(self):
-        runs = self.data['actions/workflows/10/runs?head_sha=%s&per_page=100&page=1' % self.sha]
-        scheduled = dict(runs['workflow_runs'][0], id=120, event='schedule', run_started_at='2026-10-30T11:00:00Z',
-                         created_at='2026-10-30T11:00:00Z', conclusion='failure')
-        runs['workflow_runs'].append(scheduled)
-        runs['total_count'] = 2
-        self.assertEqual(self.decide(), 'run-newer-failed')
-        scheduled['conclusion'] = 'success'
-        self.assertEqual(self.decide(), 'reuse')
-        self.assertEqual(self.record['workflows']['mutation']['run_id'], 110)
+    def test_a_newer_scheduled_mutation_run_is_the_table_and_refuses_unless_it_passed(self):
+        """#400: a nightly run on main is evidence, so a newer one at the commit is the table taken."""
+        self.table_run(120, conclusion='failure')
+        self.assertEqual(self.decide(), 'run-result')
+        self.assertIn('run 120 attempt 1: completed failure', self.record['refusal']['detail'])
+        self.data = self.world()
+        self.table_run(120)
+        self.assertEqual(self.decide(), 'reuse', self.record.get('refusal'))
+        self.assertEqual((self.record['workflows']['mutation']['run_id'], self.record['workflows']['mutation']['event']),
+                         (120, 'schedule'))
 
 
 class TheTableAtACandidate(AgentWorld):
     """#299: the real gate over a candidate commit, whose table is the dispatch run 110 started at 09:00,
-    and a nightly run landing on the same commit, or not."""
+    and a nightly run landing on the same commit, or not. Since #400 a nightly run on main is evidence as
+    a dispatch is: the newest of them at the commit is the table."""
 
     EARLIER, LATER = '2026-10-30T08:00:00Z', '2026-10-30T11:00:00Z'
 
@@ -1570,65 +1680,71 @@ class TheTableAtACandidate(AgentWorld):
         return self.data['actions/workflows/10/runs?head_sha=%s&per_page=100&page=1' % self.sha]
 
     def add_run(self, event='schedule', started=LATER, conclusion='success', status='completed', run_id=120):
-        runs = self.runs()
-        run = dict(self.data['actions/runs/110'], id=run_id, event=event, run_started_at=started, created_at=started,
-                   status=status, conclusion=conclusion)
-        runs['workflow_runs'].append(run)
-        runs['total_count'] = len(runs['workflow_runs'])
-        return run
+        return self.table_run(run_id, event, started, conclusion, status)
 
-    def assert_the_evidence_is_the_dispatch_run(self, attempt=1):
+    def assert_the_evidence_is(self, run_id=110, event='workflow_dispatch', attempt=1):
         self.assertEqual(self.decide(), 'reuse', self.record.get('refusal'))
         trail = self.record['workflows']['mutation']
-        self.assertEqual((trail['run_id'], trail['attempt'], trail['event']), (110, attempt, 'workflow_dispatch'))
+        self.assertEqual((trail['run_id'], trail['attempt'], trail['event']), (run_id, attempt, event))
+
+    def assert_the_evidence_is_the_dispatch_run(self, attempt=1):
+        self.assert_the_evidence_is(110, 'workflow_dispatch', attempt)
 
     def test_a_dispatch_run_is_the_evidence(self):
         self.assert_the_evidence_is_the_dispatch_run()
-        self.assertEqual(self.record['workflows']['mutation']['events'], ['workflow_dispatch'])
+        self.assertEqual(self.record['workflows']['mutation']['events'], ['workflow_dispatch', 'schedule'])
 
-    def test_a_commit_without_a_dispatch_table_refuses_and_names_what_is_missing(self):
-        """Neither a nightly run nor a push run stands in for it, however green."""
+    def test_a_commit_without_a_table_in_it_or_its_history_refuses_and_names_what_is_missing(self):
+        """A push run does not stand in for it, however green; nor does a dispatch on another branch."""
         runs = self.runs()
         runs['workflow_runs'], runs['total_count'] = [], 0
-        self.assertEqual(self.decide(), 'run-missing')
-        for event in ('schedule', 'push'):
-            self.add_run(event, run_id=120 if event == 'schedule' else 121)
-            self.assertEqual(self.decide(), 'run-missing')
+        self.assertEqual(self.decide(), 'ancestor-missing')
+        self.add_run('push', run_id=121)
+        self.assertEqual(self.decide(), 'ancestor-missing')
         detail = self.record['refusal']['detail']
-        self.assertIn('no workflow_dispatch run of .github/workflows/mutation.yml at %s' % self.sha, detail)
+        self.assertIn('no workflow_dispatch/schedule run of .github/workflows/mutation.yml at %s or at an ancestor of it'
+                      % self.sha, detail)
+        self.assertEqual(self.record['workflows']['mutation']['release_commit']['code'], 'run-missing')
 
     def test_a_dispatch_on_another_branch_is_not_evidence(self):
         runs = self.runs()
         runs['workflow_runs'][0]['head_branch'] = 'feature'
-        self.assertEqual(self.decide(), 'run-missing')
+        self.assertEqual(self.decide(), 'ancestor-missing')
 
-    def test_a_nightly_run_that_passed_changes_nothing_before_or_after_the_dispatch(self):
-        for started in (self.EARLIER, self.LATER):
+    def test_a_nightly_run_is_the_evidence_without_a_dispatch(self):
+        runs = self.runs()
+        runs['workflow_runs'], runs['total_count'] = [], 0
+        self.add_run(started=self.EARLIER)
+        self.assert_the_evidence_is(120, 'schedule')
+        self.assertNotIn('route', self.record['workflows']['mutation'])
+
+    def test_a_nightly_run_that_passed_is_the_evidence_when_it_is_the_newer(self):
+        for started, taken in ((self.EARLIER, (110, 'workflow_dispatch')), (self.LATER, (120, 'schedule'))):
             with self.subTest(started=started):
                 self.data = self.world()
                 self.add_run(started=started)
-                self.assert_the_evidence_is_the_dispatch_run()
+                self.assert_the_evidence_is(*taken)
 
     def test_a_nightly_run_not_finished_holds_the_release_and_is_named(self):
-        for started in (self.EARLIER, self.LATER):
+        for started, taken in ((self.EARLIER, (110, 'workflow_dispatch')), (self.LATER, (120, 'schedule'))):
             for status in ('queued', 'in_progress'):
                 with self.subTest(started=started, status=status):
                     self.data = self.world()
                     run = self.add_run(started=started, status=status, conclusion=None)
                     self.assertEqual(self.decide(), 'run-unfinished')
                     self.assertIn('120', self.record['refusal']['detail'])
-                    run['status'], run['conclusion'] = 'completed', 'success'
-                    self.assert_the_evidence_is_the_dispatch_run()
+                    self.data = self.world()
+                    self.add_run(started=started)
+                    self.assert_the_evidence_is(*taken)
 
     def test_a_nightly_run_after_the_dispatch_that_did_not_pass_refuses_and_is_named(self):
-        """The gate's rule is unchanged, for a cancelled run too."""
+        """It is the newest run at the commit, so the table taken: its result refuses, for a cancelled run too."""
         for conclusion in ('failure', 'cancelled', 'timed_out'):
             with self.subTest(conclusion=conclusion):
                 self.data = self.world()
                 self.add_run(conclusion=conclusion)
-                self.assertEqual(self.decide(), 'run-newer-failed')
-                self.assertIn('120 (schedule, %s)' % conclusion, self.record['refusal']['detail'])
-                self.assertIn('run 110', self.record['refusal']['detail'])
+                self.assertEqual(self.decide(), 'run-result')
+                self.assertIn('run 120 attempt 1: completed %s' % conclusion, self.record['refusal']['detail'])
 
     def test_a_nightly_run_before_the_dispatch_that_did_not_pass_blocks_nothing(self):
         """A failed night does not stop a candidate's own table, and a cancelled run can stay cancelled."""
@@ -1638,11 +1754,13 @@ class TheTableAtACandidate(AgentWorld):
                 self.add_run(started=self.EARLIER, conclusion=conclusion)
                 self.assert_the_evidence_is_the_dispatch_run()
 
-    def test_re_running_the_failed_nightly_jobs_clears_the_refusal_and_is_not_evidence(self):
-        run = self.add_run(conclusion='failure')
-        self.assertEqual(self.decide(), 'run-newer-failed')
-        run.update(run_attempt=2, conclusion='success', run_started_at='2026-10-30T12:00:00Z')
-        self.assert_the_evidence_is_the_dispatch_run()
+    def test_re_running_the_failed_nightly_clears_the_refusal_and_makes_it_the_evidence(self):
+        self.add_run(conclusion='failure')
+        self.assertEqual(self.decide(), 'run-result')
+        self.data = self.world()
+        # Every job of it re-run: its second attempt.
+        self.table_run(120, started='2026-10-30T11:30:00Z', attempt=2)
+        self.assert_the_evidence_is(120, 'schedule', attempt=2)
 
     def test_re_running_the_dispatch_run_makes_it_the_newest_again_after_main_moved(self):
         """The re-run's attempt started after the failed night, at the same commit, whatever main names."""
@@ -1653,12 +1771,6 @@ class TheTableAtACandidate(AgentWorld):
         self.add_run(started=self.EARLIER, conclusion='failure')
         self.assert_the_evidence_is_the_dispatch_run(attempt=2)
 
-    def test_a_nightly_run_re_run_is_still_not_evidence_without_a_dispatch(self):
-        runs = self.runs()
-        runs['workflow_runs'], runs['total_count'] = [], 0
-        self.add_run(started='2026-10-30T12:00:00Z').update(run_attempt=2)
-        self.assertEqual(self.decide(), 'run-missing')
-
     def test_a_newer_dispatch_that_did_not_pass_refuses_though_an_older_one_passed(self):
         for conclusion in ('failure', 'cancelled'):
             with self.subTest(conclusion=conclusion):
@@ -1668,21 +1780,23 @@ class TheTableAtACandidate(AgentWorld):
                 self.assertEqual(self.decide(), 'run-result')
                 self.assertEqual(self.record['workflows']['mutation']['run_id'], 120)
 
-    def test_only_a_dispatch_on_main_can_record_the_table(self):
-        """The gate refuses a capture on a schedule or on a push, as well as the workflow's condition."""
+    def test_only_a_dispatch_or_a_nightly_run_on_main_can_record_the_table(self):
+        """The gate refuses a capture on a push or on another branch, as well as the workflow's condition."""
         source = {'schema': 2, 'repository': REPO, 'repository_id': REPO_ID, 'source': self.sha, 'inputs': {}}
         base = {'GITHUB_SHA': self.sha, 'GITHUB_REF': 'refs/heads/main', 'GITHUB_JOB': 'full', 'GITHUB_RUN_ID': '100',
                 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_WORKFLOW_SHA': self.sha,
                 'GITHUB_WORKFLOW_REF': '%s/.github/workflows/mutation.yml@refs/heads/main' % REPO}
-        for event, ref, code in (('schedule', 'refs/heads/main', 'capture-event'), ('push', 'refs/heads/main', 'capture-event'),
-                                 ('workflow_dispatch', 'refs/heads/feature', 'capture-ref')):
+        for event, ref, code in (('push', 'refs/heads/main', 'capture-event'), ('pull_request', 'refs/heads/main', 'capture-event'),
+                                 ('workflow_dispatch', 'refs/heads/feature', 'capture-ref'),
+                                 ('schedule', 'refs/heads/feature', 'capture-ref')):
             with self.subTest(event=event, ref=ref):
                 with patch.dict(os.environ, dict(base, GITHUB_EVENT_NAME=event, GITHUB_REF=ref)):
                     with self.assertRaises(g.Refusal) as caught:
                         g.capture_context(self.config, source, 'mutation', 'full-1')
                 self.assertEqual(caught.exception.code, code)
-        with patch.dict(os.environ, dict(base, GITHUB_EVENT_NAME='workflow_dispatch')):
-            self.assertEqual(g.capture_context(self.config, source, 'mutation', 'full-1')[2], 'workflow_dispatch')
+        for event in ('workflow_dispatch', 'schedule'):
+            with patch.dict(os.environ, dict(base, GITHUB_EVENT_NAME=event)):
+                self.assertEqual(g.capture_context(self.config, source, 'mutation', 'full-1')[2], event)
 
     def test_the_report_job_of_a_dispatch_run_must_be_skipped(self):
         name = 'report a failed nightly table'
@@ -1699,17 +1813,18 @@ class TheTableAtACandidate(AgentWorld):
         runs = self.runs()
         dispatch = runs['workflow_runs'][0]
         runs['workflow_runs'], runs['total_count'] = [], 0
-        self.assertEqual(self.decide(), 'run-missing')
+        self.assertEqual(self.decide(), 'ancestor-missing')
         says = self.refusal_says(self.record)
-        self.assertIn('gh workflow run mutation.yml --repo %s --ref main' % REPO, says)
+        self.assertIn('gh workflow run mutation.yml --repo %s --ref main.' % REPO, says)
         self.assertIn('While main names this commit', says)
-        self.assertIn('a nightly run is not evidence', says)
+        self.assertIn('its history none a release can take', says)
+        self.assertNotIn('mutation-affected', says)
         runs['workflow_runs'], runs['total_count'] = [dispatch], 1
         run = self.add_run(status='in_progress', conclusion=None)
         self.assertEqual(self.decide(), 'run-unfinished')
         self.assertIn('Wait for it', self.refusal_says(self.record))
         run.update(status='completed', conclusion='failure')
-        self.assertEqual(self.decide(), 'run-newer-failed')
+        self.assertEqual(self.decide(), 'run-result')
         says = self.refusal_says(self.record)
         self.assertIn('did not pass', says)
         self.assertIn('gh run rerun <run id> --repo %s' % REPO, says)
@@ -1721,6 +1836,241 @@ class TheTableAtACandidate(AgentWorld):
         says = self.refusal_says(self.record)
         self.assertNotIn('gh workflow run', says)
         self.assertIn('docs/ci-evidence.md#the-fresh-route', says)
+
+
+class TheTableAtAnAncestor(AgentWorld):
+    """#400: the real gate over a release commit R with no table of its own, one commit after the commit A
+    of the nightly table run 130, and mutation-affected.yml dispatched at R with base A (run 140): the
+    planner and the configuration as this checkout has them, real ancestry in the fixture repository. The
+    inputs are the fixture's, the same at both commits; the planner's are read from git."""
+
+    PLAN = hashlib.sha256(b'row: one\nrow: two\nparts=2\nparallel=14\n').hexdigest()
+
+    def setUp(self):
+        super().setUp()
+        self.route = self.config['workflows']['mutation']['ancestor']
+        real = g.inputs_at
+        planner = set(self.route['planner'])
+        inputs = patch.object(g, 'inputs_at', side_effect=lambda paths, sha, code: real(paths, sha, code)
+                              if set(paths) <= planner else {path: self.inputs[path] for path in paths})
+        inputs.start()
+        self.addCleanup(inputs.stop)
+        self.ancestor = self.sha
+        self.release(self.commit('the release'))
+
+    def commit(self, message, path=None):
+        """A commit on the fixture's current branch, changing path (appending a line) or nothing."""
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        if path:
+            with open(self.root / path, 'a', encoding='utf-8') as handle:
+                handle.write('\n// %s\n' % message)
+            subprocess.run(['git', 'add', path], cwd=self.root, check=True, env=env, stdin=subprocess.DEVNULL)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q',
+                        '--allow-empty', '-m', message], cwd=self.root, check=True, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL)
+        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.root, text=True,
+                                       stdin=subprocess.DEVNULL).strip()
+
+    def release(self, sha, table_at=None, delta=True):
+        """The world at the release commit sha: main CI there, no table there, the nightly table at table_at
+        (the ancestor) and, with delta, the affected rows from it at sha."""
+        self.sha = sha
+        self.source['source'] = sha
+        self.context = g.identity_context(self.config, sha)
+        self.data = self.world()
+        listing = self.data['actions/workflows/10/runs?head_sha=%s&per_page=100&page=1' % sha]
+        listing['workflow_runs'], listing['total_count'] = [], 0
+        self.table_run(130, 'schedule', '2026-10-30T04:30:00Z', sha=table_at or self.ancestor)
+        self.data['actions/workflows/mutation-affected.yml'] = {
+            'id': 11, 'name': self.route['name'], 'path': self.route['path'], 'state': 'active'}
+        self.data['actions/workflows/11/runs?head_sha=%s&per_page=100&page=1' % sha] = {'total_count': 0, 'workflow_runs': []}
+        if delta:
+            self.delta_run()
+
+    def delta_payload(self, job_key, part, parts=2, base=None, plan=None, run_id=140, sha=None):
+        spec = self.route['plan_job' if part is None else 'part_jobs']
+        profile = self.config['profiles'][spec['profile']]
+        return g.evidence(dict(self.source, source=sha or self.sha), self.route['delta'], self.route, job_key, run_id,
+                          1, 'workflow_dispatch', 'main', {'runner': dict(RUNNER), 'tools': dict(MUTATION_PINS)}, {},
+                          g.job_identity(self.context, profile, self.route['delta']), None,
+                          {'delta': {'base': base or self.ancestor, 'plan': plan or self.PLAN, 'parts': parts,
+                                     'part': part}})
+
+    def delta_run(self, run_id=140, parts=2, base=None, conclusion='success', started='2026-10-30T10:00:00Z'):
+        """The dispatch run of mutation-affected.yml at the release commit: its plan job, one job per part,
+        each recording its evidence, and the gate job."""
+        run = dict(self.data['actions/runs/110'], id=run_id, event='workflow_dispatch', workflow_id=11,
+                   path=self.route['path'], created_at=started, run_started_at=started, updated_at=started,
+                   conclusion=conclusion)
+        listing = self.data.setdefault('actions/workflows/11/runs?head_sha=%s&per_page=100&page=1' % self.sha,
+                                       {'total_count': 0, 'workflow_runs': []})
+        listing['workflow_runs'].append(run)
+        listing['total_count'] = len(listing['workflow_runs'])
+        self.data['actions/runs/%d' % run_id] = run
+        names = [(self.route['plan_job']['name'], 'plan', None)]
+        names += [(self.route['part_jobs']['name'].format(part=n, parts=parts), 'part-%d' % n, n) for n in range(1, parts + 1)]
+        names += [(self.route['result_job'], None, None)]
+        jobs, artifacts = [], []
+        for number, (name, job_key, part) in enumerate(names):
+            job = dict(HOSTED, id=run_id * 10 + number, name=name, run_id=run_id, run_attempt=1, head_sha=self.sha,
+                       head_branch='main', workflow_name=self.route['name'], status='completed', conclusion='success',
+                       labels=['ubuntu-latest'], started_at='2026-10-30T10:00:05Z', completed_at='2026-10-30T10:40:00Z')
+            jobs.append(job)
+            if job_key is None:
+                continue
+            artifact = {'id': run_id * 10 + 500 + number, 'name': 'ci-evidence-%s-%s-1' % (self.route['delta'], job_key),
+                        'expired': False, 'created_at': '2026-10-30T10:39:00Z',
+                        'workflow_run': {'id': run_id, 'head_sha': self.sha, 'head_branch': 'main',
+                                         'repository_id': REPO_ID, 'head_repository_id': REPO_ID}}
+            pack(self.data, artifact, self.delta_payload(job_key, part, parts, base, run_id=run_id))
+            artifacts.append(artifact)
+        self.data['actions/runs/%d/attempts/1/jobs?per_page=100&page=1' % run_id] = {'total_count': len(jobs), 'jobs': jobs}
+        self.data['actions/runs/%d/artifacts?per_page=100&page=1' % run_id] = {
+            'total_count': len(artifacts), 'artifacts': artifacts}
+        return run
+
+    def change_delta(self, job_key, change, run_id=140):
+        listing = self.data['actions/runs/%d/artifacts?per_page=100&page=1' % run_id]['artifacts']
+        artifact = next(item for item in listing if item['name'] == 'ci-evidence-%s-%s-1' % (self.route['delta'], job_key))
+        with zipfile.ZipFile(io.BytesIO(self.data['actions/artifacts/%d/zip' % artifact['id']])) as archive:
+            payload = json.loads(archive.read('evidence.json'))
+        change(payload)
+        pack(self.data, artifact, payload)
+
+    # --- accepted ---------------------------------------------------------------------------
+
+    def test_the_nightly_table_at_an_ancestor_and_the_rows_since_are_reused(self):
+        self.assertEqual(self.decide(), 'reuse', self.record.get('refusal'))
+        trail = self.record['workflows']['mutation']
+        self.assertEqual((trail['route'], trail['ancestor'], trail['run_id'], trail['event']),
+                         ('ancestor', self.ancestor, 130, 'schedule'))
+        self.assertEqual(trail['release_commit']['code'], 'run-missing')
+        self.assertEqual(sorted(trail['planner']), sorted(self.route['planner']))
+        self.assertEqual(len(trail['jobs']), SHARDS)
+        delta = trail['delta']
+        self.assertEqual((delta['run_id'], delta['base'], delta['plan'], delta['parts']), (140, self.ancestor, self.PLAN, 2))
+        self.assertEqual(sorted(delta['jobs']), ['part-1', 'part-2', 'plan'])
+        group = self.record['identity']['groups']['linux-x64/mutation']['jobs']
+        self.assertIn('mutation-affected/part-2', group)
+        self.assertEqual(self.record['workflows']['ci']['run_id'], 100)
+
+    def test_a_plan_with_no_part_passes_with_its_matrix_job_skipped(self):
+        self.release(self.sha, delta=False)
+        run = self.delta_run(parts=0)
+        listing = self.data['actions/runs/%d/attempts/1/jobs?per_page=100&page=1' % run['id']]
+        listing['jobs'].insert(1, dict(listing['jobs'][0], id=1495, name='affected rows (part ${{ matrix.part }} of 0)',
+                                       conclusion='skipped', runner_group_id=None, runner_group_name=None))
+        listing['total_count'] = len(listing['jobs'])
+        self.assertEqual(self.decide(), 'reuse', self.record.get('refusal'))
+        self.assertEqual(self.record['workflows']['mutation']['delta']['parts'], 0)
+
+    def test_the_capture_of_the_plan_job_is_what_the_gate_reads(self):
+        event = self.root.parent / ('%s-event.json' % self.root.name)
+        plan = self.root.parent / ('%s-plan.txt' % self.root.name)
+        self.addCleanup(event.unlink, missing_ok=True)
+        self.addCleanup(plan.unlink, missing_ok=True)
+        plan.write_bytes(b'row: one\nrow: two\nparts=2\nparallel=14\n')
+        env = {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_JOB': 'plan',
+               'GITHUB_WORKFLOW_REF': '%s/%s@refs/heads/main' % (REPO, self.route['path']),
+               'GITHUB_WORKFLOW_SHA': self.sha, 'GITHUB_RUN_ID': '140', 'GITHUB_RUN_ATTEMPT': '1',
+               'GITHUB_EVENT_PATH': str(event)}
+        for base, outcome in ((self.ancestor, None), (self.sha, 'capture-delta'), ('0' * 40, 'capture-delta')):
+            with self.subTest(base=base):
+                event.write_text(json.dumps({'inputs': {'base': base}}), encoding='utf-8')
+                with patch.dict(os.environ, env):
+                    if outcome is None:
+                        recorded = g.capture_delta(self.config, self.source, 'mutation-affected', 'plan', base,
+                                                   str(plan), 2)
+                        self.assertEqual(recorded, self.delta_payload('plan', None))
+                        continue
+                    with self.assertRaises(g.Refusal) as caught:
+                        g.capture_delta(self.config, self.source, 'mutation-affected', 'plan', base, str(plan), 2)
+                    self.assertEqual(caught.exception.code, outcome)
+
+    # --- refused ----------------------------------------------------------------------------
+
+    def test_a_table_at_a_commit_that_is_not_an_ancestor_is_not_evidence(self):
+        release = self.sha
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        subprocess.run(['git', 'checkout', '-q', '-b', 'side', self.ancestor], cwd=self.root, check=True, env=env,
+                       stdin=subprocess.DEVNULL)
+        side = self.commit('beside the release')
+        self.release(release, table_at=side)
+        self.assertEqual(self.decide(), 'ancestor-missing')
+        self.assertEqual(self.record['workflows']['mutation']['history']['commits_outside_history'], [side])
+        says = self.refusal_says(self.record)
+        self.assertIn('gh workflow run mutation.yml --repo %s --ref main.' % REPO, says)
+
+    def test_a_table_older_than_the_limit_refuses(self):
+        self.release(self.sha, delta=False)
+        listing = self.data['actions/workflows/10/runs?head_sha=%s&per_page=100&page=1' % self.ancestor]
+        listing['workflow_runs'] = []
+        self.table_run(130, 'schedule', '2026-10-28T11:00:00Z', sha=self.ancestor)
+        self.delta_run()
+        self.assertEqual(self.decide(), 'run-age')
+        says = self.refusal_says(self.record)
+        self.assertIn('the newest in its history (at %s) cannot be taken (run-age' % self.ancestor, says)
+
+    def test_a_newer_table_in_the_history_that_did_not_pass_or_has_not_finished_refuses(self):
+        for conclusion, status, code in (('failure', 'completed', 'run-result'), ('cancelled', 'completed', 'run-result'),
+                                         (None, 'in_progress', 'run-unfinished')):
+            with self.subTest(conclusion=conclusion):
+                self.release(self.sha)
+                self.table_run(131, 'workflow_dispatch', '2026-10-30T06:00:00Z', conclusion, status, sha=self.ancestor)
+                self.assertEqual(self.decide(), code)
+                self.assertIn('131', self.record['refusal']['detail'])
+                self.assertIn('Re-run the failed jobs', self.refusal_says(self.record))
+
+    def test_no_delta_run_refuses_and_the_release_run_says_the_dispatch(self):
+        self.release(self.sha, delta=False)
+        self.assertEqual(self.decide(), 'delta-missing')
+        self.assertIn('the delta run of .github/workflows/mutation-affected.yml', self.record['refusal']['detail'])
+        says = self.refusal_says(self.record)
+        self.assertIn('the newest in its history is at %s' % self.ancestor, says)
+        self.assertIn('gh workflow run mutation-affected.yml --repo %s --ref main -f base=%s ' % (REPO, self.ancestor), says)
+        self.assertIn('gh workflow run mutation.yml --repo %s --ref main)' % REPO, says)
+
+    def test_a_delta_run_that_failed_refuses(self):
+        self.release(self.sha, delta=False)
+        self.delta_run(conclusion='failure')
+        self.assertEqual(self.decide(), 'run-result')
+        self.assertIn('the delta run of .github/workflows/mutation-affected.yml', self.record['refusal']['detail'])
+
+    def test_a_delta_run_at_another_commit_refuses(self):
+        listing = self.data['actions/workflows/11/runs?head_sha=%s&per_page=100&page=1' % self.sha]
+        listing['workflow_runs'][0]['head_sha'] = self.ancestor
+        self.assertEqual(self.decide(), 'run-sha')
+        self.release(self.sha)
+        self.change_delta('part-1', lambda payload: payload.update(source=self.ancestor))
+        self.assertEqual(self.decide(), 'evidence-identity')
+
+    def test_a_delta_run_from_another_base_refuses_and_the_release_run_says_the_base(self):
+        older = self.ancestor
+        self.ancestor = self.commit('between the table and the release')
+        self.release(self.commit('the release, later'), delta=False)
+        self.delta_run(base=older)
+        self.assertEqual(self.decide(), 'delta-base')
+        self.assertIn('not from the ancestor %s' % self.ancestor, self.record['refusal']['detail'])
+        says = self.refusal_says(self.record)
+        self.assertIn('gh workflow run mutation-affected.yml --repo %s --ref main -f base=%s.' % (REPO, self.ancestor), says)
+
+    def test_a_part_that_ran_another_plan_refuses(self):
+        self.change_delta('part-2', lambda payload: payload['delta'].update(plan='0' * 64))
+        self.assertEqual(self.decide(), 'delta-plan')
+        self.assertIn('part 2 of 2 ran the plan', self.record['refusal']['detail'])
+        self.release(self.sha)
+        self.change_delta('plan', lambda payload: payload['delta'].update(parts=3))
+        self.assertEqual(self.decide(), 'job-coverage')
+
+    def test_a_changed_planner_refuses_and_the_release_run_says_the_full_table(self):
+        for path in self.route['planner']:
+            with self.subTest(path=path):
+                self.release(self.commit('the planner changed', path))
+                self.assertEqual(self.decide(), 'ancestor-planner-changed')
+                self.assertIn(path, self.record['refusal']['detail'])
+                says = self.refusal_says(self.record)
+                self.assertIn('gh workflow run mutation.yml --repo %s --ref main.' % REPO, says)
+                self.assertNotIn('mutation-affected.yml --repo', says)
 
 
 # A `gh` for the report step: it says what it was asked, answers `api` with the jobs it is given and

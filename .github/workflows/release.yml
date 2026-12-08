@@ -141,9 +141,10 @@ jobs:
             || { echo "The release environment could not be read; create it with a required reviewer (docs/releasing.md)" >&2; exit 1; }
           [ "${reviewers}" -ge 1 ] || { echo "The release environment requires no reviewer" >&2; exit 1; }
 
-  # The release evidence gate (scripts/dev/release_evidence.py, devkit v0.15.0; docs/ci-evidence.md):
+  # The release evidence gate (scripts/dev/release_evidence.py, devkit v0.16.0; docs/ci-evidence.md):
   # reuse only the complete evidence main CI and the full mutation table produced at this exact
-  # commit, or refuse: every job (main CI's since #336, the table's shards since #332) on a runner
+  # commit, or, for the table, the newest one in the commit's history with the affected rows since,
+  # dispatched at this commit from that table's commit (agent#400), or refuse: every job (main CI's since #336, the table's shards since #332) on a runner
   # that reported this runner's image name, platform and OS release, whatever its image version,
   # with every tool its profile records at that profile's pin. Tag-sensitive, package and
   # publication gates stay fresh. Another OS release, or a tool that is not its pin, refuses
@@ -163,8 +164,11 @@ jobs:
       # reuse or refuse; only reuse is a publication decision.
       decision: ${{ steps.gate.outputs.decision }}
     steps:
+      # With the commit's whole history: the mutation table's ancestor route takes a table at an ancestor
+      # of this commit, and the gate refuses a shallow checkout (ancestor-history).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.sha }}
       # Every profile compares "release-os" (#332, #336): this runner resolves each profile's image
@@ -180,7 +184,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/dev/release_evidence.py verify --output "${{ runner.temp }}/release-evidence.json"
       # The gate's refusal says what is wrong; this says what to do about it, for the refusals a release
-      # meets in the ordinary way since the full mutation table stopped running on a push (#299).
+      # meets in the ordinary way since the full mutation table stopped running on a push (#299), and
+      # those of the table's ancestor route (#400).
       - name: Say what to do about a refusal
         if: ${{ failure() && steps.gate.outcome == 'failure' }}
         env:
@@ -188,22 +193,48 @@ jobs:
         run: |
           python3 -I - <<'PYCURE'
           import json, os
-          refusal = json.load(open(os.environ['RECORD'], encoding='utf-8'))['refusal']
+          record = json.load(open(os.environ['RECORD'], encoding='utf-8'))
+          refusal = record['refusal']
           code, detail = refusal['code'], refusal['detail'] or ''
           repo = os.environ['GITHUB_REPOSITORY']
           then = "When it has passed, re-run this run's failed jobs (docs/ci-evidence.md#the-fresh-route)."
-          if code == 'run-missing' and 'mutation.yml' in detail:
-              print("::error::This commit has no full mutation table. A release takes a dispatch run at the exact "
-                    "commit, and a nightly run is not evidence. While main names this commit, run "
-                    "gh workflow run mutation.yml --repo %s --ref main. %s If main has moved on, no dispatch "
-                    "reaches this commit: release a new version from main (docs/releasing.md)." % (repo, then))
+          moved = 'If main has moved on, no dispatch reaches this commit: release a new version from main (docs/releasing.md).'
+          full = 'gh workflow run mutation.yml --repo %s --ref main' % repo
+          # The table's ancestor route (#400): the commit of the newest table in this commit's history.
+          table = (record.get('workflows') or {}).get('mutation') or {}
+          route = table.get('route') == 'ancestor'
+          ancestor = table.get('ancestor')
+          affected = 'gh workflow run mutation-affected.yml --repo %s --ref main -f base=%s' % (repo, ancestor)
+          if code == 'ancestor-missing' or (code == 'run-missing' and 'mutation.yml' in detail):
+              print("::error::This commit has no full mutation table, and its history none a release can take, "
+                    "from the last 30 days. While main names this commit, run %s. %s %s" % (full, then, moved))
+          elif code == 'delta-missing' and ancestor:
+              print("::error::This commit has no full mutation table; the newest in its history is at %s. While "
+                    "main names this commit, run the rows every change since can affect: %s (or the full "
+                    "table: %s). %s %s" % (ancestor, affected, full, then, moved))
+          elif code in ('delta-base', 'delta-plan') and ancestor:
+              print("::error::The affected-rows run at this commit is not the plan from the table at %s (%s: "
+                    "%s). While main names this commit, run %s. %s %s" % (ancestor, code, detail, affected, then, moved))
+          elif code == 'ancestor-planner-changed':
+              print("::error::mutation-affected.yml or the runner script changed since the newest table in this "
+                    "commit's history, so a change would decide its own selection: the affected rows cannot "
+                    "stand in for the table. While main names this commit, run %s. %s %s" % (full, then, moved))
+          elif route and not detail.startswith('the delta run of') and code in (
+                  'run-unfinished', 'run-newer-failed', 'run-result', 'run-age'):
+              print("::error::This commit has no full mutation table, and the newest in its history%s cannot be "
+                    "taken (%s: %s). Wait for a table that is running. Re-run the failed jobs of one that failed "
+                    "for no real fault (gh run rerun <run id> --failed --repo %s); a real fault is fixed on main, "
+                    "in a new version. Or, while main names this commit, run %s. %s" % (
+                        ' (at %s)' % ancestor if ancestor else '', code, detail, repo, full, then))
           elif code == 'run-unfinished':
               print('::error::A run at this commit has not finished, perhaps the nightly table. Wait for it, '
                     "then re-run this run's failed jobs (docs/ci-evidence.md#the-fresh-route).")
-          elif code == 'run-newer-failed':
-              print('::error::A run at this commit started after the evidence and did not pass. Read it. If the '
-                    'fault is real, fix it on main and release a new version. If not, re-run its failed jobs, or '
-                    're-run all jobs of the evidence run with gh run rerun <run id> --repo %s. %s' % (repo, then))
+          elif code == 'run-newer-failed' or (code == 'run-result' and table.get('run_id') and not route):
+              # Since #400 a nightly table at the commit is evidence too, so the newest one there is taken.
+              print('::error::A run at this commit did not pass: the newest, or one that started after the '
+                    'evidence. Read it. If the fault is real, fix it on main and release a new version. If not, '
+                    're-run its failed jobs, or re-run all jobs of the evidence run with gh run rerun <run id> '
+                    '--repo %s. %s' % (repo, then))
           elif code == 'runtime-identity' and ', pinned ' in detail:
               # A tool that is not its pin (#338): the job's own setup installed it, and a re-run installs
               # the same tool again, so only a change on main helps.

@@ -1,6 +1,6 @@
 {
   "$comment": [
-    "The release evidence gate (scripts/dev/release_evidence.py, judgment-pack-devkit v0.15.0), schema 2: docs/ci-evidence.md.",
+    "The release evidence gate (scripts/dev/release_evidence.py, judgment-pack-devkit v0.16.0), schema 2: docs/ci-evidence.md.",
     "Every job records the image identity its standard GitHub-hosted runner reports (identity), a reported identity and",
     "not a pinned VM image. Every profile is release-os: the mutation profile since #332, base and check since #336.",
     "Each job's tools must equal its profile's pins, and its image name, platform and OS-release digest what the release",
@@ -9,7 +9,10 @@
     "There is no revalidation here, because the check job does work outside the check list (the Desk and Gateway",
     "checkouts) and the mutation shards are not the check list.",
     "pull_request_reuse lists only the checks of the check and four go-race jobs whose result depends on the tree and the recorded inputs;",
-    "tests/test_release_evidence.py holds every check of those jobs to one side or the other."
+    "tests/test_release_evidence.py holds every check of those jobs to one side or the other.",
+    "The mutation table is taken at the release commit (a dispatch or nightly run there), or, by its ancestor route (agent#400),",
+    "the newest table in the commit's history with mutation-affected.yml dispatched at the commit from that table's commit:",
+    "the rows every change since can affect, planned once over the whole range by the planner the table ran under."
   ],
   "schema": 2,
   "repository": "Judgment-Pack/judgment-pack-agent",
@@ -252,8 +255,17 @@
     "mutation": {
       "path": ".github/workflows/mutation.yml",
       "name": "Mutation check",
-      "events": ["workflow_dispatch"],
+      "events": ["workflow_dispatch", "schedule"],
       "skipped_jobs": ["report a failed nightly table"],
+      "ancestor": {
+        "delta": "mutation-affected",
+        "path": ".github/workflows/mutation-affected.yml",
+        "name": "Mutation check, affected rows",
+        "planner": [".github/workflows/mutation-affected.yml", "packages/harness/scripts/mutation-check.mjs"],
+        "plan_job": {"name": "plan the affected rows", "job_id": "plan", "labels": ["ubuntu-latest"], "profile": "mutation"},
+        "part_jobs": {"name": "affected rows (part {part} of {parts})", "job_id": "rows", "labels": ["ubuntu-latest"], "profile": "mutation"},
+        "result_job": "every affected row"
+      },
       "jobs": {
         "full-1": {"name": "every row (shard 1 of 28)", "job_id": "full", "labels": ["ubuntu-latest"], "profile": "mutation", "checks": []},
         "full-2": {"name": "every row (shard 2 of 28)", "job_id": "full", "labels": ["ubuntu-latest"], "profile": "mutation", "checks": []},
