@@ -48,3 +48,13 @@ func ReadLeaveOutTools(names []string) (map[string]bool, error) {
 	}
 	return left, nil
 }
+
+// LeftOutRefusal is the reason a call to a tool whose family the host left out is refused
+// (agent#423), worded as the review family's left-out reason is.
+func LeftOutRefusal(tool string) string { return tool + " is left out of this run by its host." }
+
+// familyLeftOut reports whether the run's host left the family out of the offer, from the set
+// admitted when the run opened, never from the raw request value.
+func (c *SessionContext) familyLeftOut(family string) bool {
+	return c.leftOut[family]
+}

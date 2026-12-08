@@ -392,15 +392,19 @@ export const TOOL_FAMILIES = ['edits', 'remember', 'review', 'plan', 'budget'] a
 export type ToolFamily = (typeof TOOL_FAMILIES)[number]
 /** The conversation run's persona text: the Desk's, or the host's where the run names it. */
 export const conversationSystem = (persona?: Persona): string => (persona === 'host' ? HOST_SYSTEM : CONVERSATION_SYSTEM)
-/** The session's persona, closed before any request: absent or one of PERSONAS. */
+/** The session's persona, closed before any request: absent or one of PERSONAS. `null` and `''` are absent, as
+ * Go reads a JSON null or an empty string (agent#423). */
 export function readPersona(persona: unknown): void {
-  if (persona !== undefined && !(PERSONAS as readonly unknown[]).includes(persona)) {
+  if (persona !== undefined && persona !== null && persona !== '' && !(PERSONAS as readonly unknown[]).includes(persona)) {
     throw new Error(`The session's persona must be ${PERSONAS.join(' or ')}, or absent for the Desk's own.`)
   }
 }
-/** The families the run leaves out, as a set, each one of the closed names; an unknown name is refused, never ignored. */
+/** The families the run leaves out, as a set, each one of the closed names; an unknown name is refused, never ignored.
+ * `null` is absent, as Go reads a JSON null (agent#423). */
+/** The reason a call to a tool whose family the host left out is refused (agent#423), worded as the review family's. */
+export const leftOutRefusal = (tool: string): string => `${tool} is left out of this run by its host.`
 export function readLeaveOutTools(names: unknown): ReadonlySet<ToolFamily> {
-  if (names === undefined) return new Set()
+  if (names === undefined || names === null) return new Set()
   if (!Array.isArray(names) || names.some((name) => !(TOOL_FAMILIES as readonly unknown[]).includes(name))) {
     throw new Error(`The session's leaveOutTools names a tool family that is none of ${TOOL_FAMILIES.join(', ')}.`)
   }

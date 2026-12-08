@@ -5474,8 +5474,8 @@
   {
    "name": "request values #164: raw fields spread into the boundary",
    "file": "context/session.ts",
-   "find": " return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined?{}:{persona}),interactive,callTool,signal,context:safeContext,values:",
-   "replace": " return {...session,input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined?{}:{persona}),interactive,callTool,signal,context:safeContext,values:",
+   "find": " return {input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined||persona===null||(persona as unknown)===''?{}:{persona}),interactive,callTool,signal,context:safeContext,values:",
+   "replace": " return {...session,input,prompt,testPrompt,purpose,replyLanguage,allowConversation,...(persona===undefined||persona===null||(persona as unknown)===''?{}:{persona}),interactive,callTool,signal,context:safeContext,values:",
    "tests": [
     "policySession.test.ts"
    ],

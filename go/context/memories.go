@@ -332,6 +332,9 @@ func (c *SessionContext) RefuseMemory() string {
 	g.mu.Lock()
 	defer func() { g.session.Execution.MutateCheckpoint(CheckpointPatch{"Memories": &g.book}); g.mu.Unlock() }()
 	detail := "Only the author may propose memory."
+	if c.familyLeftOut(FamilyRemember) {
+		detail = LeftOutRefusal(Remember)
+	}
 	_ = g.refuse(detail)
 	return detail
 }

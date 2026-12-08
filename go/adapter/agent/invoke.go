@@ -580,7 +580,7 @@ func (r *runState) tool(invCtx context.Context, offered map[string]bool, recorde
 				Document string `json:"document"`
 			}
 			_ = json.Unmarshal(args, &input)
-			err := r.sc.Drafts.Refuse(editName, input.Document)
+			err := r.sc.RefuseEdit(editName, input.Document)
 			text := err.Error()
 			r.deliver(resultEvent(call.ID, editName, textResult(text, true), ""))
 			return adapter.AgentToolAnswer{Text: text, IsError: true}, nil
