@@ -3,7 +3,6 @@ import {RECOVER_REPEATED_WORK_INSTRUCTIONS,REPEATED_WORK_INSTRUCTIONS} from '../
 import {canFinishResponse,completionFailureCode,FINISH_RESPONSE_INSTRUCTIONS,modelCompletion,type ModelCompletion} from '../../completion'
 import {failureEvent,authoredFailure,toolFailureResult,normalizeFailure,AIFailureError} from '../../failures'
 import {ExecutionPaused,MAX_REQUEST_ALLOWANCE} from '../../execution/state'
-import {EXECUTION_INSTRUCTIONS} from '../../execution/controller'
 import {managedContext,contextOf} from '../../context/managed'
 import { readDelegationRequest } from '../../delegationContract'
 import { assistantLanguageInstructions } from '../../host'
@@ -61,7 +60,7 @@ import { questionFailureResult } from '../../questionFailure'
 import { dynamicTool, jsonSchema, stepCountIs, streamText } from 'ai'
 import {
   SYSTEM,
-  CONVERSATION_SYSTEM,
+  conversationSystem,
   TEST_DESIGN_SYSTEM,
   BRIEF_SYSTEM, GRAPH_SYSTEM,
   streamingProse,
@@ -1111,7 +1110,7 @@ export function runVercelLoop(
 
     let streamed: unknown = null
     let publicText = ''
-    const instructions=(session.purpose === 'graph' ? GRAPH_SYSTEM : session.purpose === 'brief' ? BRIEF_SYSTEM : session.purpose === 'test-design' ? TEST_DESIGN_SYSTEM : session.allowConversation ? CONVERSATION_SYSTEM : SYSTEM) + (offersProposeTool(session.values.hostTools) ? PROPOSE_PACK_INSTRUCTIONS : '') + DATA_RULE + assistantLanguageInstructions(session.replyLanguage)
+    const instructions=(session.purpose === 'graph' ? GRAPH_SYSTEM : session.purpose === 'brief' ? BRIEF_SYSTEM : session.purpose === 'test-design' ? TEST_DESIGN_SYSTEM : session.allowConversation ? conversationSystem(session.persona) : SYSTEM) + (offersProposeTool(session.values.hostTools) ? PROPOSE_PACK_INSTRUCTIONS : '') + DATA_RULE + assistantLanguageInstructions(session.replyLanguage)
     // The tools a native request carries, counted against the budget; on an
     // endpoint without native tool calls they are in the system text instead.
     const schemas=nativeTools?[...session.values.tools,...session.values.hostTools].map(({name,description,inputSchema})=>({name,description,inputSchema})):[]
@@ -1136,7 +1135,7 @@ export function runVercelLoop(
     // the cached part, where `placeState` puts it, so a step's request repeats the
     // one before it up to the state. An endpoint without native tool calls has its
     // tools described at the end of the system text, after the host's parts (agent#4).
-    const system=context.system(instructions+'\n'+EXECUTION_INSTRUCTIONS,toolSection)
+    const system=context.system(instructions+context.execution.stableInstructions(),toolSection)
     const cachedSystem=cachedInstructions(session.values.model.family,system)
     // The request text is the first text part of the first user message on every request of the
     // run: nothing moves it, and the state, where it joins this message, comes after it. A chat's

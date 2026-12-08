@@ -117,6 +117,8 @@ func execute(ctx context.Context, run *adapter.Run, observation *observationStat
 		Context:           run.Context,
 		Purpose:           run.Purpose,
 		AllowConversation: run.AllowConversation,
+		Persona:           run.Persona,
+		LeaveOutTools:     run.LeaveOutTools,
 		Interactive:       run.Interactive,
 		CallTool:          r.gatedCall,
 		RuntimeCalls:      run.Gate,

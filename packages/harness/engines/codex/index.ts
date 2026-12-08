@@ -13,7 +13,7 @@ import { GateViolation } from '../../toolGate'
 import type { AssistantEvent, AgentAssistantSession, RequestAgentAssistantSession, EngineSession, Engine, McpToolResult, ProposalNote } from '../../engine'
 import type { AgentTool, AgentEvent } from '../../agent'
 import {
-  SYSTEM, CONVERSATION_SYSTEM, TEST_DESIGN_SYSTEM, BRIEF_SYSTEM, GRAPH_SYSTEM,
+  SYSTEM, conversationSystem, TEST_DESIGN_SYSTEM, BRIEF_SYSTEM, GRAPH_SYSTEM,
   openRun, eventIterator, guardedCallTool, withAbort, isCancelled,
   servedSchema, textOf, streamingProse, proseOf, hasProposalFence, extractProposal, isTerminalProposalSourceRefusal,
   wholeAnswer, withDeadline, toolTimeout, PROPOSE_PACK_TOOL, PROPOSE_PACK_INSTRUCTIONS, PROPOSAL_RECEIVED,
@@ -278,7 +278,7 @@ function runCodexLoop(session: RequestAgentAssistantSession): AsyncIterable<Assi
     }
     const instructions = session.purpose === 'graph' ? GRAPH_SYSTEM : session.purpose === 'brief' ? BRIEF_SYSTEM
       : session.purpose === 'test-design' ? TEST_DESIGN_SYSTEM
-      : session.allowConversation ? CONVERSATION_SYSTEM : SYSTEM
+      : session.allowConversation ? conversationSystem(session.persona) : SYSTEM
     // The agent's prompt ends with the host's changing state and, in a conversation, the execution
     // guidance, headed by STATE_HEADER as the model wires head the state part (agent#36, ADR-0005
     // layer 8), after the request text and a chat's index of earlier results (`run`). Its

@@ -12,7 +12,7 @@ import {MAX_TURNS} from '../engines/contract'
 import {utf8Bytes} from '../context/policy'
 import {frameBlock} from '../framing'
 import {ExecutionPaused,RequestCapRefusal,MAX_CHECKPOINT_BYTES,MAX_PROMPT_DIGESTS,validRequestCap,approvalNotShown,readApprovalDecision,readExecution,refusedResult,unknownOutcome,type ExecutionCheckpoint} from './state'
-import {CHECKPOINT_SCHEMA,CRITIQUE_SCHEMA,PROVENANCE_SCHEMA,recordsPolicy,refuseExpired,writeRecord,type RecordGuard,type RecordsPolicy} from '../records'
+import {CHECKPOINT_SCHEMA,CRITIQUE_SCHEMA,PROVENANCE_SCHEMA,RecordGuardCache,recordsPolicy,refuseExpired,writeCachedRecord,writeRecord,type RecordGuard,type RecordsPolicy} from '../records'
 
 export type PlanEvent=Extract<AssistantEvent,{type:'plan_revised'|'plan_departed'|'plan_completion_refused'|'plan_drift_decided'|'approval_requested'}>
 export const EXECUTION_INSTRUCTIONS = `TASK EXECUTION: For work requiring several stages, use update_plan to track concrete pending and in_progress steps. Close the active step with complete_plan_step and exact planRevision, using acknowledged operation ids or artifact observations; use not-needed with a reason for unnecessary work. update_plan may carry existing terminal rows unchanged. A plan decision applies only to its proposed task-list change and cannot approve a host action. Skip planning overhead for simple replies. Use the current accepted plan when present; do not repeatedly re-plan or ask the user to repeat an already authorized request. Update progress at meaningful boundaries, and preserve completed work across continuation. A task list is working state, not approval or proof: mark a step complete only when its required result exists, and distinguish a proposed change from a saved change. Keep a multi-stage task plan current; it estimates work but cannot grant more requests. An unsaved working object remains in the exact arguments of its completed operations. Continue from those retained arguments after validation or evaluation; rereading the saved workspace does not retrieve an unsaved proposal. Recheck the saved revision before applying changes. Use tool results already obtained; do not reread unchanged instructions or schemas or scan the entire conversation. On continuation, inspect the latest completed result and its exact arguments before doing more work. A newer saved workspace object takes precedence over an older chat draft when editing that object; preserve its identity. For a focused change, inspect the relevant contract once, make the smallest proposal, verify the affected behavior and return it. Do not restart discovery after context compaction. Before repeating a failed read, correct its arguments using the current context index. If blocked, state the exact missing information. When requests run low, finish the concrete result or call request_budget_increase with the reason and next concrete step. Desk owns budget extensions; this tool requests but never grants one. Never modify expected tests merely to match actual results. Current user instructions and host permissions remain authoritative.`
@@ -78,6 +78,8 @@ export class ExecutionController {
  private usageSources=new Map<string,{calls:number;milliseconds:number;bytes:number}>()
  private readonly recordPolicy:RecordsPolicy
  recordGuard?:()=>RecordGuard|undefined
+ /** What this controller's snapshots' storage passes left of members scanned before (#415). */
+ private readonly recordCache=new RecordGuardCache()
  /** #352: the durable run's writer's recorded form of a result, or nothing outside one. */
  recordedRead?:(result:McpToolResult)=>McpToolResult
  constructor(private session:EngineSession,private ledger:ContextLedger,members?:import('../policy').PolicyMembers){this.recordPolicy=recordsPolicy(members??{})}
@@ -253,7 +255,11 @@ export class ExecutionController {
   this.requestCap=requests;this.mutate({requestCap:requests,limit:requests})
  }
  /** The instructions and the state together, as an agent's prompt carries them. */
- guidance(){return EXECUTION_INSTRUCTIONS+'\n'+this.requestState()}
+ /** Set where the run left the plan family out (agent#413): the TASK EXECUTION paragraph is then in neither the system text nor the guidance. */
+ planLeftOut=false
+ guidance(){return this.planLeftOut?this.requestState():EXECUTION_INSTRUCTIONS+'\n'+this.requestState()}
+ /** What a model loop appends to its instructions for the stable system text: a line break and EXECUTION_INSTRUCTIONS, or nothing where the plan family is left out. */
+ stableInstructions(){return this.planLeftOut?'':'\n'+EXECUTION_INSTRUCTIONS}
  /** The part of the guidance that changes between requests: the repetition note, the request
   * counters, the plan, the operations index. A model loop sends it after the history, at the end
   * of every request, and EXECUTION_INSTRUCTIONS once in its stable system text. */
@@ -434,7 +440,7 @@ export class ExecutionController {
   const retain=this.state.retainUntil
   const payload=this.state
   mutateCheckpoint(payload,{status,context:this.ledger.snapshot(),schema:undefined,digest:undefined,retainUntil:undefined})
-  const snapshot=writeRecord(CHECKPOINT_SCHEMA,{...payload},this.recordPolicy,this.recordGuard?.(),new Date(),retain)
+  const snapshot=writeCachedRecord(this.recordCache,CHECKPOINT_SCHEMA,{...payload},this.recordPolicy,this.recordGuard?.(),new Date(),retain)
   if(utf8Bytes(JSON.stringify(snapshot))>MAX_CHECKPOINT_BYTES)throw toolInputFailure('The execution checkpoint is full. Completed work remains visible; start a focused follow-up before further work.')
   return structuredClone(snapshot)
  }

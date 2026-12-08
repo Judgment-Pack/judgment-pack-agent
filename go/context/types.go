@@ -465,6 +465,16 @@ type Session struct {
 	Purpose           string
 	AllowConversation bool
 	Interactive       bool
+	// Persona names the persona a conversation run opens with (agent#412): "" is the Desk's own
+	// (ConversationSystem) and PersonaHost the neutral line. Closed: any other value is refused when the
+	// session opens. It changes only the persona line; the data rule, the language instructions and the
+	// order of the layers are the run's as before.
+	Persona string
+	// LeaveOutTools names the built-in tool families the run leaves out of its offer (agent#413): edits,
+	// remember, review, plan and budget, closed; an unknown name is refused when the session opens. A
+	// call to a tool left out is refused as an unoffered one. Leaving out plan also leaves out the TASK
+	// EXECUTION paragraph. Nothing named is today's offer, byte for byte.
+	LeaveOutTools []string
 	// Critic is the run's word on the critic (ADR-0010): off, auto or on, the person's per-run
 	// control; it wins over CriticProject and the table's CriticDefault. "" states none.
 	Critic string
