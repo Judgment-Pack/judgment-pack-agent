@@ -36,7 +36,7 @@ _spec.loader.exec_module(g)
 # 9651d531d978be6c8cd296ffe644e8fd3dc0fe9b) ships them under scripts/dev/, unchanged since.
 VENDORED = {
     'scripts/dev/release_evidence.py': ('v0.16.0', 'lib/release_evidence.py',
-                                        '794e8d18733f36997edab747aeea341142854451a51102b07766bda8af723a3c'),
+                                        '95ed49da27ee6bac14a2d5201c5f033837d9e762dce6309e7695343de1a0de01'),
     'scripts/dev/check.sh': ('v0.15.0', 'templates/check.sh',
                              'e25ad69477cbb3c923cae51a557a6cb7d18598cdeaad1a78ddeca226279c686b'),
     'scripts/dev/handover_check.sh': ('v0.15.0', 'lib/handover_check.sh',
