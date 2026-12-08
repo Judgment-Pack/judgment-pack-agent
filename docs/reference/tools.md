@@ -62,10 +62,11 @@ The vectors in `contract/testdata/taxonomy/gateway-receipt-keys.json` were made 
 
 ### Gateway receipt refusals
 
-Every refusal of the verifier names the check that refused it (#403). Go returns a `*GatewayReceiptRefusal` whose `Check` is the check's name (the `GatewayCheck` constants); TypeScript throws a `GatewayReceiptRefusal` whose `check` is the name (`GatewayReceiptCheck`). The message stays as it was, Go's one sentence `Gateway receipt verification failed` and TypeScript's sentence for each check, so a host that matches a message reads what it read before. A `GatewayDescriptorRefusal` is one as well, whose check is its reason: in TypeScript it extends `GatewayReceiptRefusal`, and in Go it unwraps to one, so `errors.As` with a `*GatewayReceiptRefusal` reads the check of every refusal. Both verifiers make the checks in the order below and name the same check for the same input. Each case in `contract/testdata/taxonomy/gateway-receipt-v3.json` names the check its refusal gives, and both languages' tests assert it.
+Every refusal of the verifier names the check that refused it (#403). Go returns a `*GatewayReceiptRefusal` whose `Check` is the check's name (the `GatewayCheck` constants); TypeScript throws a `GatewayReceiptRefusal` whose `check` is the name (`GatewayReceiptCheck`). The message stays as it was, Go's one sentence `Gateway receipt verification failed` and TypeScript's sentence for each check, so a host that matches a message reads what it read before. A `GatewayDescriptorRefusal` is one as well, whose check is its reason: in TypeScript it extends `GatewayReceiptRefusal`, and in Go it unwraps to one, so `errors.As` with a `*GatewayReceiptRefusal` reads the check of every refusal. Both verifiers make the checks in the order below, cancellation first, and name the same check for the same input. Each case in `contract/testdata/taxonomy/gateway-receipt-v3.json` names the check its refusal gives, and both languages' tests assert it.
 
 | Check | When |
 | --- | --- |
+| `cancelled` | Go only: the context was done. Checked first of all, before the input is read, and checked again after a key's admission is looked up and once more after the signed artifact's shape, before the descriptor pin's reasons are given. Where Go names it, TypeScript throws the signal's reason, as any cancelled call does, before it reads the input and after it looks up a key's admission. |
 | `input` | The verification input: the context, the limit, the invocation's session (and, in TypeScript, its scope's form), the approval, the tool's name, and the arguments, a JSON object within its bound of values the gateway's canonical form holds. |
 | `trust` | The receipt trust is not a valid pin, for any reason but `descriptor-run-not-approved`, which is that reason's refusal. |
 | `approval` | The descriptor snapshot does not read, or the approval does not admit it or the tool. |
@@ -88,7 +89,6 @@ Every refusal of the verifier names the check that refused it (#403). Go returns
 | `statement` | The statement is not the expected form's, and no descriptor reason names it. |
 | `endpoint` | The endpoint, transport or server is not the approval's, or a stdio approval's receipt carries a transport or a server. |
 | `artifact` | The signed result's `content` is not an array or its `isError` is not a boolean. |
-| `cancelled` | Go only: the context was done. Where Go names it, TypeScript throws the signal's reason, as any cancelled call does. |
 
 The descriptor pin's reasons, below, are given after every check in this table, so a receipt refused for any of them, its signed artifact's shape included, is never given one (#403).
 

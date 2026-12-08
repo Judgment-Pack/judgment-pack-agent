@@ -59,6 +59,28 @@ type GatewayDescriptorPair struct {
 	Binding   string `json:"binding"`
 }
 
+// UnmarshalJSON reads a capture as the TypeScript verifier reads one (#438): exactly snapshot, statement
+// and binding, spelled so. A member of any other name, in any letter case, is refused with the malformed
+// pin's text where Go's decoder would drop it or match it to a field by case.
+func (p *GatewayDescriptorPair) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for name := range members {
+		if name != "snapshot" && name != "statement" && name != "binding" {
+			return errors.New(gatewayDescriptorPinMalformed)
+		}
+	}
+	type capture GatewayDescriptorPair
+	var read capture
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*p = GatewayDescriptorPair(read)
+	return nil
+}
+
 // GatewayDescriptorPin is one binding's pin: Approved, the captures the host approved (1 to
 // GatewayDescriptorPairsPerBinding, distinct), and Run, the one the run started under, which must
 // be among them. Every capture's binding reference names the binding the pin is held under.

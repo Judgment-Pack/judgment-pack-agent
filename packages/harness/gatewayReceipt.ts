@@ -300,12 +300,14 @@ export async function verifyGatewayResult(raw:McpToolResult,trust:GatewayReceipt
  // The arguments are input: bounded, and of values the gateway's canonical form holds, read before the trust, as the Go
  // verifier reads its own (#403).
  checked('input',()=>{boundValue(args,1<<20);canonical(args)})
+ // The trust is read once, here, before the first await (#398): the call verifies under its own copy of the pins, so
+ // nothing the host does to its trust while a key's admission is looked up changes what this call accepts. The copy is
+ // taken first and the copy is what is validated, as Go does (#438): a trust whose members answer differently between
+ // reads (an accessor) cannot pass the check on one answer and be verified under another.
+ try{trust=copyGatewayTrust(trust)}catch{throw new GatewayReceiptRefusal('trust','invalid Gateway trust')}
  const trustProblem=gatewayTrustProblem(trust)
  if(trustProblem==='descriptor-run-not-approved')throw new GatewayDescriptorRefusal(trustProblem)
  if(trustProblem)throw new GatewayReceiptRefusal('trust','invalid Gateway trust')
- // The trust is read once, here, before the first await (#398): the call verifies under its own copy of the pins, so
- // nothing the host does to its trust while a key's admission is looked up changes what this call accepts.
- trust=copyGatewayTrust(trust)
  const snapshot=checked('approval',()=>readDescriptorSnapshot(snapshotBytes))
  if(checked('approval',()=>descriptorApprovalProblem(snapshot,approval)||descriptorApprovalProblem(snapshot,approval,tool,approval.toolTaxonomies[tool])))throw new GatewayReceiptRefusal('approval','unapproved Gateway source')
  if(!object(raw)||Object.keys(raw).some(k=>!['content','structuredContent','isError'].includes(k))||!Object.hasOwn(raw,'structuredContent')||raw.isError===true||!Array.isArray(raw.content)||raw.content.length!==1)throw new GatewayReceiptRefusal('envelope','invalid Gateway envelope')

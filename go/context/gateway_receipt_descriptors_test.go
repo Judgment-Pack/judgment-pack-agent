@@ -484,6 +484,52 @@ func TestGatewayReceiptDescriptorReasonsLast(t *testing.T) {
 	}
 }
 
+// flippingContext is done from its Nth question on: Err answers nil until it has been asked after
+// times, and context.Canceled from then.
+type flippingContext struct {
+	context.Context
+	after, asked int
+}
+
+func (c *flippingContext) Err() error {
+	c.asked++
+	if c.asked > c.after {
+		return context.Canceled
+	}
+	return nil
+}
+
+// #438: the verifier asks whether the context is done at the start and once more after the receipt's last
+// check, before the pin's reasons are given, so a call cancelled in between is refused as cancelled and
+// never with the pin's reason. The receipt here is signed by the pinned key, so no admission lookup asks.
+func TestGatewayReceiptCancelledBeforeTheDescriptorReasons(t *testing.T) {
+	clockAt(t, receiptServedAt)
+	v := receiptVectors(t)
+	envelope, trust, key := syntheticReceipt(t, v, nil)
+	receipt := envelope["receipt"].(map[string]any)
+	receipt["acquisition"].(map[string]any)["descriptorProvenance"] = provenanceOf(previousCapture)
+	receiptSign(receipt, key)
+	trust.Descriptors = ticketsPin(currentCapture, previousCapture, currentCapture)
+	verify := func(ctx context.Context) error {
+		_, _, err := VerifyGatewayResult(ctx, receiptOuter(t, envelope), trust, receiptApproval(nil), receiptSnapshot(nil), v.Tool, v.Args, GatewayExecutionContext{ReceiptSession: v.Session}, GatewayReceiptEnvelopeBytes)
+		return err
+	}
+	var refusal *GatewayReceiptRefusal
+	var reason *GatewayDescriptorRefusal
+	counting := &flippingContext{Context: context.Background(), after: 1 << 30}
+	if err := verify(counting); !errors.As(err, &reason) || reason.Reason != GatewayDescriptorPairNotRun {
+		t.Fatalf("a call never cancelled: %v", err)
+	}
+	if counting.asked < 2 {
+		t.Fatalf("the context was asked %d times, not at the start and again before the pin's reasons", counting.asked)
+	}
+	// Done from the last question on: the one before the pin's reasons.
+	err := verify(&flippingContext{Context: context.Background(), after: counting.asked - 1})
+	if errors.As(err, &reason) || !errors.As(err, &refusal) || refusal.Check != GatewayCheckCancelled {
+		t.Fatalf("cancelled before the pin's reasons: %v", err)
+	}
+}
+
 // #403: a pin's entry read from JSON is read as the TypeScript verifier reads it: "customer": null, a
 // customer that is not a boolean, or another member is malformed, never read as false or dropped.
 func TestGatewayDescriptorPinJSON(t *testing.T) {
@@ -500,6 +546,33 @@ func TestGatewayDescriptorPinJSON(t *testing.T) {
 		}
 		if c.ok && (trust.Descriptors["tickets"].Customer != c.want || GatewayTrustProblem(&trust) != "") {
 			t.Fatalf("%s: read as %+v", c.customer, trust.Descriptors["tickets"])
+		}
+	}
+}
+
+// #438: a capture of a pin read from JSON is read as the TypeScript verifier reads it: exactly snapshot,
+// statement and binding, so a member more, or one spelled in another letter case, is malformed and never
+// dropped or matched to a field by case.
+func TestGatewayDescriptorPairJSON(t *testing.T) {
+	capture, _ := json.Marshal(currentCapture)
+	more := strings.TrimSuffix(string(capture), "}") + `,"note":"x"}`
+	cased := strings.Replace(string(capture), `"snapshot"`, `"Snapshot"`, 1)
+	for name, c := range map[string]struct {
+		approved, run string
+		ok            bool
+	}{
+		"as made":                            {string(capture), string(capture), true},
+		"an approved capture, a member more": {more, string(capture), false},
+		"the run, a member more":             {string(capture), more, false},
+		"a member in another case":           {string(capture), cased, false},
+	} {
+		var trust GatewayReceiptTrust
+		err := json.Unmarshal([]byte(`{"publicKey":"`+strings.Repeat("ab", 32)+`","authority":"gateway:test","descriptors":{"tickets":{"approved":[`+c.approved+`],"run":`+c.run+`}}}`), &trust)
+		if c.ok != (err == nil) || err != nil && err.Error() != gatewayDescriptorPinMalformed {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if c.ok && GatewayTrustProblem(&trust) != "" {
+			t.Fatalf("%s: the pin read as made is refused: %q", name, GatewayTrustProblem(&trust))
 		}
 	}
 }

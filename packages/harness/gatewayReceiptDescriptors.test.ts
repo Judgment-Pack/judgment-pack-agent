@@ -139,6 +139,21 @@ describe('a descriptor pin is read once, after the verification input',()=>{
   const trust:GatewayReceiptTrust={publicKey:'ab'.repeat(32),authority:vector.authority,descriptors:ticketsPin(previous,current)}
   for(const session of ['','agent-','unbound'])await expect(verifyGatewayResult(outer(core()),trust,approval(),snapshot(),vector.tool,vector.args,{receiptSession:session},GATEWAY_RECEIPT_ENVELOPE_BYTES,new AbortController().signal)).rejects.not.toBeInstanceOf(GatewayDescriptorRefusal)
  })
+ // The trust is copied first and the copy is validated (#438), as Go does: a trust whose `descriptors` answers a pin the
+ // first time it is read and nothing the second would otherwise pass the check on the pin and verify without one.
+ it('validates the copy of a trust whose members answer differently between reads',async()=>{
+  const {receipt,trust}=signedWith('',false,previous)
+  let reads=0
+  const flipping:GatewayReceiptTrust={publicKey:trust.publicKey,authority:trust.authority,get descriptors(){return reads++===0?ticketsPin(current,previous,current):undefined}}
+  // the receipt names the previous capture, approved but not the run's: only a verification that holds the pin refuses it
+  expect(await verdict(receipt,flipping)).toBe('descriptor-pair-not-run')
+  expect(reads).toBe(1)
+ })
+ it('refuses a trust that cannot be copied as a trust refusal',async()=>{
+  const {receipt}=signedWith('',false,current)
+  for(const bad of [null,undefined,{publicKey:'ab'.repeat(32),authority:vector.authority,descriptors:()=>1}])expect(await verdict(receipt,bad as never)).toBe('refused')
+  await expect(verifyGatewayResult(outer(receipt),null as never,approval(),snapshot(),vector.tool,vector.args,{receiptSession:vector.session},GATEWAY_RECEIPT_ENVELOPE_BYTES,new AbortController().signal)).rejects.toMatchObject({check:'trust'})
+ })
  for(const [path,alg] of paths.filter(([,,admitted])=>admitted)){
   it(path,async()=>{
    const {receipt,trust}=signedWith(alg,true,previous),descriptors=ticketsPin(current,previous,current),lookup=trust.admission!
@@ -166,6 +181,7 @@ describe('a descriptor pin\'s form',()=>{
   ['one approved twice',entry(e=>{e.approved=[current,{...current}]}),malformed],
   ['no run',{tickets:{approved:[current]}},malformed],
   ['a member more',{tickets:{approved:[current],run:current,note:'x'}},malformed],
+  ['a run with a member more',entry(e=>{e.run={...current,note:'x'}}),malformed],
   ['a run of another binding',entry(e=>{e.run=notes}),malformed],
   ['an approved capture of another binding',entry(e=>{e.approved=[notes,current]}),malformed],
   ['a capture with a member more',entry(e=>{e.approved=[{...previous,note:'x'},current]}),malformed],
