@@ -193,6 +193,41 @@ func TestRecordGuardCacheRescansAMemberWhoseLabelIsEmitted(t *testing.T) {
 	}
 }
 
+// A label that appears only in an object key decides the member's form once the guard emits it, as one in a
+// value does (agent#423): the cache scans that member again and writes what a full scan writes.
+func TestRecordGuardCacheRescansAMemberWhoseKeyHoldsAnEmittedLabel(t *testing.T) {
+	guard, full := recordCacheGuard(t), recordCacheGuard(t)
+	cache := &recordGuardCache{}
+	raw := []byte(`{"id":"run-1","status":"running","text":"start","durable":{"dispatches":[{"id":"d0","request":{"before [redacted: synth-key] after":1}}]}}`)
+	value, err := ParseJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := writeRecord(CheckpointSchema, value, RecordDefaults, guard, recordCacheNow, "", cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []*OutputGuard{guard, full} {
+		if _, err := g.Text("SYNTH-123456", "message", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := writeRecord(CheckpointSchema, value, RecordDefaults, guard, recordCacheNow, "", cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := WriteRecord(CheckpointSchema, value, RecordDefaults, full, recordCacheNow, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(first.JSON(), want.JSON()) {
+		t.Fatalf("the fixture does not exercise the key: emitting its label changes nothing:\n%s", want.JSON())
+	}
+	if !bytes.Equal(got.JSON(), want.JSON()) {
+		t.Fatalf("the cached pass wrote\n%s\nwhere a full scan writes\n%s", got.JSON(), want.JSON())
+	}
+}
+
 func recordCacheMembers(n int) *Value {
 	dispatches := Array()
 	for i := 0; i < n; i++ {

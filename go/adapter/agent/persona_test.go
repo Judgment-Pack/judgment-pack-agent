@@ -22,8 +22,8 @@ import (
 // leftOutProbes is one call to a tool of each family, and what the refusal of it says: the sentence of
 // the unoffered path.
 var leftOutProbes = map[string]struct{ tool, args, refusal string }{
-	"edits":    {"propose_edit", `{"document":"x","find":"a","replace":"b"}`, "Only the author may edit a proposal draft"},
-	"remember": {"remember", `{"content":"a fact"}`, gate.UnofferedRefusal("Only the author may propose memory.")},
+	"edits":    {"propose_edit", `{"document":"x","find":"a","replace":"b"}`, runcontext.LeftOutRefusal("propose_edit")},
+	"remember": {"remember", `{"content":"a fact"}`, gate.UnofferedRefusal(runcontext.LeftOutRefusal("remember"))},
 	"review":   {"request_review", `{"reason":"look again"}`, gate.UnofferedRefusal(runcontext.ReviewRefusal("left-out"))},
 	"plan":     {"update_plan", `{"explanation":"Inspect.","plan":[{"step":"Inspect","status":"pending"}]}`, "update_plan is not one of the tools this assistant may call"},
 	"budget":   {"request_budget_increase", `{"reason":"more","nextStep":"finish"}`, "request_budget_increase is not one of the tools this assistant may call"},
