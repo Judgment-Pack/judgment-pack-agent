@@ -3,6 +3,7 @@ package runcontext
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -947,6 +948,23 @@ func goalKitFails(t *testing.T, create GoalStoreFactory) string {
 
 func TestGoalConformancePassesTheMemoryKindAcrossARestart(t *testing.T) {
 	if property := goalKitFails(t, goalKind(nil, nil, false)); property != "" {
+		t.Fatal(property)
+	}
+}
+
+// #368: the TypeScript kit follows a refusal's `cause` chain as this one follows `%w`: a store that wraps what it refuses
+// passes in both.
+func TestGoalConformancePassesAStoreThatWrapsItsRefusals(t *testing.T) {
+	wrapped := func(f *goalFault) {
+		f.command = func(s *goalFault, ctx context.Context, input GoalTransition) (GoalAnswer, error) {
+			answer, err := s.durableGoalStore.CommandGoal(ctx, input)
+			if err != nil {
+				return answer, fmt.Errorf("the store refused: %w", fmt.Errorf("the goal table: %w", err))
+			}
+			return answer, nil
+		}
+	}
+	if property := goalKitFails(t, goalKind(wrapped, nil, false)); property != "" {
 		t.Fatal(property)
 	}
 }

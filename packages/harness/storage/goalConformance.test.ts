@@ -153,6 +153,15 @@ const STORES:[string,string,Fault][]=[
 const fails=(property:string)=>expect.objectContaining({name:'StorageConformanceFailure',property})
 describe('the goal conformance kit (#230)',()=>{
  it('passes the memory kind held as a durable one, across a real restart',async()=>{expect(await failsOn(kind())).toBeUndefined()})
+ // #368: Go's kit follows a `%w` wrap with errors.As; this one follows the `cause` chain, so a store that wraps its refusals passes in both.
+ it('passes a store that wraps every refusal it throws, as a cause, one or three deep',async()=>{
+  for(const depth of [1,3])expect(await failsOn(kind(store=>wrap(store,'commandGoal',original=>async(input,signal)=>{try{return await original(input,signal)}catch(error){let wrapped=error;for(let i=0;i<depth;i++)wrapped=new Error('the store refused',{cause:wrapped});throw wrapped}}))),`depth ${depth}`).toBeUndefined()
+ })
+ it('does not follow a cause chain past its bound, or round a cycle',async()=>{
+  const loop=new Error('loop');(loop as {cause?:unknown}).cause=loop
+  expect(await failsOn(kind(store=>wrap(store,'commandGoal',original=>async(input,signal)=>{try{return await original(input,signal)}catch(error){let wrapped=error;for(let i=0;i<9;i++)wrapped=new Error('the store refused',{cause:wrapped});throw wrapped}})))).toBeDefined()
+  expect(await failsOn(kind(store=>wrap(store,'commandGoal',()=>async()=>{throw loop})))).toBeDefined()
+ })
  for(const [property,fault] of FAULTS)it(`fails a store that breaks ${property}`,async()=>{await expect(runStoreGoalConformance(kind(fault))).rejects.toEqual(fails(property))})
  for(const [property,after] of RESTARTS)it(`fails a store whose restart breaks ${property}`,async()=>{await expect(runStoreGoalConformance(kind(undefined,after))).rejects.toEqual(fails(property))})
  for(const [name,property,fault] of STORES)it(`${name}: ${property}`,async()=>{await expect(runStoreGoalConformance(kind(fault))).rejects.toEqual(fails(property))})
