@@ -926,7 +926,7 @@
           "$ref": "#/$defs/routeSelection/properties/planning"
         },
         "description": {
-          "description": "Host text shown to the classifier with the label's name; never part of a route decision. One line of 1 to 200 UTF-16 code units (maxLength counts code points, so a text of astral characters can pass it and be refused by the readers, which count UTF-16 units): no control character (U+0000 to U+001F, U+007F to U+009F), no U+2028 or U+2029, and no lone surrogate (a pattern cannot say it; both readers refuse it).",
+          "description": "Host text shown to the classifier with the label's name; never part of a route decision. One line of 1 to 200 UTF-16 code units (maxLength counts code points, so a text of astral characters can pass it and be refused by the readers, which count UTF-16 units): no control character (U+0000 to U+001F, U+007F to U+009F), no U+2028 or U+2029, no lone surrogate and no U+FFFD (a pattern cannot say the first; both readers refuse both, since a policy decoded before it is read holds a lone surrogate as U+FFFD).",
           "type": "string",
           "minLength": 1,
           "maxLength": 200,

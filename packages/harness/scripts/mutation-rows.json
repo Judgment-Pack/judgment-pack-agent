@@ -18853,6 +18853,18 @@
    "status": "caught",
    "origin": "agent#368",
    "note": "Caught at successor.test.ts > reads the question continuation once. Go twin: none; Go reads a struct copy, which cannot answer twice."
+  },
+  {
+   "name": "#438 the receipt trust is validated before it is copied",
+   "file": "gatewayReceipt.ts",
+   "find": " try{trust=copyGatewayTrust(trust)}catch{throw new GatewayReceiptRefusal('trust','invalid Gateway trust')}\n const trustProblem=gatewayTrustProblem(trust)\n if(trustProblem==='descriptor-run-not-approved')throw new GatewayDescriptorRefusal(trustProblem)\n if(trustProblem)throw new GatewayReceiptRefusal('trust','invalid Gateway trust')\n",
+   "replace": " const trustProblem=gatewayTrustProblem(trust)\n if(trustProblem==='descriptor-run-not-approved')throw new GatewayDescriptorRefusal(trustProblem)\n if(trustProblem)throw new GatewayReceiptRefusal('trust','invalid Gateway trust')\n trust=copyGatewayTrust(trust)\n",
+   "tests": [
+    "gatewayReceiptDescriptors.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#438",
+   "note": "Validates the host's trust and then copies it, so a trust whose descriptors member answers a pin the first time it is read and nothing the second is checked on the pin and verified without one. Caught at gatewayReceiptDescriptors.test.ts > validates the copy of a trust whose members answer differently between reads: the receipt naming a capture that is not the run's verifies. Go twin: none; Go copies the trust first and validates the copy."
   }
  ]
 }

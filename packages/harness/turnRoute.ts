@@ -18,8 +18,8 @@ const exact=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).every(k=>ke
 const id=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=100&&!/[\u0000-\u001f]/.test(v)
 const names=(v:unknown):v is string[]=>Array.isArray(v)&&v.length<=128&&v.every(id)&&new Set(v).size===v.length
 const digest=(v:unknown)=>typeof v==='string'&&/^sha256:[0-9a-f]{64}$/.test(v)
-/** One to 200 UTF-16 units on one line: no C0 control, DEL, C1 control, U+2028 or U+2029 (some tokenizers read the last two as a line break), and no lone surrogate, which Go reads as U+FFFD (#429). */
-const description=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200&&!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v)&&scalarText(v)
+/** One to 200 UTF-16 units on one line: no C0 control, DEL, C1 control, U+2028 or U+2029 (some tokenizers read the last two as a line break), no lone surrogate (Go reads one as U+FFFD, #429) and no U+FFFD itself, since a policy decoded before it is read cannot tell the two apart (#435). */
+const description=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200&&!/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufffd]/.test(v)&&scalarText(v)
 const ROUTE_CLASSIFIER_INSTRUCTIONS='Choose exactly one declared route label for the current request. Return a choose_turn_route call or exactly {"label":"<declared label>"}. This selects cost and focus only, never authority.'
 /** The classifier's instruction text: the fixed line, then, when any label has a description, every label in sorted order (a label without one by name only). */
 export function routeClassifierGuidance(labels:Record<string,RouteLabel>):string{
