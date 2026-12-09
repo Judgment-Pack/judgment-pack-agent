@@ -417,16 +417,17 @@ func (t *turnState) dispatch(ctx context.Context, name string, args json.RawMess
 	if name == runcontext.RequestReview && (!offered[name] || !t.r.sc.ReviewAdmitted()) {
 		return bare(t.refuseReview(name, args)), nil
 	}
-	// agent#430: a history reader the host left out is refused with that reason, and never runs.
-	if !offered[name] && t.r.sc.HistoryLeftOut(name) {
-		t.r.deliver(t.callEvent("", name, nonEmpty(args), ""))
-		result := textResult(gate.UnofferedRefusal(runcontext.LeftOutRefusal(name)), true)
-		t.r.deliver(t.resultEvent("", name, result, ""))
-		return bare(result), nil
-	}
 	if !offered[name] {
 		if rejected := t.rejectToolStep(name, args); rejected != nil {
 			return bare(*rejected), nil
+		}
+		// agent#430, agent#434: a history reader the host left out is refused with that reason and its guardrail, and never
+		// runs. After the repeat-work and reserved-for-a-final-answer check, as every TypeScript engine orders them.
+		if t.r.sc.HistoryLeftOut(name) {
+			t.r.deliver(t.callEvent("", name, nonEmpty(args), ""))
+			result := textResult(gate.UnofferedRefusal(t.r.sc.RefuseHistory(name)), true)
+			t.r.deliver(t.resultEvent("", name, result, ""))
+			return bare(result), nil
 		}
 		result, err := t.refuseUnoffered(ctx, name, args)
 		return bare(result), err

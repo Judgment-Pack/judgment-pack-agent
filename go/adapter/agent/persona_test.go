@@ -197,3 +197,37 @@ func TestTheCriticKeepsItsReadersWhenTheHistoryFamilyIsLeftOut(t *testing.T) {
 		}
 	}
 }
+
+// historySequence is what a run's stream says of one call to name, in order: the call, the guardrail, the result.
+func historySequence(events []contract.RunEvent, name string) []string {
+	var out []string
+	for _, event := range events {
+		switch {
+		case event.ToolCall != nil && event.ToolCall.Name == name:
+			out = append(out, "tool_call")
+		case event.Guardrail != nil && event.Guardrail.Tool == name:
+			out = append(out, "guardrail "+event.Guardrail.Action+": "+event.Guardrail.Detail)
+			if event.Guardrail.Reason != nil {
+				out = append(out, "reason "+*event.Guardrail.Reason)
+			}
+		case event.ToolResult != nil && event.ToolResult.Name == name:
+			out = append(out, "tool_result")
+		}
+	}
+	return out
+}
+
+// agent#434: the author's call to a history reader left out puts a guardrail refused on the stream between the
+// call and its result, as every TypeScript engine does and as the other families left out do.
+func TestACallToAHistoryReaderLeftOutEarnsItsGuardrailBetweenTheCallAndTheResult(t *testing.T) {
+	for _, name := range runcontext.HistoryReaders {
+		_, events := agentConversation(t, func(run *adapter.Run) { run.LeaveOutTools = []string{"history"} }, func(request adapter.AgentRequest, callbacks adapter.AgentCallbacks) error {
+			_, err := callbacks.Tool(context.Background(), adapter.AgentToolCall{ID: "call-1", Name: name, Arguments: json.RawMessage(`{"id":"x"}`)})
+			return err
+		})
+		want := []string{"tool_call", "guardrail refused: " + runcontext.LeftOutRefusal(name), "tool_result"}
+		if got := historySequence(events, name); !slices.Equal(got, want) {
+			t.Errorf("%s: the stream says %q, want %q", name, got, want)
+		}
+	}
+}

@@ -41,7 +41,7 @@ import {
 import { runAssistantSession } from './session'
 import { normalize } from './thinking'
 import { codex } from './engines/codex'
-import { HISTORY_READERS, PROPOSE_PACK_SCHEMA, type ToolFamily } from './engines/contract'
+import { HISTORY_READERS, PROPOSE_PACK_SCHEMA, leftOutRefusal, type ToolFamily } from './engines/contract'
 import { questionTool } from './questions'
 import { TASK_PROFILES, delegationTool } from './delegationContract'
 import { currentContractReplayTools } from './certification/scriptedServer'
@@ -311,6 +311,31 @@ describe('the critic’s tools are an allow-list of reads (agent#10)', () => {
       for (const name of HISTORY_READERS) expect(names(requests.find((request) => request.phase === 'author')!)).not.toContain(name)
       expect(names(requests.find((request) => request.phase === 'critic')!)).toEqual(expect.arrayContaining(['read_window', 'search']))
     }
+  })
+
+  it('codex: the author’s call to a history reader left out is refused with the left-out reason and its guardrail, and never runs (agent#434)', async () => {
+    const events: AssistantEvent[] = []
+    const answers: { text: string; isError: boolean }[] = []
+    const runtime = await gatedRuntime({ tools: [...currentContractReplayTools(), TEST_CASES_TOOL], allowed: [...ASSISTANT_TOOLS], handle: answerWith(APPROVE), onEvent: (event) => events.push(event) })
+    const run: AgentRun = async (request, callbacks) => {
+      // The author's offer holds none of the readers: the model names one that is not offered, as a wire may let it.
+      expect(request.tools.map((tool) => tool.description.split(':')[0])).not.toContain('read_window')
+      answers.push(await callbacks.tool({ id: 'author-1', name: 'read_window', arguments: { id: 'x' } }, callbacks.signal))
+      await callbacks.event({ type: 'message', id: 'a', text: 'Hello.', phase: 'final' })
+    }
+    try {
+      await runAssistantSession(codex, {
+        prompt: 'Say hello.', testPrompt: '', tools: runtime.tools, callTool: runtime.callTool, hostTools: [], allowConversation: true, critic: 'off',
+        leaveOutTools: ['history'], agent: { model: 'agent-model', run }, signal: new AbortController().signal
+      }, (event) => events.push(event))
+    } finally {
+      await runtime.close()
+    }
+    expect(answers).toHaveLength(1)
+    expect(answers[0]).toMatchObject({ isError: true })
+    expect(answers[0]!.text).toContain(leftOutRefusal('read_window'))
+    expect(refusalOf(events, 'read_window')).toMatchObject([{ type: 'tool_call', name: 'read_window' }, { type: 'guardrail', tool: 'read_window', action: 'refused', detail: leftOutRefusal('read_window') }, { type: 'tool_result', name: 'read_window', isError: true }])
+    expect(runtime.seen.map((call) => call.name)).not.toContain('read_window')
   })
 
   it.each(['vercel', 'codex'] as const)('%s: the critic’s own reads go through the same gate as the loop’s', async (engine) => {

@@ -1456,7 +1456,11 @@ set ends the run with a `configuration` failure and nothing is sent.
   in a request, so with `history` left out the preview of a large request, an overflowed result's notice, the
   compaction notice and the chat index all still point at a reader the author is refused: the middle of a large
   request and the rest of a large result cannot be read. Leave `history` out only where the whole chat fits in the
-  prompt.
+  prompt. The unchanged system text is the native-tool-call text: on an endpoint without native tool calls the
+  tools are described in the system text, and that section shrinks by the four readers' entries, the rest of the
+  text staying. The refusal puts a `guardrail` `refused` event (no reason) between the call and its result, on every
+  route; the check that a call repeats completed work, or that the request is reserved for a final answer, comes
+  first, so such a call is turned away for that reason without the guardrail.
 
 `persona` and `leaveOutTools` are run options, not run state: neither is stored in a checkpoint. A host that
 resumes a run must send them again; a host that does not gets the default persona and the full offer back.
