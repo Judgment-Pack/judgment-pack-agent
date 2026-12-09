@@ -12,7 +12,7 @@ import {CHECKPOINT_SCHEMA,RECORD_DEFAULTS,RecordsExpired,recordDigest,writeRecor
 import {readExecution} from '../execution/state'
 import {MemoryRunStore,checkpointCallbackRunStore,type RunCommit,type RunReceipt,type RunStore} from './run'
 import type {RunHistoryCommit,RunHistoryReceipt} from './history'
-import {fenceOf,fencedRunStore,type LeaseFence,type LeaseLifetime} from './lease'
+import {attachReauthorizedDispatch,fenceOf,fencedRunStore,type LeaseFence,type LeaseLifetime} from './lease'
 import {parkRun,resumeParked,wakeKeyDigest,wakeRun,type WaitLifetime} from './wait'
 import {RunComplete,durableSession,questionAnswers} from './writer'
 import {QUESTION_ANSWERED,SuccessorRefused,makeSuccessor,questionAnswerText,successorRunId,successorVersion,type QuestionAnswer,type RunSuccessor} from './successor'
@@ -332,6 +332,13 @@ const objectiveCheckpoint=(c:Record<string,unknown>)=>{
  const {pending:_,...planState}=nativeCheckpoints.items[1]!.planState as Record<string,unknown>
  Object.assign(c,{version:3,plan:nativeCheckpoints.items[1]!.plan,planState})
 }
+/** A complete head whose last dispatch is a host call a trusted re-authorization refusal never admitted, as a re-authorization
+ * claim's continuation finds it (#226, #328). */
+const REAUTH_OPERATION={run:PREDECESSOR,operation:'dispatch-1',source:'tracker',tool:'create_issue',requestDigest:`sha256:cf175bce52f95f7aa6f44ea30afe781290b5d7060403b47a4010b4867a0944be`}
+const reauthCheckpoint=(c:Record<string,unknown>)=>{
+ const row={id:'dispatch-1',kind:'host',read:false,state:'unknown',source:'tracker',tool:'create_issue',requestDigest:REAUTH_OPERATION.requestDigest,fingerprint:'sha256:75f7b28630b176e48e6a125d3398c4d1d18973b80b4240e8b45dd0f46334831b',request:'{"title":"Mileage"}',scope:{execution:PREDECESSOR,role:'author'},failure:{version:1,code:'authentication',source:'tool',outcome:'not-started',detail:'ReauthorizationRequired: the connection needs re-authorization; the operation was not admitted.'}}
+ Object.assign(c,{version:2,durable:{dispatches:[row],observations:[],children:[]}})
+}
 const STAMP={command:'bind',actor:'person-reviewer',at:'2026-10-01T00:00:00.000Z'}
 const OBJECTIVE_GOAL={version:1,kind:'goal',resource:PREDECESSOR,revision:1,journal:[],objectives:[{id:'objective-1',state:'active',created:STAMP,plan:{id:'accepted-plan',revision:'sha256:a8e181bf218df2f98469173636720266f4e0da8fe4f55d8f13d9eb80e5891233',steps:[{step:'Inspect',index:0}],bound:STAMP}}]}
 
@@ -390,6 +397,35 @@ describe('what a successor is made of, and what it is not (#340 review)',()=>{
   let through:RunStore=store
   if(objective)store.goal=OBJECTIVE_GOAL;else through=await claimedJob(s)
   const continuation=()=>admitted(store,()=>open({runStore:{store:through,id:PREDECESSOR,resume:true},...(objective?{}:{jobContinuation:{job:'job-1'}})}))
+  await continuation()
+  s.clock.at+=MINUTE
+  await asSuccessor(s)
+  await expect(continuation()).rejects.toEqual(refused('succeeded'))
+ })
+ // #368: the session reads each continuation once, as Go reads its struct copy once: an accessor that answers differently the
+ // second time cannot undo what the first answer decided.
+ it('reads the question continuation once: a second answer of none decides nothing',async()=>{
+  const s=await scene()
+  let reads=0
+  await expect(open({runStore:{store:s.store,id:'run-fresh'},get questionContinuation(){return reads++===0?'wait-q':undefined}})).rejects.toEqual(waitRefused('invalid'))
+ })
+ // #368: the opened session carries the continuations as first read, never a later read of the input's accessors.
+ it('the opened session carries each continuation as first read',async()=>{
+  const s=await scene()
+  let reads=0
+  const opened=await open({runStore:{store:s.store,id:'run-fresh'},get jobContinuation(){return reads++===0?undefined:'job-late'}})
+  expect(opened.context?.jobContinuation).toBeUndefined()
+ })
+ // #368: a re-authorization claim's continuation of a complete head is refused the same way: its view is admitted while the
+ // head's last question has no successor, and refused `succeeded` once it has one.
+ it('a head whose question has its successor resumes no other way: a re-authorization claim\'s continuation',async()=>{
+  const s=await scene(reauthCheckpoint),store=s.store
+  const fence=fenceOf(await store.acquireLease({resource:PREDECESSOR,owner:'worker-b',expectedRevision:s.revision,durationMs:MINUTE}))
+  const through=fencedRunStore(store,fence)
+  attachReauthorizedDispatch(through,REAUTH_OPERATION,fence)
+  const continuation=()=>open({runStore:{store:through,id:PREDECESSOR,resume:true}})
+  // Through a plain store a complete head is RunComplete; through the claim's view it is admitted.
+  await expect(open({runStore:{store,id:PREDECESSOR,resume:true}})).rejects.toBeInstanceOf(RunComplete)
   await continuation()
   s.clock.at+=MINUTE
   await asSuccessor(s)

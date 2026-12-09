@@ -2,6 +2,7 @@ import {AIFailureError,authoredFailure,failure} from '../failures'
 import {canonicalJSON} from '../context/chat'
 import {sha256} from '../records'
 import {storageId} from './common'
+import {leased} from './leaseViewOwner'
 import {StorageConformanceFailure} from './conformance'
 import {principalBinding,sameBinding,validPrincipalBinding,type PrincipalBinding,type PrincipalRecord} from '../principal'
 import type {StorageRevision} from './common'
@@ -424,9 +425,6 @@ export async function certifyEffectHost(create:(authority:LeaseAuthority)=>Effec
  certified.set(wrapper,{host,dispatch,authority})
  return wrapper
 }
-/** #226: a resumed re-authorization wait's grant: the one never-admitted dispatch its continuation may send again. */
-interface ReauthorizedGrant {operation:EffectOperation;used:boolean}
-const leased=new WeakMap<object,{fence:LeaseFence;store:RunStore;effectHost?:EffectHost;reauthorization?:ReauthorizationRequired;grant?:ReauthorizedGrant}>()
 const bind=(store:object,name:string)=>{const method=(store as Record<string,unknown>)[name];return typeof method==='function'?method.bind(store):undefined}
 const HISTORY_METHODS=['stageHistoryObjects','readHistoryHead','readHistoryPage','readHistoryObject','loadContextSnapshot','commitContextSnapshot','commitHistoryMetadata','readHistoryMetadataPage'] as const
 /** A view of a lease store whose every checkpoint commit presents this fence, checked by the store in the same
@@ -467,8 +465,6 @@ export function admitUnattended(input:{store:RunStore;effectHost?:EffectHost;cha
 }
 /** admitUnattended, then the fenced view the unattended run uses as its RunStore. */
 export function unattendedRunStore(input:{store:RunStore;fence:LeaseFence;effectHost:EffectHost}):RunStore{admitUnattended(input);return fencedRunStore(input.store,input.fence,input.effectHost)}
-/** @internal The store and fence behind a fenced view; undefined for any other store. */
-export function leasedViewOf(store:RunStore):{fence:LeaseFence;store:RunStore}|undefined{const lease=leased.get(store);return lease?{fence:lease.fence,store:lease.store}:undefined}
 /** @internal #355: a claimed wait's continuation is the claim's own, opened through a fenced view of this run whose fence is
  * the owner and epoch the claim recorded, as a re-authorization claim's is. Each of its commits is then fenced by the
  * claim's lease, so a later lease of the run (a successor's create, a takeover) stops it; through any other store it

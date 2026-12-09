@@ -137,12 +137,12 @@ func (s leasesAnyRun) AcquireLease(ctx context.Context, request LeaseAcquire) (l
 	return lease, err
 }
 
-// anyKey is a store kind whose WakeWait takes whatever key it is shown.
 // readsNoDeadline reads no run deadline where the store holds one (#368).
 type readsNoDeadline struct{ durableWaitStore }
 
 func (readsNoDeadline) ReadRunDeadline(context.Context, string) (*RunLimit, error) { return nil, nil }
 
+// anyKey is a store kind whose WakeWait takes whatever key it is shown.
 type anyKey struct{ durableWaitStore }
 
 func (s anyKey) WakeWait(ctx context.Context, evidence WakeEvidence) (WakeDisposition, error) {

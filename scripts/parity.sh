@@ -403,6 +403,7 @@ $pkg/storage/nativePlanPause.test.ts
 $pkg/storage/nativePlanPause.ts
 $pkg/receiptQuarantine.test.ts
 $pkg/storage/lease.ts
+$pkg/storage/leaseViewOwner.ts
 $pkg/storage/lease.test.ts
 $pkg/storage/delegateChatScope.test.ts
 $pkg/storage/wait.ts
