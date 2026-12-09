@@ -9,7 +9,7 @@ import {encodeRequest,readAnswer,humanText,type WireAnswer} from '../engines/dee
 import {modelCompletion} from '../completion'
 import {authoredFailure} from '../failures'
 import {durableOwner} from './writer'
-import {validRoutingPolicy,decideTurnRoute,restoreTurnRoute,routeOffers,routeDigest,widenedTurnRoute,matchesRouteRule,routeClassifierGuidance,type RoutingPolicy,type TurnRoute,type RouteCatalogue,type RouteClassifierRecord} from '../turnRoute'
+import {validRoutingPolicy,decideTurnRoute,restoreTurnRoute,routeOffers,routeDigest,widenedTurnRoute,matchesRouteRule,routeClassifierGuidance,ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS,type RoutingPolicy,type TurnRoute,type RouteCatalogue,type RouteClassifierRecord} from '../turnRoute'
 
 const needs=new WeakSet<object>()
 class RouteCapabilityNeeded extends Error {constructor(){super('TurnRouteCapabilityNeeded');needs.add(this)}}
@@ -153,7 +153,7 @@ export function routingPolicyFromMembers(m:import('../policy').PolicyMembers):Ro
 /** Ceiling is rechecked after every canonical request rewrite, before physical claim. */
 export function enforceRouteClassifierCeiling(family:string,raw:string,ceiling:number):string{
  const body=JSON.parse(raw) as Record<string,unknown>
- if(!body||typeof body!=='object'||Array.isArray(body)||!Number.isInteger(ceiling)||ceiling<1||ceiling>64)throw Error('TurnRouteClassifierUnsupported')
+ if(!body||typeof body!=='object'||Array.isArray(body)||!Number.isInteger(ceiling)||ceiling<1||ceiling>ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS)throw Error('TurnRouteClassifierUnsupported')
  if(family==='openai-compatible'||family==='anthropic'){
   const fields=family==='anthropic'?['max_tokens']:['max_tokens','max_completion_tokens'];let found=false
   for(const field of fields)if(Object.hasOwn(body,field)){body[field]=ceiling;found=true}

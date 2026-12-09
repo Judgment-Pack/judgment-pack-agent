@@ -18865,6 +18865,18 @@
    "status": "caught",
    "origin": "agent#438",
    "note": "Validates the host's trust and then copies it, so a trust whose descriptors member answers a pin the first time it is read and nothing the second is checked on the pin and verified without one. Caught at gatewayReceiptDescriptors.test.ts > validates the copy of a trust whose members answer differently between reads: the receipt naming a capture that is not the run's verifies. Go twin: none; Go copies the trust first and validates the copy."
+  },
+  {
+   "name": "#425 the classifier request is refused above the old cap of 64 output tokens",
+   "file": "storage/turnRouteOwner.ts",
+   "find": "ceiling<1||ceiling>ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS)",
+   "replace": "ceiling<1||ceiling>64)",
+   "tests": [
+    "storage/turnRouteConsumer.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#425",
+   "note": "The request rewrite refuses a cap the policy admits, so a policy with maxOutputTokens 65 to 256 never sends its classifier and every turn takes the default route. Caught at turnRouteConsumer.test.ts > sends the classifier request with the policy's cap of 65 and of 256 output tokens, on vercel and deepagents. Go twin: none; Go has no second bound."
   }
  ]
 }

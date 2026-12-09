@@ -287,3 +287,19 @@ v0.18.0.
 
 No live comparison has passed for this release, and no answer-quality, token-saving or
 monetary-cost result is claimed. Routing remains off by default.
+
+## v0.18.0 scope decision
+
+v0.18.0 adds one opt-in family to `LeaveOutTools` (`history`, #430) and optional route label
+descriptions (#426), raises the route classifier's caps (#425), and otherwise makes the two
+languages agree and fixes review findings. With no new option set, no label description and no
+source schema holding a lone surrogate, a run sends the same system text and the same tool offer as
+v0.17.0, byte for byte, and a classifier without descriptions sends v0.17.0's request; contract
+vectors in both languages hold that request. The evaluation corpus replay therefore compares
+nothing this release changed for a host on the defaults, and v0.18.0 ships without it as a release
+gate, under the release owner's standing authority for routine release decisions. A host that sets
+the new options or descriptions changes its own prompt and owns that comparison. The maintainer can
+reverse this before the tag. Issue #169 is on milestone v0.19.0.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.

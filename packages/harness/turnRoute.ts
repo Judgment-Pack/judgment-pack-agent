@@ -29,13 +29,15 @@ export function routeClassifierGuidance(labels:Record<string,RouteLabel>):string
 }
 /** A route decision carries the selection only, never the description. */
 export const routeLabelSelection=(label:RouteLabel):RouteSelection=>Object.fromEntries(Object.entries(label).filter(([k])=>k!=='description')) as RouteSelection
+/** The classifier's output token cap, the one bound the policy check and the request's rewrite both hold (#425). */
+export const ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS=256
 export const routeDigest=(v:unknown)=>`sha256:${sha256(canonicalJSON(v))}`
 export function validRouteSelection(v:unknown):v is RouteSelection{return object(v)&&exact(v,['route','tier','skills','tools','operations','planning'])&&(v.route==='direct'||v.route==='agent')&&(v.tier===undefined||id(v.tier))&&names(v.skills)&&(v.tools==='all'||names(v.tools))&&(v.operations==='all'||names(v.operations)&&v.operations.every(x=>(OPERATION_FAMILIES as readonly string[]).includes(x)))&&(v.planning==='offered'||v.planning==='withheld')}
 export function validRouteLabel(v:unknown):v is RouteLabel{return object(v)&&(v.description===undefined||description(v.description))&&validRouteSelection(routeLabelSelection(v as RouteLabel))}
 export function validRoutingPolicy(v:unknown):v is RoutingPolicy{
  if(!object(v)||!exact(v,['mode','tiers','rules','classifier'])||!['off','rules','auto'].includes(String(v.mode))||!names(v.tiers)||!v.tiers.length)return false
  if(v.rules!==undefined&&(!Array.isArray(v.rules)||v.rules.length>64||new Set(v.rules.map(r=>object(r)?r.id:null)).size!==v.rules.length||!v.rules.every(r=>object(r)&&exact(r,['id','when','route'])&&id(r.id)&&object(r.when)&&exact(r.when,['mode','attachments','artifact','turnBytes','maxTurnBytes','slash'])&&Object.entries(r.when).every(([k,x])=>k==='mode'||k==='slash'?id(x):k==='artifact'||k==='attachments'?typeof x==='boolean':Number.isSafeInteger(x)&&Number(x)>=0&&Number(x)<=1048576)&&validRouteSelection(r.route))))return false
- if(v.classifier!==undefined){const c=v.classifier;if(!object(c)||!exact(c,['labels','maxOutputTokens','timeoutMilliseconds'])||!object(c.labels)||Object.keys(c.labels).length<1||Object.keys(c.labels).length>32||!Object.entries(c.labels).every(([k,r])=>/^[a-z][a-z0-9_-]{0,31}$/.test(k)&&validRouteLabel(r))||!Number.isSafeInteger(c.maxOutputTokens)||Number(c.maxOutputTokens)<1||Number(c.maxOutputTokens)>256||!Number.isSafeInteger(c.timeoutMilliseconds)||Number(c.timeoutMilliseconds)<1||Number(c.timeoutMilliseconds)>30000)return false}
+ if(v.classifier!==undefined){const c=v.classifier;if(!object(c)||!exact(c,['labels','maxOutputTokens','timeoutMilliseconds'])||!object(c.labels)||Object.keys(c.labels).length<1||Object.keys(c.labels).length>32||!Object.entries(c.labels).every(([k,r])=>/^[a-z][a-z0-9_-]{0,31}$/.test(k)&&validRouteLabel(r))||!Number.isSafeInteger(c.maxOutputTokens)||Number(c.maxOutputTokens)<1||Number(c.maxOutputTokens)>ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS||!Number.isSafeInteger(c.timeoutMilliseconds)||Number(c.timeoutMilliseconds)<1||Number(c.timeoutMilliseconds)>30000)return false}
  return new TextEncoder().encode(canonicalJSON(v)).length<=65536
 }
 export function validTurnRoute(v:unknown):v is TurnRoute{

@@ -32,6 +32,16 @@ for(const engine of [vercel,deepagents])describe(`${engine.id} actual classifier
   const line=cp.usage.rows.find((row:{role:string})=>row.role==='classifier');expect(line.requests).toBe(1);if(outcome!=='refusal'){expect(line.tokens.inputTokens).toBe(3);expect(line.tokens.outputTokens).toBe(2)}
   expect(cp.completions[0].role).toBe('classifier');expect(cp.turnRoute.classifier.status).toBe(outcome==='label'?'label':outcome==='unknown'?'unknown-label':'refused')
  })
+ // #425: every cap the policy admits, up to 256, is sent as the classifier's own; none is refused at the request.
+ for(const cap of [64,65,256])it(`sends the classifier request with the policy's cap of ${cap} output tokens`,async()=>{
+  const store=new MemoryRunStore(),bodies:string[]=[]
+  const session=fixture(store,async(_suffix,r)=>{bodies.push(r.body);return response(bodies.length===1?JSON.stringify({label:'cheap'}):'Done.')})
+  delete session.route
+  session.policy={version:2,routing:{mode:'auto',tiers:['off','on'],classifier:{labels:{cheap:selection},maxOutputTokens:cap,timeoutMilliseconds:1000}}}
+  const events=await consume(engine.start(session));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(bodies).toHaveLength(2)
+  const request=JSON.parse(bodies[0]!);expect(request.max_tokens??request.max_completion_tokens).toBe(cap)
+  const cp=await saved(store);expect(cp.turnRoute.decidedBy).toBe('classifier');expect(cp.turnRoute.classifier.status).toBe('label')
+ })
  // #429: the classifier's instruction text and its digest are the contract's vector, which the Go engine holds to as well; each engine's whole request and prompt digest are its own bytes (the undescribed request is the one v0.17.0 built, before label descriptions).
  for(const c of classifierRequests.cases)it(`builds the classifier's request byte for byte, and its prompt digest, as the contract's vector (${c.id})`,async()=>{
   const store=new MemoryRunStore(),bodies:string[]=[]
