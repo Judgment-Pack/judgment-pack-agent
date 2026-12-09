@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -325,5 +326,160 @@ func TestWithoutTheBudgetFamilyARunAtItsLimitPausesAsItDoesWhenAnIncreaseIsRefus
 	}
 	if requests[0].tools["request_budget_increase"] || !requests[0].tools["lookup"] {
 		t.Fatal("the budget tool is offered, or the run's own tools are not")
+	}
+}
+
+// historySequence is what a run's stream says of one call to name, in order: the call, the guardrail, the result.
+func historySequence(events []contract.RunEvent, name string) []string {
+	var out []string
+	for _, event := range events {
+		switch {
+		case event.ToolCall != nil && event.ToolCall.Name == name:
+			out = append(out, "tool_call")
+		case event.Guardrail != nil && event.Guardrail.Tool == name:
+			out = append(out, "guardrail "+event.Guardrail.Action+": "+event.Guardrail.Detail)
+			if event.Guardrail.Reason != nil {
+				out = append(out, "reason "+*event.Guardrail.Reason)
+			}
+		case event.ToolResult != nil && event.ToolResult.Name == name:
+			out = append(out, "tool_result")
+		}
+	}
+	return out
+}
+
+// agent#434: the author's call to a history reader left out puts a guardrail refused on the stream between the
+// call and its result, as every TypeScript engine does and as the other families left out do, on both wires.
+func TestACallToAHistoryReaderLeftOutEarnsItsGuardrailBetweenTheCallAndTheResult(t *testing.T) {
+	for _, text := range []bool{false, true} {
+		for _, name := range runcontext.HistoryReaders {
+			_, events := conversation(t, func(run *adapter.Run) {
+				if text {
+					textTools(run)
+				}
+				run.LeaveOutTools = []string{"history"}
+			}, func(n int, _ asked) *http.Response {
+				if n == 1 {
+					if text {
+						return textCall(name, `{"id":"x"}`)
+					}
+					return call(name, `{"id":"x"}`)
+				}
+				return observationReply("Done.", nil)
+			})
+			want := []string{"tool_call", "guardrail refused: " + runcontext.LeftOutRefusal(name), "tool_result"}
+			if got := historySequence(events, name); !slices.Equal(got, want) {
+				t.Errorf("text=%v %s: the stream says %q, want %q", text, name, got, want)
+			}
+		}
+	}
+}
+
+// agent#434: only on a native wire is the system text unchanged with the history family left out. On a text-tool
+// endpoint the tools are described in the system text, so that section shrinks by exactly the four readers' entries
+// and the rest of the text, the data rule included, stays.
+func TestTheHistoryFamilyShrinksTheDescribedToolsOnATextToolEndpoint(t *testing.T) {
+	today, _ := conversation(t, textTools, say(""))
+	left, _ := conversation(t, func(run *adapter.Run) { textTools(run); run.LeaveOutTools = []string{"history"} }, say(""))
+	if len(left[0].system) >= len(today[0].system) || len(left[0].tools) != 0 || len(today[0].tools) != 0 {
+		t.Fatalf("the described tools did not shrink: %d bytes of %d, native tools %d and %d", len(left[0].system), len(today[0].system), len(left[0].tools), len(today[0].tools))
+	}
+	// Take each reader's entry out of today's text: what is left is the text the run with the family left out is given.
+	entries := today[0].system
+	for _, name := range runcontext.HistoryReaders {
+		head := strings.Index(entries, "\n- "+name+": ")
+		if head < 0 {
+			t.Fatalf("%s is not described in today's text", name)
+		}
+		end := strings.Index(entries[head+1:], "\n- ")
+		if end < 0 {
+			t.Fatalf("%s is the last tool described, so its entry has no end this test can read", name)
+		}
+		entries = entries[:head] + entries[head+1+end:]
+	}
+	if entries != left[0].system {
+		t.Errorf("the text changed by more than the four readers' entries:\nleft out: %.300q\nwithout their entries: %.300q", left[0].system, entries)
+	}
+	if !strings.Contains(left[0].system, runcontext.DataRule) {
+		t.Error("the data rule changed with the history family")
+	}
+}
+
+// agent#434: the eino critic keeps read_window and search when the author's offer goes without the readers; it
+// reads them from every tool the run holds, so a refactor that moved the critic's offer before CriticReading is set
+// would strip them silently.
+func TestTheEinoCriticKeepsItsReadersWhenTheHistoryFamilyIsLeftOut(t *testing.T) {
+	for _, text := range []bool{false, true} {
+		for _, left := range [][]string{nil, {"history"}} {
+			requests, _ := conversation(t, func(run *adapter.Run) {
+				if text {
+					textTools(run)
+				}
+				run.Critic = "on"
+				run.TestPrompt = "Review the pack."
+				run.Prompt = "Draft a pack."
+				run.LeaveOutTools = left
+			}, func(n int, _ asked) *http.Response {
+				if n == 1 {
+					return observationReply("```json\n{\"proposal\":{\"document\":{\"id\":\"pack\"},\"unknowns\":[]}}\n```", nil)
+				}
+				return observationReply("No counterexample found.", nil)
+			})
+			if len(requests) < 2 {
+				t.Fatalf("text=%v left %v: %d requests, want the author's and the critic's", text, left, len(requests))
+			}
+			for _, name := range gate.CriticReaders {
+				if !offers(requests[len(requests)-1], name, text) {
+					t.Errorf("text=%v left %v: the critic is not offered %s", text, left, name)
+				}
+			}
+			for _, name := range runcontext.HistoryReaders {
+				if offers(requests[0], name, text) == (len(left) > 0) {
+					t.Errorf("text=%v left %v: the author's offer of %s is %v", text, left, name, len(left) == 0)
+				}
+			}
+		}
+	}
+}
+
+// agent#434: the repeat-work and reserved-for-a-final-answer checks come before the left-out refusal, as every
+// TypeScript engine orders them. A model that keeps calling a reader left out is refused with the left-out reason
+// and its guardrail until the refusals count as repeated work; then a call is turned away as repeated, and at the
+// last request as reserved for a final answer, each with no guardrail of the left-out kind.
+func TestARepeatedCallToAHistoryReaderLeftOutIsRejectedAsRepeatedWorkBeforeItIsRefusedAsLeftOut(t *testing.T) {
+	_, events := conversation(t, func(run *adapter.Run) { run.LeaveOutTools = []string{"history"} }, func(int, asked) *http.Response {
+		return call("read_window", `{"id":"x"}`)
+	})
+	var refused, repeated, reserved int
+	guarded := false
+	for _, event := range events {
+		switch {
+		case event.Guardrail != nil && event.Guardrail.Tool == "read_window":
+			guarded = true
+		case event.ToolResult != nil && event.ToolResult.Name == "read_window":
+			switch text := event.ToolResult.Text; {
+			case strings.Contains(text, runcontext.LeftOutRefusal("read_window")):
+				refused++
+				if !guarded {
+					t.Error("a call refused as left out earned no guardrail")
+				}
+			case strings.Contains(text, "repeats completed work"):
+				repeated++
+				if guarded {
+					t.Error("a call rejected as repeated work was refused as left out first")
+				}
+			case strings.Contains(text, "reserved for a final answer"):
+				reserved++
+				if guarded {
+					t.Error("a call reserved for a final answer was refused as left out first")
+				}
+			default:
+				t.Errorf("an answer of no known kind: %.120s", text)
+			}
+			guarded = false
+		}
+	}
+	if refused == 0 || repeated == 0 || reserved == 0 {
+		t.Errorf("refused as left out %d, rejected as repeated work %d, reserved for a final answer %d: each kind should appear", refused, repeated, reserved)
 	}
 }

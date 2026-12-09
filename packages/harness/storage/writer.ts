@@ -19,7 +19,8 @@ import {readHistoryHead,readHistoryEntry,copyCorpusManifestEnvelope} from '../hi
 import type {TurnRoute} from '../turnRoute'
 import {retainedRepresentation} from '../context/ledger'
 import {ProviderReleaseUnknown} from './release'
-import {claimedThrough,fencedEffect,holdLeasePrincipal,isNeverAdmittedFailure,leasedViewOf,reauthorizedDispatchOpen,reauthorizedGrant,takeFreshReauthorization,takeReauthorizedDispatch} from './lease'
+import {claimedThrough,fencedEffect,holdLeasePrincipal,isNeverAdmittedFailure,reauthorizedDispatchOpen,reauthorizedGrant,takeFreshReauthorization,takeReauthorizedDispatch} from './lease'
+import {leasedViewOf} from './leaseViewOwner'
 import {JOB_PAGE_LIMIT,JobCapabilityRefused,JobRefused,admitJobView,heldStartNotShown,jobCancelNotSent,jobCancelResult,jobCancelUnrecorded,jobIdentity,jobSeamOf,jobPortOfView,jobStartResult,jobStartUnrecorded,readJobStartAnswer,readRunJob,type JobRegistration,type JobStartSeam,type RunJob} from './job'
 import {readingTool} from '../framing'
 import {canonicalJSON,exactArgumentsText,exactlyHeld} from '../context/chat'
@@ -103,9 +104,9 @@ async function openObjective(store:RunStore,id:string,execution:ExecutionCheckpo
 }
 /** #328: a complete head resumes only as a job wait's continuation, a claimed question wait's (#341), a re-authorization
  * claim's, or a leg of an open objective. */
-async function finished(store:RunStore,id:string,head:RunHead,execution:ExecutionCheckpoint|undefined,input:EngineSession['context'],claimed:boolean,signal?:AbortSignal):Promise<boolean>{
+async function finished(store:RunStore,id:string,head:RunHead,execution:ExecutionCheckpoint|undefined,job:NonNullable<EngineSession['context']>['jobContinuation'],claimed:boolean,signal?:AbortSignal):Promise<boolean>{
  if(execution?.status!=='complete'||reauthorizedContinuation(store,execution)||claimed)return false
- if(input?.jobContinuation!==undefined&&await claimedJobWait(store,id,input.jobContinuation,head.revision,signal))return false
+ if(job!==undefined&&await claimedJobWait(store,id,job,head.revision,signal))return false
  return !await openObjective(store,id,execution,signal)
 }
 /**
@@ -1153,8 +1154,12 @@ export async function durableSession<T extends EngineSession>(session:T):Promise
  if(session.context&&questionAnswers in session.context){const {[questionAnswers]:_,...rest}=session.context;session={...session,context:rest} as T}
  const input=session.context
  const config=input?.runStore
+ // The two continuations are read once: an accessor that answers differently between reads cannot send a claimed question
+ // continuation together with a job continuation (#368); the session opens with the values decided here, set over the
+ // spread input so that a later read of its accessors cannot add one.
+ const questionContinuation=input?.questionContinuation,jobContinuation=input?.jobContinuation
  // #341: a question wait's continuation is a run store's, and only of a head the store holds.
- if(input?.questionContinuation!==undefined&&!config)throw new WaitRefused('invalid')
+ if(questionContinuation!==undefined&&!config)throw new WaitRefused('invalid')
  // ADR-0029: a durable root's delegation is refused, by name, before its store is touched, and a resume under other principals is refused by name before anything of it is bound.
  const delegation=config&&input?.principal?await openRunPrincipal(input.principal):undefined
  if(config)holdLeasePrincipal(config.store,delegation?.record)
@@ -1170,7 +1175,7 @@ export async function durableSession<T extends EngineSession>(session:T):Promise
  // #340: a question has one successor; making it again meets the one already made.
  if(successor&&!config!.resume&&head)throw new SuccessorRefused('succeeded')
  if(config&&!!head!==!!config.resume)throw new StorageConflict(null,head?.revision??null)
- if(!head&&input?.questionContinuation!==undefined)throw new WaitRefused('invalid')
+ if(!head&&questionContinuation!==undefined)throw new WaitRefused('invalid')
  if(head&&!head.checkpoint)throw new ContinuationNotRecoverable()
  let execution=head?.checkpoint?readExecution(JSON.parse(new TextDecoder().decode(head.checkpoint))):input?.execution
  if(head&&input?.execution&&canonicalJSON(execution)!==canonicalJSON(input.execution))throw new ContinuationIdentityChanged()
@@ -1179,13 +1184,13 @@ export async function durableSession<T extends EngineSession>(session:T):Promise
  if(head&&successor)answers.push((await readPredecessor(store,successor,session.signal)).answered)
  // #341: a claimed question wait's continuation hands on the wait's resolution, and only at the head the wait was parked at.
  let claimed:QuestionAnswer|undefined
- if(head&&input?.questionContinuation!==undefined){
-  if(input.jobContinuation!==undefined||!storageId(input.questionContinuation))throw new WaitRefused('invalid')
-  claimed=await claimedQuestionWait(store,id,input.questionContinuation,head.revision,session.signal)
+ if(head&&questionContinuation!==undefined){
+  if(jobContinuation!==undefined||!storageId(questionContinuation))throw new WaitRefused('invalid')
+  claimed=await claimedQuestionWait(store,id,questionContinuation,head.revision,session.signal)
   if(!claimed&&execution?.status!=='complete')throw new WaitRefused('mismatch')
  }
  // #328: decided as soon as the head is read, before anything of the run is bound, as in Go.
- if(head&&await finished(store,id,head,execution,input,claimed!==undefined,session.signal))throw new RunComplete()
+ if(head&&await finished(store,id,head,execution,jobContinuation,claimed!==undefined,session.signal))throw new RunComplete()
  // #340: once the head's last question has its successor, the successor carries the allowance, and the head resumes no other way.
  if(head&&execution?.status==='complete'&&await succeededHead(store,id,session.signal))throw new SuccessorRefused('succeeded')
  if(claimed)answers.push(claimed)
@@ -1220,7 +1225,7 @@ export async function durableSession<T extends EngineSession>(session:T):Promise
    if(await questionWaitHeld(store,successor.predecessor,successor.question,session.signal))throw new SuccessorRefused('parked')
   }finally{await release()}
  }
- return {...session,context:{...input,...(config?.context?.ledgerScope?{chat:undefined}:{}),execution,[durableOwner]:binding,[questionAnswers]:answers,checkpoint:state=>writer.save(binding,state,session.signal)}}
+ return {...session,context:{...input,questionContinuation,jobContinuation,...(config?.context?.ledgerScope?{chat:undefined}:{}),execution,[durableOwner]:binding,[questionAnswers]:answers,checkpoint:state=>writer.save(binding,state,session.signal)}}
 }
 export function childDurability<T extends EngineSession>(session:T,parent:EngineSession,task:string):T{
  const binding=parent.context?.[durableOwner];if(!binding)return session

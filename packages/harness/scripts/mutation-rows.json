@@ -15269,7 +15269,7 @@
   {
    "name": "resume #328 a resume of a complete head is not refused",
    "file": "storage/writer.ts",
-   "find": " if(head&&await finished(store,id,head,execution,input,claimed!==undefined,session.signal))throw new RunComplete()\n",
+   "find": " if(head&&await finished(store,id,head,execution,jobContinuation,claimed!==undefined,session.signal))throw new RunComplete()\n",
    "replace": "",
    "tests": [
     "storage/startRefusal.test.ts"
@@ -15281,7 +15281,7 @@
   {
    "name": "resume #328 a job wait's continuation is refused at a complete head",
    "file": "storage/writer.ts",
-   "find": " if(input?.jobContinuation!==undefined&&await claimedJobWait(store,id,input.jobContinuation,head.revision,signal))return false\n",
+   "find": " if(job!==undefined&&await claimedJobWait(store,id,job,head.revision,signal))return false\n",
    "replace": "",
    "tests": [
     "storage/job.test.ts"
@@ -15305,8 +15305,8 @@
   {
    "name": "resume #330 a job continuation is admitted on the host's word",
    "file": "storage/writer.ts",
-   "find": " if(input?.jobContinuation!==undefined&&await claimedJobWait(store,id,input.jobContinuation,head.revision,signal))return false\n",
-   "replace": " if(input?.jobContinuation!==undefined)return false\n",
+   "find": " if(job!==undefined&&await claimedJobWait(store,id,job,head.revision,signal))return false\n",
+   "replace": " if(job!==undefined)return false\n",
    "tests": [
     "storage/job.test.ts"
    ],
@@ -17680,7 +17680,7 @@
   {
    "name": "#341 a question continuation is a run store's",
    "file": "storage/writer.ts",
-   "find": " if(input?.questionContinuation!==undefined&&!config)throw new WaitRefused('invalid')\n",
+   "find": " if(questionContinuation!==undefined&&!config)throw new WaitRefused('invalid')\n",
    "replace": "",
    "tests": [
     "storage/successor.test.ts"
@@ -17704,8 +17704,8 @@
   {
    "name": "#341 a question continuation names a storage id",
    "file": "storage/writer.ts",
-   "find": "if(input.jobContinuation!==undefined||!storageId(input.questionContinuation))throw",
-   "replace": "if(input.jobContinuation!==undefined)throw",
+   "find": "if(jobContinuation!==undefined||!storageId(questionContinuation))throw",
+   "replace": "if(jobContinuation!==undefined)throw",
    "tests": [
     "storage/successor.test.ts"
    ],
@@ -18233,7 +18233,7 @@
   {
    "name": "#361 the goal kit takes a goal refusal of a lease reason for the lease's refusal",
    "file": "storage/goalConformance.ts",
-   "find": "error instanceof LeaseRefused&&error.reason===reason",
+   "find": "refusalOf(error,isLeaseRefusal)?.reason===reason",
    "replace": "named(error)===reason",
    "tests": [
     "storage/goalConformance.test.ts"
@@ -18828,7 +18828,31 @@
    ],
    "status": "caught",
    "origin": "agent#367",
-   "note": "Caught at recordedFailures.test.ts > the same failure used again: a second writer whose guard holds a pattern the first's does not. Go twin: none; Go never restates."
+    "note": "Caught at recordedFailures.test.ts > the same failure used again: a second writer whose guard holds a pattern the first's does not. Go twin: none; Go never restates."
+  },
+  {
+   "name": "#368 a re-authorization claim's continuation of a head whose question has its successor is admitted",
+   "file": "storage/writer.ts",
+   "find": " if(head&&execution?.status==='complete'&&await succeededHead(store,id,session.signal))throw new SuccessorRefused('succeeded')\n",
+   "replace": " if(head&&execution?.status==='complete'&&!reauthorizedContinuation(store,execution)&&await succeededHead(store,id,session.signal))throw new SuccessorRefused('succeeded')\n",
+   "tests": [
+    "storage/successor.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#368",
+   "note": "Go twin (by hand, run_writer.go: the succeededHead refusal skipped where reauthorizedContinuation(store, head.Checkpoint) holds): caught at TestAReauthorizationClaimsContinuationOfAHeadWhoseQuestionHasItsSuccessorIsRefused."
+  },
+  {
+   "name": "#368 the session reads the question continuation again where it decides",
+   "file": "storage/writer.ts",
+   "find": " if(!head&&questionContinuation!==undefined)throw new WaitRefused('invalid')",
+   "replace": " if(!head&&input?.questionContinuation!==undefined)throw new WaitRefused('invalid')",
+   "tests": [
+    "storage/successor.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#368",
+   "note": "Caught at successor.test.ts > reads the question continuation once. Go twin: none; Go reads a struct copy, which cannot answer twice."
   },
   {
    "name": "#438 the receipt trust is validated before it is copied",

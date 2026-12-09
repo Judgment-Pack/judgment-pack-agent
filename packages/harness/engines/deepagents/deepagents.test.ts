@@ -129,6 +129,28 @@ describe('Deep Agents’ own tools and middleware are off', () => {
 })
 
 describe('the critic’s offer', () => {
+  it('keeps read_window and search for the critic when the author’s offer leaves the history readers out (agent#434)', async () => {
+    const proposal = 'Here.\n\n```json\n' + JSON.stringify({ proposal: { kind: 'create', document: { id: 'p' }, unknowns: [] } }) + '\n```'
+    const answer = (request: EndpointRequest): Response => {
+      if (!JSON.stringify(request.body).includes(REFUTATION_MARKER)) return streamed(sseTurn({ text: proposal }))
+      const results = (request.body.messages ?? []).filter((message) => message.role === 'tool').length
+      return streamed(results === 0 ? sseTurn({ tool: { name: 'search', args: { pattern: 'Expense' }, id: 'call_critic' } }) : sseTurn({ text: 'No check refuted it.' }))
+    }
+    const ran = await runOnModelEngine(answer, {
+      engine: deepagents,
+      session: { allowConversation: false, critic: 'on', testPrompt: 'Test the proposal with the runtime.', leaveOutTools: ['history'] }
+    })
+    expect(ofType(ran.events, 'error')).toEqual([])
+    const offered = (request: EndpointRequest) => ((request.body as { tools?: { function: { name: string } }[] }).tools ?? []).map((tool) => tool.function.name)
+    const critic = ran.requests.filter((request) => JSON.stringify(request.body).includes(REFUTATION_MARKER))
+    const author = ran.requests.filter((request) => !JSON.stringify(request.body).includes(REFUTATION_MARKER))
+    expect(critic.length).toBeGreaterThan(0)
+    for (const request of critic) expect(offered(request)).toEqual(expect.arrayContaining(['read_window', 'search']))
+    for (const request of author) for (const name of ['list_context', 'read_context', 'read_window', 'search']) expect(offered(request)).not.toContain(name)
+    expect(guardrails(ran.events)).toEqual([])
+    expect(ofType(ran.events, 'tool_result').find((event) => event.name === 'search')).toMatchObject({ isError: false })
+  })
+
   it('refuses at the boundary a name the loop offers and the critic’s allow-list does not, with the gate’s guardrail', async () => {
     // list_examples is one of the runtime's reads the loop is offered and the critic is not (its
     // allow-list is validate, experimental_evaluate, get_schema, experimental_test_cases and the two

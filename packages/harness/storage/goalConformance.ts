@@ -26,7 +26,16 @@ const REQUEST=`sha256:${'a'.repeat(64)}`,PLAN_REVISION=`sha256:${'c'.repeat(64)}
 const PINS:ResumePins={model:{provider:'kit',model:'kit'},policy:`sha256:${'b'.repeat(64)}`,sources:[],artifacts:[]}
 const PLAN:GoalPlanSteps={id:'kit-plan',revision:PLAN_REVISION,steps:[{step:'step-1',index:0},{step:'step-2',index:1}]}
 const check=(property:string,value:unknown)=>{if(!value)throw new StorageConformanceFailure(property)}
-const named=(error:unknown)=>error instanceof GoalRefused||error instanceof JobRefused||error instanceof LeaseRefused||error instanceof WaitRefused?error.reason:undefined
+/** The refusal a thrown error stands for: itself or, as Go's errors.As follows a `%w` wrap, the first error along its `cause`
+ * chain that is one, at most eight causes down (#368). A store that wraps its refusal passes the kit in both languages. */
+function refusalOf<T>(error:unknown,is:(value:unknown)=>value is T):T|undefined{
+ let held=error
+ for(let depth=0;depth<=8;depth++){if(is(held))return held;if(!held||typeof held!=='object')return undefined;held=(held as {cause?:unknown}).cause}
+ return undefined
+}
+const isRefusal=(value:unknown):value is GoalRefused|JobRefused|LeaseRefused|WaitRefused=>value instanceof GoalRefused||value instanceof JobRefused||value instanceof LeaseRefused||value instanceof WaitRefused
+const isLeaseRefusal=(value:unknown):value is LeaseRefused=>value instanceof LeaseRefused
+const named=(error:unknown)=>refusalOf(error,isRefusal)?.reason
 async function refuses(property:string,attempt:()=>Promise<unknown>,reason:string):Promise<void>{
  try{await attempt()}catch(error){check(property,named(error)===reason);return}
  throw new StorageConformanceFailure(property)
@@ -61,7 +70,7 @@ async function goalProperties(create:GoalStoreFactory):Promise<void>{
   * lease's reason, as the store's fenced commits refuse, never a goal refusal that carries the same reason. */
  const fenced=async(property:string,run:string,attempt:()=>Promise<unknown>,reason:LeaseRefusalReason)=>{
   const before=await store.readGoal(run)
-  try{await attempt()}catch(error){check(property,error instanceof LeaseRefused&&error.reason===reason);const after=await store.readGoal(run);check(property,before===undefined?after===undefined:same(after,before));return}
+  try{await attempt()}catch(error){check(property,refusalOf(error,isLeaseRefusal)?.reason===reason);const after=await store.readGoal(run);check(property,before===undefined?after===undefined:same(after,before));return}
   throw new StorageConformanceFailure(property)
  }
 
