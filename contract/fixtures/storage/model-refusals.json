@@ -1,0 +1,678 @@
+{
+  "description": "Handwritten answers a model endpoint gave with an error status (and two unreadable 2xx answers), as the durable quarantine reads them (agent#455). An answer whose status is 400 or more and whose body is empty, not JSON, or not a JSON object is no verified refusal: its failure keeps the class the status says, its status and its retry time (Retry-After, seconds or an HTTP date, read against `now`), and its outcome stays unknown. A JSON error object is a refusal and keeps what it always did. An unreadable 2xx answer is invalid-response, with no status and no retry time. `kind` is `unverified` (the read fails with `failure`) or `refusal` (the body is a verified refusal, read as `failure`). Go and TypeScript read this file directly.",
+  "now": "2030-01-01T00:00:00.000Z",
+  "cases": [
+    {
+      "name": "openai-compatible: empty body, 503, no Retry-After",
+      "family": "openai-compatible",
+      "status": 503,
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503
+      }
+    },
+    {
+      "name": "openai-compatible: empty body, 429, Retry-After in seconds",
+      "family": "openai-compatible",
+      "status": 429,
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:02:00.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: HTML body, 429, Retry-After as an HTTP date",
+      "family": "openai-compatible",
+      "status": 429,
+      "contentType": "text/html",
+      "headers": {
+        "Retry-After": "Tue, 01 Jan 2030 00:01:30 GMT"
+      },
+      "body": "<html><body>Too many requests</body></html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:01:30.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: HTML body, 502",
+      "family": "openai-compatible",
+      "status": 502,
+      "contentType": "text/html",
+      "body": "<html>Bad gateway</html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 502
+      }
+    },
+    {
+      "name": "openai-compatible: plain text body, 403",
+      "family": "openai-compatible",
+      "status": 403,
+      "contentType": "text/plain",
+      "body": "forbidden",
+      "kind": "unverified",
+      "failure": {
+        "code": "permission",
+        "outcome": "unknown",
+        "status": 403
+      }
+    },
+    {
+      "name": "openai-compatible: streamed content type, empty body, 503, Retry-After in seconds",
+      "family": "openai-compatible",
+      "status": 503,
+      "contentType": "text/event-stream",
+      "headers": {
+        "Retry-After": "30"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503,
+        "retryAt": "2030-01-01T00:00:30.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: streamed content type, cut event, 429, Retry-After in seconds",
+      "family": "openai-compatible",
+      "status": 429,
+      "contentType": "text/event-stream",
+      "headers": {
+        "Retry-After": "7"
+      },
+      "body": "data: {\"error\":",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:00:07.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: a JSON body that is not an object, 429",
+      "family": "openai-compatible",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "Retry-After": "5"
+      },
+      "body": "[\"busy\"]",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:00:05.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: a Retry-After that is neither seconds nor a date",
+      "family": "openai-compatible",
+      "status": 429,
+      "headers": {
+        "Retry-After": "soon"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429
+      }
+    },
+    {
+      "name": "openai-compatible: a Retry-After in the past",
+      "family": "openai-compatible",
+      "status": 429,
+      "headers": {
+        "Retry-After": "Mon, 31 Dec 2029 23:59:00 GMT"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429
+      }
+    },
+    {
+      "name": "openai-compatible: a Retry-After beyond a day is held to a day",
+      "family": "openai-compatible",
+      "status": 503,
+      "headers": {
+        "Retry-After": "172800"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503,
+        "retryAt": "2030-01-02T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: a JSON error object keeps its refusal, 429 with Retry-After",
+      "family": "openai-compatible",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "{\"error\":{\"message\":\"slow down\"}}",
+      "kind": "refusal",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "refused",
+        "status": 429,
+        "retryAt": "2030-01-01T00:02:00.000Z"
+      }
+    },
+    {
+      "name": "openai-compatible: a JSON error object keeps its refusal, 503",
+      "family": "openai-compatible",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":{\"message\":\"down\"}}",
+      "kind": "refusal",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503
+      }
+    },
+    {
+      "name": "openai-compatible: an unreadable 2xx answer stays invalid-response, empty body",
+      "family": "openai-compatible",
+      "status": 200,
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "invalid-response",
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "openai-compatible: an unreadable 2xx answer stays invalid-response, HTML body",
+      "family": "openai-compatible",
+      "status": 200,
+      "contentType": "text/html",
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "<html>ok</html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "invalid-response",
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "anthropic: empty body, 503, no Retry-After",
+      "family": "anthropic",
+      "status": 503,
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503
+      }
+    },
+    {
+      "name": "anthropic: empty body, 429, Retry-After in seconds",
+      "family": "anthropic",
+      "status": 429,
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:02:00.000Z"
+      }
+    },
+    {
+      "name": "anthropic: HTML body, 429, Retry-After as an HTTP date",
+      "family": "anthropic",
+      "status": 429,
+      "contentType": "text/html",
+      "headers": {
+        "Retry-After": "Tue, 01 Jan 2030 00:01:30 GMT"
+      },
+      "body": "<html><body>Too many requests</body></html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:01:30.000Z"
+      }
+    },
+    {
+      "name": "anthropic: HTML body, 502",
+      "family": "anthropic",
+      "status": 502,
+      "contentType": "text/html",
+      "body": "<html>Bad gateway</html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 502
+      }
+    },
+    {
+      "name": "anthropic: plain text body, 403",
+      "family": "anthropic",
+      "status": 403,
+      "contentType": "text/plain",
+      "body": "forbidden",
+      "kind": "unverified",
+      "failure": {
+        "code": "permission",
+        "outcome": "unknown",
+        "status": 403
+      }
+    },
+    {
+      "name": "anthropic: streamed content type, empty body, 503, Retry-After in seconds",
+      "family": "anthropic",
+      "status": 503,
+      "contentType": "text/event-stream",
+      "headers": {
+        "Retry-After": "30"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503,
+        "retryAt": "2030-01-01T00:00:30.000Z"
+      }
+    },
+    {
+      "name": "anthropic: streamed content type, cut event, 429, Retry-After in seconds",
+      "family": "anthropic",
+      "status": 429,
+      "contentType": "text/event-stream",
+      "headers": {
+        "Retry-After": "7"
+      },
+      "body": "data: {\"error\":",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:00:07.000Z"
+      }
+    },
+    {
+      "name": "anthropic: a JSON body that is not an object, 429",
+      "family": "anthropic",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "Retry-After": "5"
+      },
+      "body": "[\"busy\"]",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:00:05.000Z"
+      }
+    },
+    {
+      "name": "anthropic: a Retry-After that is neither seconds nor a date",
+      "family": "anthropic",
+      "status": 429,
+      "headers": {
+        "Retry-After": "soon"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429
+      }
+    },
+    {
+      "name": "anthropic: a Retry-After in the past",
+      "family": "anthropic",
+      "status": 429,
+      "headers": {
+        "Retry-After": "Mon, 31 Dec 2029 23:59:00 GMT"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429
+      }
+    },
+    {
+      "name": "anthropic: a Retry-After beyond a day is held to a day",
+      "family": "anthropic",
+      "status": 503,
+      "headers": {
+        "Retry-After": "172800"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503,
+        "retryAt": "2030-01-02T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "anthropic: a JSON error object keeps its refusal, 429 with Retry-After",
+      "family": "anthropic",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "{\"error\":{\"message\":\"slow down\"}}",
+      "kind": "refusal",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "refused",
+        "status": 429,
+        "retryAt": "2030-01-01T00:02:00.000Z"
+      }
+    },
+    {
+      "name": "anthropic: a JSON error object keeps its refusal, 503",
+      "family": "anthropic",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":{\"message\":\"down\"}}",
+      "kind": "refusal",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503
+      }
+    },
+    {
+      "name": "anthropic: an unreadable 2xx answer stays invalid-response, empty body",
+      "family": "anthropic",
+      "status": 200,
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "invalid-response",
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "anthropic: an unreadable 2xx answer stays invalid-response, HTML body",
+      "family": "anthropic",
+      "status": 200,
+      "contentType": "text/html",
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "<html>ok</html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "invalid-response",
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "gemini: empty body, 503, no Retry-After",
+      "family": "gemini",
+      "status": 503,
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503
+      }
+    },
+    {
+      "name": "gemini: empty body, 429, Retry-After in seconds",
+      "family": "gemini",
+      "status": 429,
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:02:00.000Z"
+      }
+    },
+    {
+      "name": "gemini: HTML body, 429, Retry-After as an HTTP date",
+      "family": "gemini",
+      "status": 429,
+      "contentType": "text/html",
+      "headers": {
+        "Retry-After": "Tue, 01 Jan 2030 00:01:30 GMT"
+      },
+      "body": "<html><body>Too many requests</body></html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:01:30.000Z"
+      }
+    },
+    {
+      "name": "gemini: HTML body, 502",
+      "family": "gemini",
+      "status": 502,
+      "contentType": "text/html",
+      "body": "<html>Bad gateway</html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 502
+      }
+    },
+    {
+      "name": "gemini: plain text body, 403",
+      "family": "gemini",
+      "status": 403,
+      "contentType": "text/plain",
+      "body": "forbidden",
+      "kind": "unverified",
+      "failure": {
+        "code": "permission",
+        "outcome": "unknown",
+        "status": 403
+      }
+    },
+    {
+      "name": "gemini: streamed content type, empty body, 503, Retry-After in seconds",
+      "family": "gemini",
+      "status": 503,
+      "contentType": "text/event-stream",
+      "headers": {
+        "Retry-After": "30"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503,
+        "retryAt": "2030-01-01T00:00:30.000Z"
+      }
+    },
+    {
+      "name": "gemini: streamed content type, cut event, 429, Retry-After in seconds",
+      "family": "gemini",
+      "status": 429,
+      "contentType": "text/event-stream",
+      "headers": {
+        "Retry-After": "7"
+      },
+      "body": "data: {\"error\":",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:00:07.000Z"
+      }
+    },
+    {
+      "name": "gemini: a JSON body that is not an object, 429",
+      "family": "gemini",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "Retry-After": "5"
+      },
+      "body": "[\"busy\"]",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429,
+        "retryAt": "2030-01-01T00:00:05.000Z"
+      }
+    },
+    {
+      "name": "gemini: a Retry-After that is neither seconds nor a date",
+      "family": "gemini",
+      "status": 429,
+      "headers": {
+        "Retry-After": "soon"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429
+      }
+    },
+    {
+      "name": "gemini: a Retry-After in the past",
+      "family": "gemini",
+      "status": 429,
+      "headers": {
+        "Retry-After": "Mon, 31 Dec 2029 23:59:00 GMT"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "unknown",
+        "status": 429
+      }
+    },
+    {
+      "name": "gemini: a Retry-After beyond a day is held to a day",
+      "family": "gemini",
+      "status": 503,
+      "headers": {
+        "Retry-After": "172800"
+      },
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503,
+        "retryAt": "2030-01-02T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "gemini: a JSON error object keeps its refusal, 429 with Retry-After",
+      "family": "gemini",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "{\"error\":{\"message\":\"slow down\"}}",
+      "kind": "refusal",
+      "failure": {
+        "code": "rate-limited",
+        "outcome": "refused",
+        "status": 429,
+        "retryAt": "2030-01-01T00:02:00.000Z"
+      }
+    },
+    {
+      "name": "gemini: a JSON error object keeps its refusal, 503",
+      "family": "gemini",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":{\"message\":\"down\"}}",
+      "kind": "refusal",
+      "failure": {
+        "code": "unavailable",
+        "outcome": "unknown",
+        "status": 503
+      }
+    },
+    {
+      "name": "gemini: an unreadable 2xx answer stays invalid-response, empty body",
+      "family": "gemini",
+      "status": 200,
+      "body": "",
+      "kind": "unverified",
+      "failure": {
+        "code": "invalid-response",
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "gemini: an unreadable 2xx answer stays invalid-response, HTML body",
+      "family": "gemini",
+      "status": 200,
+      "contentType": "text/html",
+      "headers": {
+        "Retry-After": "120"
+      },
+      "body": "<html>ok</html>",
+      "kind": "unverified",
+      "failure": {
+        "code": "invalid-response",
+        "outcome": "unknown"
+      }
+    }
+  ]
+}

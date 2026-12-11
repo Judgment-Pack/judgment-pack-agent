@@ -11,11 +11,13 @@ package modelfailuretests
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter"
 	native "github.com/Judgment-Pack/judgment-pack-agent/go/adapter/agent"
@@ -36,6 +38,14 @@ func answered(status int, contentType, body string, calls *int) model {
 	return func(context.Context, string, relay.Request) (*http.Response, error) {
 		*calls++
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+}
+
+// answeredWith is answered with the headers an endpoint sent.
+func answeredWith(status int, header http.Header, body string, calls *int) model {
+	return func(context.Context, string, relay.Request) (*http.Response, error) {
+		*calls++
+		return &http.Response{StatusCode: status, Header: header.Clone(), Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 }
 
@@ -145,9 +155,11 @@ func TestAFailedModelCallIsTheRunsFailureAndNotAStorageFailure(t *testing.T) {
 		source, code  string
 		reportsStatus int64
 	}{
-		// A refusal whose answer is not a verified one: its body is no complete JSON object.
-		{"refused", func(calls *int) model { return answered(403, "text/plain", "forbidden", calls) }, "model", "invalid-response", status},
-		{"refused, not found", func(calls *int) model { return answered(404, "text/plain", "no such model", calls) }, "model", "invalid-response", status},
+		// A refusal whose answer is not a verified one: its body is no complete JSON object. It keeps the class
+		// and the status its status says (#455), and its outcome stays unknown, as dispatch closing shows.
+		{"refused", func(calls *int) model { return answered(403, "text/plain", "forbidden", calls) }, "model", "permission", 403},
+		{"refused, not found", func(calls *int) model { return answered(404, "text/plain", "no such model", calls) }, "model", "invalid-request", 404},
+		{"a 2xx answer that is not JSON", func(calls *int) model { return answered(200, "text/plain", "forbidden", calls) }, "model", "invalid-response", status},
 		{"unreachable, bad gateway", func(calls *int) model { return answered(502, "application/json", unsaid, calls) }, "model", "unavailable", 502},
 		{"unreachable, no answer", func(calls *int) model {
 			return unreachable(failure.Err("connection-lost", "model", "unknown"), calls)
@@ -171,6 +183,100 @@ func TestAFailedModelCallIsTheRunsFailureAndNotAStorageFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// #455: an answer with an error status and an empty or non-JSON body keeps its status, its class and the
+// provider's Retry-After, on every family and whether the content type says a stream or not, and the outcome
+// stays unknown, so dispatch closes as it does for any answer that proves no refusal.
+func TestAnErrorStatusWithAnUnreadableBodyKeepsItsStatusAndRetryAfter(t *testing.T) {
+	for _, family := range []string{"openai-compatible", "anthropic", "gemini"} {
+		for _, tc := range []struct {
+			name   string
+			status int
+			header http.Header
+			body   string
+			code   string
+			retry  string
+		}{
+			{"empty body, 429, Retry-After in seconds", 429, http.Header{"Retry-After": {"120"}}, "", "rate-limited", "seconds"},
+			{"HTML body, 503, Retry-After as a date", 503, http.Header{"Content-Type": {"text/html"}, "Retry-After": {time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)}}, "<html>down</html>", "unavailable", "date"},
+			{"streamed content type, empty body, 429", 429, http.Header{"Content-Type": {"text/event-stream"}, "Retry-After": {"30"}}, "", "rate-limited", "seconds"},
+			{"empty body, 500, no Retry-After", 500, http.Header{}, "", "unavailable", ""},
+		} {
+			t.Run(family+"/"+tc.name, func(t *testing.T) {
+				calls := 0
+				id := family + tc.name
+				run, held, store := start(id, func(r *adapter.Run) {
+					r.Wire = family
+					r.Model = answeredWith(tc.status, tc.header, tc.body, &calls)
+				})
+				finish(t, eino.New(), run, held, store, id)
+				reported := held.reportsOnly(t)
+				if reported.Source != "model" || reported.Code != tc.code || reported.Outcome != "unknown" || reported.Status == nil || *reported.Status != int64(tc.status) {
+					t.Fatalf("reported %+v, want model %s unknown %d", reported, tc.code, tc.status)
+				}
+				if tc.retry == "" {
+					if reported.RetryAt != nil {
+						t.Fatalf("a retry time %s with no Retry-After", *reported.RetryAt)
+					}
+				} else {
+					at, err := time.Parse(time.RFC3339Nano, deref(reported.RetryAt))
+					if err != nil || at.Before(time.Now().Add(20*time.Second)) || at.After(time.Now().Add(130*time.Second)) {
+						t.Fatalf("the retry time %v is not the provider's (%v)", reported.RetryAt, err)
+					}
+				}
+				held.matchesRow(t, reported)
+				if calls != 1 {
+					t.Fatalf("the model was asked %d times: dispatch did not close", calls)
+				}
+			})
+		}
+	}
+}
+
+// The same answers, to a run with no durable store: the status and the retry time were kept there already, and the
+// outcome is the one the status says (a refusal for a 4xx the provider cannot have acted on, unknown otherwise). Held
+// here so the two reads of an error answer never part.
+func TestAnErrorStatusWithAnUnreadableBodyKeepsItsStatusWithoutAStore(t *testing.T) {
+	for _, family := range []string{"openai-compatible", "anthropic", "gemini"} {
+		for _, tc := range []struct {
+			name    string
+			status  int
+			header  http.Header
+			body    string
+			code    string
+			outcome string
+			retry   bool
+		}{
+			{"empty body, 429, Retry-After in seconds", 429, http.Header{"Retry-After": {"120"}}, "", "rate-limited", "refused", true},
+			{"HTML body, 429, Retry-After as a date", 429, http.Header{"Content-Type": {"text/html"}, "Retry-After": {time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)}}, "<html>slow down</html>", "rate-limited", "refused", true},
+			{"streamed content type, empty body, 503", 503, http.Header{"Content-Type": {"text/event-stream"}, "Retry-After": {"30"}}, "", "unavailable", "unknown", true},
+			{"empty body, 500, no Retry-After", 500, http.Header{}, "", "unavailable", "unknown", false},
+		} {
+			t.Run(family+"/"+tc.name, func(t *testing.T) {
+				calls := 0
+				run, held, _ := start(family+tc.name, func(r *adapter.Run) {
+					r.Wire = family
+					r.Model = answeredWith(tc.status, tc.header, tc.body, &calls)
+					r.Context.RunStore = nil
+				})
+				if err := eino.New().Run(context.Background(), run); err != nil {
+					t.Fatal(err)
+				}
+				reported := held.reportsOnly(t)
+				if reported.Source != "model" || reported.Code != tc.code || reported.Outcome != tc.outcome || reported.Status == nil || *reported.Status != int64(tc.status) || (reported.RetryAt != nil) != tc.retry {
+					t.Fatalf("reported %+v, want model %s %s %d, retry time %v", reported, tc.code, tc.outcome, tc.status, tc.retry)
+				}
+			})
+		}
+	}
+}
+
+func deref(text *string) string {
+	if text == nil {
+		return ""
+	}
+	return *text
 }
 
 // The delegation coordinator wraps the adapter and reports what it reports.
@@ -211,6 +317,48 @@ func TestAFailedAgentInvocationIsTheRunsFailureOnTheNativeAdapter(t *testing.T) 
 			if reported.Source != tc.source || reported.Code != tc.code {
 				t.Fatalf("reported %+v", reported)
 			}
+		})
+	}
+}
+
+// #455: failover is decided by the failure's class alone, so an empty-bodied 429 in a durable run, now rate-limited
+// with its outcome unknown, is offered the switch as a JSON-bodied 503 is (go/context's
+// TestDurableModelFailoverAfterAnUnknownOutcomeIsGuarded holds that the switch is offered). Both end the same way: the
+// failed call closes dispatch (its outcome is unknown), so the connection the switch names is never asked, and the run
+// reports the first call's failure. A call the first provider may have processed is not sent again silently.
+func TestAnUnknownOutcomeErrorStatusClosesDispatchBeforeAFailoverSendsAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		code   string
+	}{
+		{"JSON body, 503", 503, http.Header{"Content-Type": {"application/json"}}, unsaid, "unavailable"},
+		{"empty body, 429", 429, http.Header{"Retry-After": {"120"}}, "", "rate-limited"},
+		{"empty body, 504", 504, http.Header{}, "", "timeout"},
+		{"empty body, 408", 408, http.Header{}, "", "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, backup := 0, 0
+			id := "failover-" + tc.name
+			run, held, store := start(id, func(r *adapter.Run) {
+				r.Model = answeredWith(tc.status, tc.header, tc.body, &calls)
+				r.Policy = runcontext.PolicyLayer{"models": map[string]any{"author": map[string]any{"fallback": []any{"backup"}}}, "failover": map[string]any{"classes": []any{"unavailable", "rate-limited", "timeout"}}}
+				r.PolicyConnections = map[string]adapter.PolicyConnection{"backup": {Wire: "openai-compatible", ModelName: "backup-model", Model: func(context.Context, string, relay.Request) (*http.Response, error) {
+					backup++
+					return nil, errors.New("the second connection must not be asked")
+				}}}
+			})
+			finish(t, eino.New(), run, held, store, id)
+			reported := held.reportsOnly(t)
+			if reported.Source != "model" || reported.Code != tc.code || reported.Outcome != "unknown" || reported.Status == nil || *reported.Status != int64(tc.status) {
+				t.Fatalf("reported %+v, want model %s unknown %d", reported, tc.code, tc.status)
+			}
+			if calls != 1 || backup != 0 {
+				t.Fatalf("the first connection was asked %d times and the second %d times, want once and never", calls, backup)
+			}
+			held.matchesRow(t, reported)
 		})
 	}
 }

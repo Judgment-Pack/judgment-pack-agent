@@ -186,3 +186,36 @@ func TestTheFailureVectorsCarryTheCataloguesSentences(t *testing.T) {
 		t.Fatalf("only %d error events checked", checked)
 	}
 }
+
+// #455: the Retry-After a failure carries is read by one rule in Go and TypeScript, from handwritten cases both read
+// (contract/fixtures/failures/retry-after.json): seconds, never more than a day and never an overflow, or an HTTP date in
+// the three forms http.ParseTime reads, as GMT; anything else gives no retryAt.
+func TestRetryAfterIsReadAsTheTypeScriptReadsIt(t *testing.T) {
+	var fixtures struct {
+		Now   string
+		Cases []struct {
+			Name       string
+			RetryAfter *string
+			RetryAt    *string
+		}
+	}
+	if err := json.Unmarshal(repositoryFile(t, "contract", "fixtures", "failures", "retry-after.json"), &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	now, err := time.Parse(time.RFC3339Nano, fixtures.Now)
+	if err != nil || len(fixtures.Cases) == 0 {
+		t.Fatalf("the fixture has no clock or no cases: %v", err)
+	}
+	for _, row := range fixtures.Cases {
+		t.Run(row.Name, func(t *testing.T) {
+			header := http.Header{}
+			if row.RetryAfter != nil {
+				header.Set("Retry-After", *row.RetryAfter)
+			}
+			got := Normalize(refusal{status: 429, header: header}, "model", now)
+			if (got.RetryAt == nil) != (row.RetryAt == nil) || got.RetryAt != nil && *got.RetryAt != *row.RetryAt {
+				t.Fatalf("the retry time is %v, want %v", got.RetryAt, row.RetryAt)
+			}
+		})
+	}
+}
