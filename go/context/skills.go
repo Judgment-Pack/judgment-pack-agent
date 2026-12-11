@@ -494,6 +494,9 @@ type SkillGate struct {
 	loaded    []AdmittedSkill
 	// critic says the critic is reading: on the agent wire it is answered an already loaded skill's block.
 	critic func() bool
+	// outsideRoute says a load_skill of this skill is outside the turn's route-scoped catalogue (#447); nil
+	// where no route owns the run.
+	outsideRoute func(AdmittedSkill) bool
 }
 
 // NewSkillGate holds a run's catalogued skills; sourceIDs are every source a skill is declared from,
@@ -709,9 +712,22 @@ func shownName(name any) string {
 	return shown
 }
 
+// SkillOutsideRouteText is the tool error a load of a skill outside a route-scoped catalogue is answered
+// with (#447): the fixed reason, then what was asked. The route is kept and nothing is loaded.
+func SkillOutsideRouteText(asked any) string {
+	return SkillOutsideRoute + ": " + LoadSkill + " loads a skill this turn's route lists, and " + QuoteJSON(shownName(asked)) + " is not one; nothing was loaded."
+}
+
 func (g *SkillGate) load(ctx context.Context, asked any) (ToolResult, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// #447: under skillScope "route", a skill the route does not list is refused as a tool error, before any
+	// budget claim or delegation read; the route is kept, never widened. A route's own preload skips this.
+	if name, _ := asked.(string); g.outsideRoute != nil {
+		if skill, ok := g.byName[name]; ok && g.outsideRoute(skill) {
+			return ToolResult{}, failure.ToolInput(SkillOutsideRouteText(asked))
+		}
+	}
 	result, _, err := g.loadLocked(ctx, asked)
 	return result, err
 }

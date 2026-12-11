@@ -319,3 +319,22 @@ func TestPolicyRecordShapeCarriesLabelDescription(t *testing.T) {
 		}
 	}
 }
+
+// #447: the policy record shape carries routing.skillScope as a string and refuses a value of another type; the member's
+// two values are held by the policy validator and the shared vectors.
+func TestPolicyRecordShapeCarriesSkillScope(t *testing.T) {
+	record := func(scope any) []byte {
+		b, _ := json.Marshal(map[string]any{"version": 2, "routing": map[string]any{"mode": "rules", "tiers": []any{"low"}, "skillScope": scope}})
+		return b
+	}
+	for _, scope := range []any{"run", "route"} {
+		if err := CheckRecord("policy", record(scope)); err != nil {
+			t.Fatalf("accept %v: %v", scope, err)
+		}
+	}
+	for _, scope := range []any{1, true, nil, []any{"route"}, map[string]any{}} {
+		if CheckRecord("policy", record(scope)) == nil {
+			t.Fatalf("refuse %v: accepted", scope)
+		}
+	}
+}
