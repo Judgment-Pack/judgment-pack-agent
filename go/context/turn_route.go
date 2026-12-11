@@ -78,12 +78,21 @@ type RouteClassifier struct {
 	Labels              map[string]RouteLabel `json:"labels"`
 	MaxOutputTokens     int                   `json:"maxOutputTokens"`
 	TimeoutMilliseconds int                   `json:"timeoutMilliseconds"`
+	// Reasoning is routing.classifier.reasoning: the setting the classifier request alone is sent with ("" is absent, the
+	// first explicit tier). It is in the routing policy, so in the route's bindingDigest.
+	Reasoning string `json:"reasoning,omitempty"`
 }
+
+// routeReasoning are the values of a model binding's reasoning (policy.json, models.<role>.reasoning).
+var routeReasoning = []string{"off", "on", "ultra", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
 type RoutingPolicy struct {
 	Mode       string           `json:"mode"`
 	Tiers      []string         `json:"tiers"`
 	Rules      []RouteRule      `json:"rules,omitempty"`
 	Classifier *RouteClassifier `json:"classifier,omitempty"`
+	// SkillScope is "run" (every skill the run declares, as before; the same as absent) or "route" (#447).
+	SkillScope *string `json:"skillScope,omitempty"`
 }
 type RouteTool struct {
 	Name        string `json:"name"`
@@ -284,8 +293,11 @@ func ValidRoutingPolicy(p RoutingPolicy) bool {
 			}
 		}
 	}
+	if p.SkillScope != nil && *p.SkillScope != "run" && *p.SkillScope != "route" {
+		return false
+	}
 	if c := p.Classifier; c != nil {
-		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 {
+		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 || c.Reasoning != "" && !slices.Contains(routeReasoning, c.Reasoning) {
 			return false
 		}
 		for label, r := range c.Labels {
@@ -472,6 +484,39 @@ func DecideTurnRoute(p RoutingPolicy, c RouteCatalogue, f RouteFacts, binding an
 	}
 	return finish(FullRoute(c), "default", reason), nil
 }
+
+// SkillOutsideRoute is the fixed reason a load of a skill outside a route-scoped catalogue is refused with (#447).
+const SkillOutsideRoute = "skill_outside_route"
+
+// RouteSkill is one catalogued skill as a route's skill scope reads it: its id, and whether it is the
+// asking-well method that ADR-0023 keeps catalogued and loadable beside the retained ask_user.
+type RouteSkill struct {
+	ID         string `json:"id"`
+	AskingWell bool   `json:"askingWell,omitempty"`
+}
+
+// RouteSkillScoped says the policy narrows this route's skills to the route's own: the policy's skillScope
+// is "route" and the route was decided by the host, a rule or the classifier, not by default. A widened
+// route restores the full offer, skills included. The record carries no member for it: the setting is in
+// the policy, which the route's binding digest holds.
+func RouteSkillScoped(p RoutingPolicy, r TurnRoute) bool {
+	return p.SkillScope != nil && *p.SkillScope == "route" && r.DecidedBy != "default" && !r.Widened
+}
+
+// ScopedRouteSkills are the ids a turn's catalogue lists, in the order the run declared them, and whether
+// the route narrows them. Unscoped, every skill; scoped, the route's skills, and the asking-well method
+// while ask_user is retained (askUser). A scoped turn that lists none offers no load_skill or unload_skill.
+func ScopedRouteSkills(p RoutingPolicy, r TurnRoute, skills []RouteSkill, askUser bool) ([]string, bool) {
+	scoped := RouteSkillScoped(p, r)
+	ids := []string{}
+	for _, s := range skills {
+		if !scoped || slices.Contains(r.Skills, s.ID) || s.AskingWell && askUser {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids, scoped
+}
+
 func RouteOffers(r TurnRoute, c RouteCatalogue, name string) bool {
 	for _, t := range c.Tools {
 		if t.Name == name {
@@ -504,7 +549,7 @@ func RoutingPolicyFromMembers(m PolicyMembers) (*RoutingPolicy, error) {
 		return nil, nil
 	}
 	v := map[string]any{"mode": mode}
-	for _, name := range []string{"tiers", "rules", "classifier"} {
+	for _, name := range []string{"tiers", "rules", "classifier", "skillScope"} {
 		if x, ok := m["routing."+name]; ok {
 			v[name] = x.Value
 		}

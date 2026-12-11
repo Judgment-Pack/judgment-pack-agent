@@ -712,7 +712,8 @@ func (v ApprovalRequest) MarshalJSON() ([]byte, error) {
 // refused. And the bounds on tools with a source (SOURCE_DEFAULTS, ADR-0006), likewise:
 // toolDescriptionBytes, offeredSchemas, offeredSchemaBytes, cataloguedTools, catalogueBytes,
 // sourceResultBytes, sourceCallsPerTurn and sourceCallMilliseconds. The skills budget (ADR-0009):
-// skillBytes, skillsPerRun, skillsCatalogueBytes and cataloguedSkills.
+// skillBytes, skillsPerRun, skillsCatalogueBytes and cataloguedSkills. The response's tool-call
+// limit a host may lower (no table default, absent is the coordinator's 20): toolCallsPerResponse.
 type Budget struct {
 	Version                  int64   `json:"version"`
 	MaxInputBytes            int64   `json:"maxInputBytes"`
@@ -759,11 +760,12 @@ type Budget struct {
 	EditsPerTurn             *int64  `json:"editsPerTurn,omitzero"`
 	EditBytes                *int64  `json:"editBytes,omitzero"`
 	ProposalBytes            *int64  `json:"proposalBytes,omitzero"`
+	ToolCallsPerResponse     *int64  `json:"toolCallsPerResponse,omitzero"`
 	// AdditionalMembers holds the members the schema does not name; the object is open.
 	AdditionalMembers map[string]json.RawMessage `json:"-"`
 }
 
-var budgetMembers = []string{"version", "maxInputBytes", "contextWindowTokens", "outputTokens", "toolResultBytes", "readBytes", "retainedBytes", "recentMessages", "summaryBytes", "historyBytes", "briefBytes", "memoryBytes", "turnMilliseconds", "toolCallMilliseconds", "imagesPerRequest", "imageBytesPerRequest", "testCallsPerTurn", "testPackBytes", "testMatrixBytes", "criticDefault", "criticReasoningFloor", "turnIndexEntries", "turnIndexBytes", "projectInstructionsBytes", "toolDescriptionBytes", "offeredSchemas", "offeredSchemaBytes", "cataloguedTools", "catalogueBytes", "sourceResultBytes", "sourceCallsPerTurn", "sourceCallMilliseconds", "skillBytes", "skillsPerRun", "skillsCatalogueBytes", "cataloguedSkills", "cataloguedSubagents", "subagentCatalogueBytes", "memoryProposalBytes", "memoryProposalsPerRun", "steerBytes", "steersPerRun", "editsPerTurn", "editBytes", "proposalBytes"}
+var budgetMembers = []string{"version", "maxInputBytes", "contextWindowTokens", "outputTokens", "toolResultBytes", "readBytes", "retainedBytes", "recentMessages", "summaryBytes", "historyBytes", "briefBytes", "memoryBytes", "turnMilliseconds", "toolCallMilliseconds", "imagesPerRequest", "imageBytesPerRequest", "testCallsPerTurn", "testPackBytes", "testMatrixBytes", "criticDefault", "criticReasoningFloor", "turnIndexEntries", "turnIndexBytes", "projectInstructionsBytes", "toolDescriptionBytes", "offeredSchemas", "offeredSchemaBytes", "cataloguedTools", "catalogueBytes", "sourceResultBytes", "sourceCallsPerTurn", "sourceCallMilliseconds", "skillBytes", "skillsPerRun", "skillsCatalogueBytes", "cataloguedSkills", "cataloguedSubagents", "subagentCatalogueBytes", "memoryProposalBytes", "memoryProposalsPerRun", "steerBytes", "steersPerRun", "editsPerTurn", "editBytes", "proposalBytes", "toolCallsPerResponse"}
 
 // UnmarshalJSON decodes a Budget object and keeps the members the schema does not name.
 func (v *Budget) UnmarshalJSON(data []byte) error {
@@ -15272,9 +15274,10 @@ type PolicyBudget struct {
 	EditsPerTurn             *int64 `json:"editsPerTurn,omitzero"`
 	EditBytes                *int64 `json:"editBytes,omitzero"`
 	ProposalBytes            *int64 `json:"proposalBytes,omitzero"`
+	ToolCallsPerResponse     *int64 `json:"toolCallsPerResponse,omitzero"`
 }
 
-var policyBudgetMembers = []string{"version", "maxInputBytes", "contextWindowTokens", "outputTokens", "toolResultBytes", "readBytes", "retainedBytes", "recentMessages", "summaryBytes", "historyBytes", "briefBytes", "memoryBytes", "turnMilliseconds", "toolCallMilliseconds", "imagesPerRequest", "imageBytesPerRequest", "testCallsPerTurn", "testPackBytes", "testMatrixBytes", "turnIndexEntries", "turnIndexBytes", "projectInstructionsBytes", "toolDescriptionBytes", "offeredSchemas", "offeredSchemaBytes", "cataloguedTools", "catalogueBytes", "sourceResultBytes", "sourceCallsPerTurn", "sourceCallMilliseconds", "skillBytes", "skillsPerRun", "skillsCatalogueBytes", "cataloguedSkills", "cataloguedSubagents", "subagentCatalogueBytes", "memoryProposalBytes", "memoryProposalsPerRun", "steerBytes", "steersPerRun", "editsPerTurn", "editBytes", "proposalBytes"}
+var policyBudgetMembers = []string{"version", "maxInputBytes", "contextWindowTokens", "outputTokens", "toolResultBytes", "readBytes", "retainedBytes", "recentMessages", "summaryBytes", "historyBytes", "briefBytes", "memoryBytes", "turnMilliseconds", "toolCallMilliseconds", "imagesPerRequest", "imageBytesPerRequest", "testCallsPerTurn", "testPackBytes", "testMatrixBytes", "turnIndexEntries", "turnIndexBytes", "projectInstructionsBytes", "toolDescriptionBytes", "offeredSchemas", "offeredSchemaBytes", "cataloguedTools", "catalogueBytes", "sourceResultBytes", "sourceCallsPerTurn", "sourceCallMilliseconds", "skillBytes", "skillsPerRun", "skillsCatalogueBytes", "cataloguedSkills", "cataloguedSubagents", "subagentCatalogueBytes", "memoryProposalBytes", "memoryProposalsPerRun", "steerBytes", "steersPerRun", "editsPerTurn", "editBytes", "proposalBytes", "toolCallsPerResponse"}
 
 // UnmarshalJSON decodes a PolicyBudget object and refuses a member the closed schema does not name.
 func (v *PolicyBudget) UnmarshalJSON(data []byte) error {
@@ -15898,9 +15901,10 @@ type PolicyRouting struct {
 	Tiers      []string                 `json:"tiers,omitzero"`
 	Rules      []PolicyRoutingRulesItem `json:"rules,omitzero"`
 	Classifier *PolicyRoutingClassifier `json:"classifier,omitzero"`
+	SkillScope *string                  `json:"skillScope,omitzero"`
 }
 
-var policyRoutingMembers = []string{"mode", "tiers", "rules", "classifier"}
+var policyRoutingMembers = []string{"mode", "tiers", "rules", "classifier", "skillScope"}
 
 // UnmarshalJSON decodes a PolicyRouting object and refuses a member the closed schema does not name.
 func (v *PolicyRouting) UnmarshalJSON(data []byte) error {
@@ -15926,9 +15930,10 @@ type PolicyRoutingClassifier struct {
 	Labels              map[string]json.RawMessage `json:"labels"`
 	MaxOutputTokens     int64                      `json:"maxOutputTokens"`
 	TimeoutMilliseconds int64                      `json:"timeoutMilliseconds"`
+	Reasoning           *string                    `json:"reasoning,omitzero"`
 }
 
-var policyRoutingClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds"}
+var policyRoutingClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds", "reasoning"}
 
 // UnmarshalJSON decodes a PolicyRoutingClassifier object and refuses a member the closed schema does not name.
 func (v *PolicyRoutingClassifier) UnmarshalJSON(data []byte) error {
@@ -28467,9 +28472,10 @@ type TurnRoutePolicy struct {
 	Tiers      []string                   `json:"tiers"`
 	Rules      []TurnRoutePolicyRulesItem `json:"rules,omitzero"`
 	Classifier *TurnRoutePolicyClassifier `json:"classifier,omitzero"`
+	SkillScope *string                    `json:"skillScope,omitzero"`
 }
 
-var turnRoutePolicyMembers = []string{"mode", "tiers", "rules", "classifier"}
+var turnRoutePolicyMembers = []string{"mode", "tiers", "rules", "classifier", "skillScope"}
 
 // UnmarshalJSON decodes a TurnRoutePolicy object and refuses a member the closed schema does not name.
 func (v *TurnRoutePolicy) UnmarshalJSON(data []byte) error {
@@ -28495,9 +28501,10 @@ type TurnRoutePolicyClassifier struct {
 	Labels              map[string]json.RawMessage `json:"labels"`
 	MaxOutputTokens     int64                      `json:"maxOutputTokens"`
 	TimeoutMilliseconds int64                      `json:"timeoutMilliseconds"`
+	Reasoning           *string                    `json:"reasoning,omitzero"`
 }
 
-var turnRoutePolicyClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds"}
+var turnRoutePolicyClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds", "reasoning"}
 
 // UnmarshalJSON decodes a TurnRoutePolicyClassifier object and refuses a member the closed schema does not name.
 func (v *TurnRoutePolicyClassifier) UnmarshalJSON(data []byte) error {

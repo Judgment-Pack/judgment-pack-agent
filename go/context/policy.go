@@ -68,6 +68,9 @@ type Policy struct {
 	EditsPerTurn           int `json:"editsPerTurn"`
 	EditBytes              int `json:"editBytes"`
 	ProposalBytes          int `json:"proposalBytes"`
+	// The response's tool-call limit a host may lower, 1 to 20; 0 is absent, which is 20 (turn.MaxTools).
+	// It has no table default, so a run that does not state it records nothing for it.
+	ToolCallsPerResponse int `json:"toolCallsPerResponse,omitempty"`
 }
 
 // TimeDefaults are the time bounds the harness adds to the Desk's table (TIME_DEFAULTS): one

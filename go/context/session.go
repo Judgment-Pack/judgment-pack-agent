@@ -1319,6 +1319,8 @@ func (c *SessionContext) OpenSkills(declared *DeclaredSkills, agentWire bool) {
 	c.Skills = NewSkillGate(catalogued, *c.Policy, c.Sources, c.Execution.State(), c.Marker, agentWire, declared.SourceIDs, func(patch CheckpointPatch) { c.Execution.MutateCheckpoint(patch) })
 	// The critic reading (agent#10): on the agent wire its load of a skill already loaded is answered with the block.
 	c.Skills.critic = func() bool { return c.CriticReading }
+	// #447: under skillScope "route" a load of a skill outside the route's catalogue is a tool error.
+	c.Skills.outsideRoute = c.skillOutsideRoute
 	notices := append(append(append([]SkillNotice{}, declared.Withheld...), withheld...), c.Skills.Restore()...)
 	for _, notice := range notices {
 		c.Sources.Notify(notice.Event())

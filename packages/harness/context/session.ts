@@ -48,7 +48,7 @@ import {readHostParts,systemText,type HostParts} from '../prompt'
 import {memoryLifecycle,runModels,type AITarget,type AssistantEngine,type RunIdentity,type RunModels} from '../host'
 import {declareSources,offerSources,dispatchAdmission,receiptAdmission,SourceGate,LOAD_TOOL,type Declared,type ReceiptAdmission} from '../toolSources'
 import {declareSubagents,catalogueSubagents,subagentOffer,subagentRecord,type Subagent} from '../subagents'
-import {catalogueSkills,declareSkills,SkillGate,LOAD_SKILL,UNLOAD_SKILL,type DeclaredSkills,type SkillNotice} from '../skills'
+import {catalogueSkills,declareSkills,SkillGate,LOAD_SKILL,UNLOAD_SKILL,type DeclaredSkills,type Skill,type SkillNotice} from '../skills'
 import {selectAskingWell,requireAskingWell} from '../askingWell'
 import type {HostTool} from '../engine'
 export interface CurrentRequest {message:string;input:string}
@@ -282,7 +282,8 @@ export class SessionContext {
  openSkills(declared:DeclaredSkills,agentWire:boolean){
   const catalogue=catalogueSkills(declared.skills,this.policy,this.marker)
   this.skillCatalogue=catalogue.section
-  this.skills=new SkillGate(catalogue.catalogued,this.policy,{state:()=>this.execution.state,write:patch=>this.execution.mutate(patch),sources:()=>this.sources!.figures(),publishSources:()=>this.sources!.publish(),marker:()=>this.marker,agentWire,critic:()=>this.criticRunning,notify:event=>{this.notices.push(event)},principal:()=>this.principal},declared.sourceIds)
+  this.cataloguedSkills=catalogue.catalogued
+  this.skills=new SkillGate(catalogue.catalogued,this.policy,{state:()=>this.execution.state,write:patch=>this.execution.mutate(patch),sources:()=>this.sources!.figures(),publishSources:()=>this.sources!.publish(),marker:()=>this.marker,agentWire,critic:()=>this.criticRunning,notify:event=>{this.notices.push(event)},principal:()=>this.principal,outsideRoute:skill=>this.turnRoute?.skillOutside(skill)??false},declared.sourceIds)
   const gate=this.skills
   this.sources?.useSkills(()=>gate.principalSkills())
   const notices:SkillNotice[]=[...declared.withheld,...catalogue.withheld,...this.skills.restore()]
@@ -335,7 +336,14 @@ export class SessionContext {
   * The system text of every request of the run: `guidance`, the host's parts, then `tools` described in
   * text (`systemText`, ADR-0005), then the skills catalogue (ADR-0009), which a load never changes.
   */
- system(guidance:string,tools=''){return systemText(guidance,this.hostParts,tools)+this.skillCatalogue}
+ system(guidance:string,tools=''){return systemText(guidance,this.hostParts,tools)+this.skillCatalogueSection()}
+ /** The skills catalogue the system text carries: the run's whole catalogue, or, under skillScope `route` for a turn decided by the host, a rule or the classifier, only the route's skills (and the asking-well method while ask_user is retained), in the order the run declared them, framed as before (#447). The critic and the reformat run keep the whole catalogue. */
+ private skillCatalogueSection(){
+  if(!this.turnRoute||this.narrowed!==null||this.criticRunning)return this.skillCatalogue
+  const scope=this.turnRoute.skillScope()
+  return scope.scoped?catalogueSkills(this.cataloguedSkills.filter(s=>scope.ids.includes(s.id)),this.policy,this.marker).section:this.skillCatalogue
+ }
+ private cataloguedSkills:Skill[]=[]
  /** Who the run is, as the host's `modelsFor` is asked: its connection, family and model; and the answer, once asked. */
  private readonly identity:Omit<RunIdentity,'engine'>
  private bindings:Record<string,PolicyConnection>={}

@@ -289,7 +289,82 @@ func (c *SessionContext) RouteOffers(name string) bool {
 	o := c.turnRoute
 	o.mu.RLock()
 	defer o.mu.RUnlock()
+	if o.route != nil && !o.classifying && (name == LoadSkill || name == UnloadSkill) {
+		// #447: a route-scoped turn that lists no skill offers neither loader.
+		if ids, scoped := o.skillScopeLocked(); scoped && len(ids) == 0 {
+			return false
+		}
+	}
 	return o.route == nil || o.classifying || RouteOffers(*o.route, o.catalogue, name)
+}
+
+// offersAskUser says the catalogue holds the ask/pure question tool every route keeps offered (ADR-0023).
+func offersAskUser(c RouteCatalogue) bool {
+	return slices.ContainsFunc(c.Tools, func(t RouteTool) bool {
+		return t.Name == "ask_user" && t.Operation == "ask" && t.Effect == "pure" && t.Interaction == "question"
+	})
+}
+
+// askingWellMethod says the skill is the asking-well method over ask_user, which ADR-0023 keeps catalogued and
+// loadable under every route while ask_user is retained.
+func askingWellMethod(skill AdmittedSkill) bool {
+	return skill.Name == "asking-well" && skill.Kind == "method" && skill.Profile.Effect == "pure" && slices.Equal(skill.Profile.Operations, []string{"ask"})
+}
+
+// skillScopeLocked are the ids the turn's catalogue lists and whether the route narrows them (#447). The caller
+// holds the lock; a classifying or undecided turn is not narrowed.
+func (o *turnRouteOwner) skillScopeLocked() ([]string, bool) {
+	if o.route == nil || o.classifying || o.c.Skills == nil {
+		return nil, false
+	}
+	skills := make([]RouteSkill, 0, len(o.c.Skills.order))
+	for _, name := range o.c.Skills.order {
+		skill := o.c.Skills.byName[name]
+		skills = append(skills, RouteSkill{ID: skill.ID, AskingWell: askingWellMethod(skill)})
+	}
+	return ScopedRouteSkills(o.policy, *o.route, skills, offersAskUser(o.catalogue))
+}
+
+// skillOutsideLocked says a load_skill of this skill is outside the narrowed catalogue; the caller holds the lock.
+func (o *turnRouteOwner) skillOutsideLocked(skill AdmittedSkill) bool {
+	ids, scoped := o.skillScopeLocked()
+	return scoped && !slices.Contains(ids, skill.ID)
+}
+
+// skillOutsideRoute is SkillGate's hook: the critic and the reformat run keep the whole catalogue.
+func (c *SessionContext) skillOutsideRoute(skill AdmittedSkill) bool {
+	if c.turnRoute == nil || c.CriticReading || c.Reformatting {
+		return false
+	}
+	o := c.turnRoute
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.skillOutsideLocked(skill)
+}
+
+// skillCatalogueSection is the skills catalogue the system text carries (#447): the run's whole catalogue, or,
+// under skillScope "route" for a turn decided by the host, a rule or the classifier, only the route's skills
+// (and the asking-well method while ask_user is retained), in the order the run declared them, framed as
+// before. The critic and the reformat run keep the whole catalogue.
+func (c *SessionContext) skillCatalogueSection() string {
+	if c.turnRoute == nil || c.CriticReading || c.Reformatting || c.Skills == nil {
+		return c.SkillCatalogue
+	}
+	o := c.turnRoute
+	o.mu.RLock()
+	ids, scoped := o.skillScopeLocked()
+	o.mu.RUnlock()
+	if !scoped {
+		return c.SkillCatalogue
+	}
+	listed := make([]AdmittedSkill, 0, len(ids))
+	for _, name := range c.Skills.order {
+		if skill := c.Skills.byName[name]; slices.Contains(ids, skill.ID) {
+			listed = append(listed, skill)
+		}
+	}
+	section, _, _ := CatalogueSkills(listed, *c.Policy, c.Marker)
+	return section
 }
 func (c *SessionContext) RequireRouteCapability(name string, args json.RawMessage) error {
 	if c.turnRoute == nil || c.CriticReading || c.Reformatting || c.Execution.ApprovalAsked() {
@@ -317,9 +392,12 @@ func (c *SessionContext) RequireRouteCapability(name string, args json.RawMessag
 			if skill, ok := c.Skills.byName[a.Name]; ok {
 				capability = skill.ID
 				knownSkill = true
-				if skill.Name == "asking-well" && skill.Kind == "method" && skill.Profile.Effect == "pure" && slices.Equal(skill.Profile.Operations, []string{"ask"}) && slices.ContainsFunc(o.catalogue.Tools, func(t RouteTool) bool {
-					return t.Name == "ask_user" && t.Operation == "ask" && t.Effect == "pure" && t.Interaction == "question"
-				}) {
+				if askingWellMethod(skill) && offersAskUser(o.catalogue) {
+					return nil
+				}
+				// #447: under skillScope "route" a skill the route does not list is refused by the gate as a tool
+				// error (skill_outside_route); it never sets pending and the route is never widened.
+				if o.skillOutsideLocked(skill) {
 					return nil
 				}
 			}
@@ -591,6 +669,13 @@ func (c *SessionContext) NativeRouteCapability(ctx context.Context, kind, name s
 	if kind == "skill" {
 		o.mu.Lock()
 		if o.route != nil && !o.route.Widened && !slices.Contains(o.route.Skills, name) {
+			// #447: a skill outside a route-scoped catalogue is refused, never widened to.
+			for _, skill := range c.Skills.byName {
+				if skill.ID == name && o.skillOutsideLocked(skill) {
+					o.mu.Unlock()
+					return failure.ToolInput(SkillOutsideRouteText(skill.Name))
+				}
+			}
 			o.pending = name
 			o.mu.Unlock()
 			return &routeCapabilityNeeded{}

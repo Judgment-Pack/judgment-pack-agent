@@ -11,7 +11,7 @@
     ]
   },
   "schema": "policy.json",
-  "description": "Handwritten current policy members: fixed routing conditions, a bounded classifier and repeat detection settings. Conditions are host metadata and these records grant no tool authority.",
+  "description": "Handwritten current policy members: fixed routing conditions, a bounded classifier and repeat detection settings. Conditions are host metadata and these records grant no tool authority. The last eleven (#446, #445): the classifier's own reasoning setting, one item per value a model binding's reasoning takes, and a host's lowered per-response tool-call limit.",
   "items": [
     {
       "version": 2,
@@ -108,6 +108,308 @@
               "skills": [],
               "tools": [],
               "operations": [],
+              "planning": "withheld"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "off"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "on"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "ultra"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "none"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "minimal"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "low"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "medium"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "high"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "xhigh"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "max"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "budget": {
+        "toolCallsPerResponse": 5
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "rules",
+        "tiers": [
+          "low"
+        ],
+        "skillScope": "route",
+        "rules": [
+          {
+            "id": "style-only",
+            "when": {
+              "slash": "issue"
+            },
+            "route": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [
+                "issue-style"
+              ],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "rules",
+        "tiers": [
+          "low"
+        ],
+        "skillScope": "run",
+        "rules": [
+          {
+            "id": "style-only",
+            "when": {
+              "slash": "issue"
+            },
+            "route": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [
+                "issue-style"
+              ],
+              "tools": [],
+              "operations": "all",
               "planning": "withheld"
             }
           }
