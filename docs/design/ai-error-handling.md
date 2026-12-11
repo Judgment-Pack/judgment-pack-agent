@@ -50,6 +50,18 @@ retry time the status and `Retry-After` give, its outcome stays `unknown`, and d
 does for a 5xx. A JSON error object is a verified refusal and keeps its outcome (`refused` for a 4xx).
 The cases are `contract/fixtures/storage/model-refusals.json`, read by the Go and TypeScript tests.
 
+Failover is decided by the failure's class alone (`unavailable`, `rate-limited`, `timeout`), so an
+empty-bodied 429, 408 or 504 in a durable run is offered the switch as a JSON-bodied 503 is. Both
+fail with an unknown outcome, which closes dispatch: the connection the switch names is never asked,
+and a call the first provider may have processed is not sent again silently.
+
+`retryAt` is read from `Retry-After` by one rule in Go and TypeScript. The value is a count of
+seconds (digits and one optional fraction) or an HTTP date in one of the three forms `http.ParseTime`
+reads (the IMF date, the obsolete RFC 850 date, the asctime date), as GMT; the wait is never more
+than a day, however large the count. Any other value (a negative count, an ISO date, a date with no
+zone or in another zone, text) and a date in the past give no `retryAt`. The cases are
+`contract/fixtures/failures/retry-after.json`, read by both.
+
 No path is retried automatically: only a `refused` outcome of a class or code `failures.ts` names
 is (`RETRYABLE_REFUSAL_CLASSES`, `RETRYABLE_OVERLOAD_CODES`; the wire contract's retry rule), and
 none of these is one. `invalid-response`'s recovery is `retry`, which is the person's Retry, not

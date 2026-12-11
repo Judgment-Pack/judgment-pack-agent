@@ -517,3 +517,6 @@ These members are additive for inspection of existing version-1 checkpoints; the
 no save, acquisition, preparation or execution authority. The provisional private
 Runtime document role must be repinned with reviewed immutable Spec artifacts before
 full #171 release qualification. See [dialect authoring](../docs/design/dialect-authoring.md).
+The handwritten `fixtures/failures/retry-after.json` cases are `Retry-After` values (seconds, a huge
+count, negative, zero, the three HTTP date forms, a past date, a date with no zone, garbage) with the
+`retryAt` each gives against a fixed clock; Go and TypeScript read them directly.

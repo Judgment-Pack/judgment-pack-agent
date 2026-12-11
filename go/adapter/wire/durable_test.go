@@ -186,3 +186,25 @@ func TestDurableModelErrorStatusWithNoReadableBody(t *testing.T) {
 		t.Fatal("no response at all was accepted")
 	}
 }
+
+// An answer whose status is no error status (1xx, 3xx, 600 and up) has no status to keep: with no body, an HTML body
+// or a JSON body that is no object it stays invalid-response, with neither a status nor a retry time (#455).
+func TestDurableModelStatusesThatAreNoErrorStatusStayInvalidResponse(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, status := range []int{100, 101, 199, 300, 302, 304, 399, 600, 999} {
+		for name, body := range map[string]io.ReadCloser{
+			"no body":   nil,
+			"empty":     io.NopCloser(strings.NewReader("")),
+			"HTML":      io.NopCloser(strings.NewReader("<html>moved</html>")),
+			"not UTF-8": io.NopCloser(strings.NewReader("\xff\xfe")),
+		} {
+			t.Run(strings.Join([]string{http.StatusText(status), name}, " "), func(t *testing.T) {
+				response := &http.Response{StatusCode: status, Header: http.Header{"Retry-After": []string{"60"}, "Location": []string{"/elsewhere"}}, Body: body}
+				f := failure.Normalize(quarantineDurableResponse(context.Background(), OpenAICompatible, response, now), "model", now)
+				if f.Code != "invalid-response" || f.Outcome != "unknown" || f.Source != "model" || f.Status != nil || f.RetryAt != nil {
+					t.Fatalf("status %d: the failure is %+v, want invalid-response unknown with no status and no retry time", status, f)
+				}
+			})
+		}
+	}
+}

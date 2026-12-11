@@ -11,6 +11,7 @@ package modelfailuretests
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -316,6 +317,48 @@ func TestAFailedAgentInvocationIsTheRunsFailureOnTheNativeAdapter(t *testing.T) 
 			if reported.Source != tc.source || reported.Code != tc.code {
 				t.Fatalf("reported %+v", reported)
 			}
+		})
+	}
+}
+
+// #455: failover is decided by the failure's class alone, so an empty-bodied 429 in a durable run, now rate-limited
+// with its outcome unknown, is offered the switch as a JSON-bodied 503 is (go/context's
+// TestDurableModelFailoverAfterAnUnknownOutcomeIsGuarded holds that the switch is offered). Both end the same way: the
+// failed call closes dispatch (its outcome is unknown), so the connection the switch names is never asked, and the run
+// reports the first call's failure. A call the first provider may have processed is not sent again silently.
+func TestAnUnknownOutcomeErrorStatusClosesDispatchBeforeAFailoverSendsAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		code   string
+	}{
+		{"JSON body, 503", 503, http.Header{"Content-Type": {"application/json"}}, unsaid, "unavailable"},
+		{"empty body, 429", 429, http.Header{"Retry-After": {"120"}}, "", "rate-limited"},
+		{"empty body, 504", 504, http.Header{}, "", "timeout"},
+		{"empty body, 408", 408, http.Header{}, "", "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, backup := 0, 0
+			id := "failover-" + tc.name
+			run, held, store := start(id, func(r *adapter.Run) {
+				r.Model = answeredWith(tc.status, tc.header, tc.body, &calls)
+				r.Policy = runcontext.PolicyLayer{"models": map[string]any{"author": map[string]any{"fallback": []any{"backup"}}}, "failover": map[string]any{"classes": []any{"unavailable", "rate-limited", "timeout"}}}
+				r.PolicyConnections = map[string]adapter.PolicyConnection{"backup": {Wire: "openai-compatible", ModelName: "backup-model", Model: func(context.Context, string, relay.Request) (*http.Response, error) {
+					backup++
+					return nil, errors.New("the second connection must not be asked")
+				}}}
+			})
+			finish(t, eino.New(), run, held, store, id)
+			reported := held.reportsOnly(t)
+			if reported.Source != "model" || reported.Code != tc.code || reported.Outcome != "unknown" || reported.Status == nil || *reported.Status != int64(tc.status) {
+				t.Fatalf("reported %+v, want model %s unknown %d", reported, tc.code, tc.status)
+			}
+			if calls != 1 || backup != 0 {
+				t.Fatalf("the first connection was asked %d times and the second %d times, want once and never", calls, backup)
+			}
+			held.matchesRow(t, reported)
 		})
 	}
 }

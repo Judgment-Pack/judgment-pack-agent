@@ -238,9 +238,20 @@ func metadata(f *contract.Failure, header http.Header, now time.Time) {
 	if after == "" {
 		return
 	}
+	// The wait is seconds or an HTTP date, and is never more than a day (#455). A count too large to hold is a
+	// day, not an overflow of the duration; a date is read only in the three forms http.ParseTime reads, as GMT
+	// (an ISO date, a date with no zone or one in another zone is no date here).
 	var delay time.Duration
-	if count, err := strconv.ParseFloat(after, 64); err == nil && seconds.MatchString(after) {
-		delay = time.Duration(count * float64(time.Second))
+	if seconds.MatchString(after) {
+		count, err := strconv.ParseFloat(after, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return
+		}
+		if count >= (24 * time.Hour).Seconds() {
+			delay = 24 * time.Hour
+		} else {
+			delay = time.Duration(count * float64(time.Second))
+		}
 	} else if at, err := http.ParseTime(after); err == nil {
 		delay = at.Sub(now)
 	} else {
