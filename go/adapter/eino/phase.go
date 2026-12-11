@@ -77,6 +77,9 @@ func (s *stepModel) Stream(ctx context.Context, input []*schema.Message, opts ..
 	return schema.StreamReaderFromArray([]*schema.Message{message}), nil
 }
 
+// noToolsNode names the one declaration an empty offer keeps (stretch); no request shows it.
+const noToolsNode = "judgment_pack_boundary"
+
 // declared is a tool the model is shown and the framework never runs: the boundary answers it.
 type declared struct{ name, description string }
 
@@ -95,6 +98,12 @@ func (r *runState) stretch(ctx context.Context, names [][2]string, model *relayM
 	tools := make([]tool.BaseTool, 0, len(names))
 	for _, held := range names {
 		tools = append(tools, &declared{name: held[0], description: held[1]})
+	}
+	if len(tools) == 0 {
+		// Eino mounts no tools node on an agent without tools, and a call the model then makes is never dispatched:
+		// the run ends with the answer unread (invalid-response) instead of the boundary's refusal (agent#449). One
+		// declaration no request shows (the offer is the boundary's own) keeps the node, so every call is answered.
+		tools = append(tools, &declared{name: noToolsNode, description: "Mounts the tools node; never offered."})
 	}
 	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Name:        "judgment-pack",
