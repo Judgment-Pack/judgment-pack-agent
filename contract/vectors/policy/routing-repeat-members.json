@@ -11,7 +11,7 @@
     ]
   },
   "schema": "policy.json",
-  "description": "Handwritten current policy members: fixed routing conditions, a bounded classifier and repeat detection settings. Conditions are host metadata and these records grant no tool authority.",
+  "description": "Handwritten current policy members: fixed routing conditions, a bounded classifier and repeat detection settings. Conditions are host metadata and these records grant no tool authority. The last (#445): a host's lowered per-response tool-call limit.",
   "items": [
     {
       "version": 2,
@@ -112,6 +112,12 @@
             }
           }
         ]
+      }
+    },
+    {
+      "version": 2,
+      "budget": {
+        "toolCallsPerResponse": 5
       }
     }
   ]

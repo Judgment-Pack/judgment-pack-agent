@@ -247,7 +247,7 @@ func (l parentLink) Attach(sc *runcontext.SessionContext) {
 	sc.Execution.ToolAllowance = func() *runcontext.ToolAllowance {
 		l.c.shared.mu.Lock()
 		defer l.c.shared.mu.Unlock()
-		return &runcontext.ToolAllowance{Used: l.c.shared.toolCalls, Limit: turn.MaxTools, Scope: "response"}
+		return &runcontext.ToolAllowance{Used: l.c.shared.toolCalls, Limit: l.c.toolLimitLocked(), Scope: "response"}
 	}
 }
 
@@ -462,15 +462,29 @@ func (c *coordinator) publish(task *contract.DelegatedTask) {
 	}
 }
 
+// toolLimitLocked is the tool calls this response may make: budget.toolCallsPerResponse of the parent run's resolved
+// policy where the host lowered it, else turn.MaxTools. Called with shared.mu held.
+func (c *coordinator) toolLimitLocked() int {
+	if c.shared.parent == nil || c.shared.parent.Policy == nil {
+		return turn.MaxTools
+	}
+	return turn.ToolLimit(c.shared.parent.Policy.ToolCallsPerResponse)
+}
+
+// toolCallsRefusal is the sentence a call past the response's limit is answered with, the child's and the parent's.
+func toolCallsRefusal(limit int, child bool) string {
+	if child {
+		return "This response has made its " + itoa(limit) + " tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent."
+	}
+	return "This response has made its " + itoa(limit) + " tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have."
+}
+
 // claimTool counts one tool call against the response and, for a child, its task.
 func (c *coordinator) claimTool(task *contract.DelegatedTask, budget *turn.TaskBudget) error {
 	c.shared.mu.Lock()
 	defer c.shared.mu.Unlock()
-	if c.shared.toolCalls >= turn.MaxTools {
-		if task != nil {
-			return failure.ToolInput("This response has made its " + itoa(turn.MaxTools) + " tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent.")
-		}
-		return failure.ToolInput("This response has made its " + itoa(turn.MaxTools) + " tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.")
+	if limit := c.toolLimitLocked(); c.shared.toolCalls >= limit {
+		return failure.ToolInput(toolCallsRefusal(limit, task != nil))
 	}
 	c.taskMu.Lock()
 	defer c.taskMu.Unlock()

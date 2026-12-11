@@ -15,7 +15,7 @@ import type { UserQuestion } from './questions'
 import { MAX_TURNS, isCancelled, reportBlocks, textOf, withAbort, eventIterator, openRun } from './engines/contract'
 import { eventChannel } from './engines/vercel/channel'
 import { RETRY_BACKOFF_MS, RETRY_WAIT_LIMIT_MS, waitFor } from './engines/vercel/retry'
-import { AGENT_DELEGATION_INSTRUCTIONS, DELEGATION_INSTRUCTIONS, DELEGATION_SPENT, DELEGATE_TOOL, MAX_AGENT_RUNS, MAX_BATCHES, MAX_TOOLS, REPORT_BOUNDS, TASK_PROFILES, TOKEN_MEMBERS, delegationTool, profileBudget, readDelegationRequest, readProfiles, readReport, reportInstructions, type DelegatedTask, type DelegatedTaskRequest, type DelegationRequest, type OpenQuestion, type ResultCursor, type TaskBudget, type TaskProfile, type TaskReport } from './delegationContract'
+import { AGENT_DELEGATION_INSTRUCTIONS, DELEGATION_INSTRUCTIONS, DELEGATION_SPENT, DELEGATE_TOOL, MAX_AGENT_RUNS, MAX_BATCHES, MAX_TOOLS, REPORT_BOUNDS, TASK_PROFILES, TOKEN_MEMBERS, delegationTool, profileBudget, toolCallsRefusal, toolLimit, readDelegationRequest, readProfiles, readReport, reportInstructions, type DelegatedTask, type DelegatedTaskRequest, type DelegationRequest, type OpenQuestion, type ResultCursor, type TaskBudget, type TaskProfile, type TaskReport } from './delegationContract'
 import {holdsDelegation,requireOpenedPrincipal} from './principal'
 import { TEST_TOOL } from './toolGate'
 import { contextPolicy, encodedPrefix, utf8Bytes } from './context/policy'
@@ -207,6 +207,8 @@ class ResponseAllowance {
   attach(context: SessionContext) { this.parent = context; this.open = true }
   /** The parent run's context, once attached: the models its connection names are read from it. */
   get context(): SessionContext | undefined { return this.parent }
+  /** The tool calls this response may make: budget.toolCallsPerResponse of the parent run's resolved policy where the host lowered it, else MAX_TOOLS. */
+  toolLimit(): number { return toolLimit(this.parent?.policy.toolCallsPerResponse) }
   /**
    * The requests granted to the children running now (review row 2), each with what it has spent: a
    * child's own execution is held to its grant, so its loop plans its final answer within it.
@@ -481,7 +483,7 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
     const deliver = async (event: AssistantEvent,persisted=false) => { if (!signal.aborted){if(persistence&&!persisted&&!persistence.writer.failed)event=await withAbort(()=>persistence.writer.event(persistence,event,signal),signal);await channel.push(event)} }
     const claimTool = (task?: DelegatedTask, budget?: TaskBudget) => {
       signal.throwIfAborted()
-      if (shared.toolCalls>=MAX_TOOLS) throw toolInputFailure(task?`This response has made its ${MAX_TOOLS} tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent.`:`This response has made its ${MAX_TOOLS} tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.`)
+      if (shared.toolCalls>=shared.toolLimit()) throw toolInputFailure(toolCallsRefusal(shared.toolLimit(),!!task))
       if (task && budget && task.toolCalls>=budget.toolCalls) throw toolInputFailure(`This task has made its ${budget.toolCalls} tool calls, its profile’s budget; this call was not made. Return the findings you have to the parent.`)
       shared.toolCalls++; if (task) task.toolCalls++
     }
@@ -1018,7 +1020,7 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
       }
       // ADR-0010: on an agent capability the critic has room where the response has a run left.
       if ('agent' in session) context.criticRoom=()=>shared.criticRoom()
-      context.execution.toolAllowance=()=>({used:shared.toolCalls,limit:MAX_TOOLS,scope:'response'})
+      context.execution.toolAllowance=()=>({used:shared.toolCalls,limit:shared.toolLimit(),scope:'response'})
     }}
     const drive = async () => {
       signal.throwIfAborted()

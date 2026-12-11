@@ -73,6 +73,7 @@ Closed: a member the schema does not name is refused.
 | `budget.editsPerTurn` |  | integer (min 0, max 4194304) | Successful edits and undos per response, carried across resume. Default: `24`. |
 | `budget.editBytes` |  | integer (min 0, max 4194304) | UTF-8 bytes of one edit’s new text. Default: `8000`. |
 | `budget.proposalBytes` |  | integer (min 1, max 4194304) | UTF-8 bytes of the current draft pack, bounded as the existing test pack. Default: `65536`. |
+| `budget.toolCallsPerResponse` |  | integer (min 1, max 20) | The most tool calls one response may make, the parent's and its delegated children's together (the coordinator's MAX_TOOLS, 20; the context tools are not counted). A host may lower it for a narrow route or an unattended job; the call past it is not made and the model reads the refusal it reads at 20, with the lowered number in it, and the execution state's toolCalls states the lowered limit. Absent is 20, today's behaviour: the member has no table default, so a run that does not state it resolves, checkpoints and reports exactly as before. Refused at configuration below 1 and above 20. A policy layer that sets it is a version 2 layer (the published version 1 graph is frozen); a v0.18.0 reader refuses a layer that holds it, its budget member list being closed. |
 | `critic` |  | object |  |
 | `critic.default` |  | enum `off`, `auto`, `on` | Default: `"auto"`. |
 | `critic.reasoningFloor` |  | const `author` | Default: `"author"`. |

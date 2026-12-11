@@ -1,0 +1,94 @@
+{
+  "description": "The response's tool-call limit a host may lower (agent#445, budget.json toolCallsPerResponse): the limit in force and the sentence a call past it is answered with, as the parent and as a delegated child, for a version 2 run layer that states the member (a layer without the version is the frozen version 1 graph, which does not name it); 1 to 20 admitted, 0 and 21 refused at configuration, absent 20 and not recorded. Not a schema instance, so it sits beside the vectors rather than among them. Written by hand from the schema and the 20-call refusals.",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/delegationContract.ts (toolLimit, toolCallsRefusal)",
+      "packages/harness/delegation.ts (the coordinator's claimTool and toolAllowance)",
+      "go/adapter/delegate/coordinator.go (toolLimitLocked, claimTool)"
+    ]
+  },
+  "items": [
+    {
+      "note": "absent: the coordinator's 20, and nothing recorded for the member",
+      "layer": {
+        "version": 2,
+        "budget": {}
+      },
+      "admitted": true,
+      "recorded": false,
+      "limit": 20,
+      "parent": "This response has made its 20 tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.",
+      "child": "This response has made its 20 tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent."
+    },
+    {
+      "note": "toolCallsPerResponse 1",
+      "layer": {
+        "version": 2,
+        "budget": {
+          "toolCallsPerResponse": 1
+        }
+      },
+      "admitted": true,
+      "recorded": true,
+      "limit": 1,
+      "parent": "This response has made its 1 tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.",
+      "child": "This response has made its 1 tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent."
+    },
+    {
+      "note": "toolCallsPerResponse 7",
+      "layer": {
+        "version": 2,
+        "budget": {
+          "toolCallsPerResponse": 7
+        }
+      },
+      "admitted": true,
+      "recorded": true,
+      "limit": 7,
+      "parent": "This response has made its 7 tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.",
+      "child": "This response has made its 7 tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent."
+    },
+    {
+      "note": "toolCallsPerResponse 20",
+      "layer": {
+        "version": 2,
+        "budget": {
+          "toolCallsPerResponse": 20
+        }
+      },
+      "admitted": true,
+      "recorded": true,
+      "limit": 20,
+      "parent": "This response has made its 20 tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.",
+      "child": "This response has made its 20 tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent."
+    },
+    {
+      "note": "0 is refused at configuration",
+      "layer": {
+        "version": 2,
+        "budget": {
+          "toolCallsPerResponse": 0
+        }
+      },
+      "admitted": false,
+      "member": "budget.toolCallsPerResponse",
+      "refusedLayer": "run"
+    },
+    {
+      "note": "21 is refused at configuration",
+      "layer": {
+        "version": 2,
+        "budget": {
+          "toolCallsPerResponse": 21
+        }
+      },
+      "admitted": false,
+      "member": "budget.toolCallsPerResponse",
+      "refusedLayer": "run"
+    }
+  ]
+}
