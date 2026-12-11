@@ -821,7 +821,9 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
    })
    return historyBinding!.writer.historyOriginal(historyBinding!,this.ledger.scope,encoded(consumed),'messages',0,this.signal)
   })():undefined
-  const e=await this.ledger.retain({id:'completed-steps',kind:'history',label:'Earlier completed model steps',value:choice.block})
+  // agent#448: the consumed span is the model's own transcript, which holds a result whole while it is under the result limit. Where the span holds a result of a tool that declares chatRetain false, its entry is the run's own, as the result is; with none, the entry is the one it has always been.
+  const steps={id:'completed-steps',kind:'history' as const,label:'Earlier completed model steps',value:choice.block}
+  const e=await(this.holdsUnkept(choice.block)?this.ledger.retainPrivate(steps):this.ledger.retain(steps))
   for(const step of choice.steps.values()){
    for(const key of ['read','arguments']){const read=step[key] as {id:string;path:string}|undefined;if(read?.id==='pending-context-reference')read.id=e.id}
   }
@@ -869,6 +871,11 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
  /** A reading tool's answer as the model is shown it: one data block closed by this run's marker (framing.ts). */
  frame(tool:string,text:string):string{return frameData(tool,text,this.marker)}
  /** What a tool result's output held: a framed answer read back to the value it framed (agent#12). */
+ /** Whether the messages carry a result of a host tool that declares chatRetain false (agent#448), whatever its size: an over-limit result is a reference with a preview of its text. */
+ private holdsUnkept(messages:ModelMessage[]):boolean{
+  if(!this.chatUnkept.size)return false
+  return messages.some(m=>Array.isArray(m.content)&&m.content.some(p=>p.type==='tool-result'&&this.chatUnkept.has((p as {toolName:string}).toolName)))
+ }
  private answered(output:{type:string;value?:unknown}):unknown{
   if(output.type!=='text'||typeof output.value!=='string')return output.value
   const data=unframeData(output.value,this.marker)

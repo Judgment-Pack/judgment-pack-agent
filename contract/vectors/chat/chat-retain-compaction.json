@@ -1,0 +1,75 @@
+{
+  "description": "Compaction keeps an unkept result's text out of the chat's ledger (agent#448). Written by hand. One chat, one host tool that declares contextPolicy.chatRetain false (get_account) and one that does not (get_notes). A first run of the chat is given a transcript whose first exchange is a call of one of them and its small result (under the result limit, so shown whole), then public discussion enough to compact it. The consumed span is retained as the entry labelled 'Earlier completed model steps'. Where the span holds the unkept tool's result the entry is the first run's own: the first run lists it, reads it and searches for the result's text in it; a second run of the same chat lists no such entry, finds the text in no search, and is told the first run's entry id is unavailable by read and by read_window; the chat's ledger holds no entry for it. Where the span holds only the kept tool's result the entry is the chat's, as it was before: the second run lists it and finds the text in it. A span with no unkept result gives the same entry id (which carries the digest of its text) whether or not the session declares the other tool. The operation entries the run retains for its completed tool calls carry the call's result whole: where the tool is the unkept one the entry is the first run's own, and where it is the other it is the chat's.",
+  "fixture": {
+    "scope": "5c0a7e31-92d4-4b68-8f13-6e2b9d4a1c07",
+    "window": 4096,
+    "tools": [
+      {
+        "name": "get_notes",
+        "contextPolicy": {
+          "immutable": true
+        }
+      },
+      {
+        "name": "get_account",
+        "contextPolicy": {
+          "immutable": true,
+          "chatRetain": false
+        }
+      }
+    ],
+    "task": "Look at the account.",
+    "exchange": {
+      "callId": "call-1",
+      "arguments": {
+        "id": "a-7"
+      }
+    },
+    "text": "The account is on the tier named QUARTZ-4417-LANTERN.",
+    "discussion": {
+      "text": "earlier public discussion ",
+      "repeat": 35,
+      "rounds": 16
+    },
+    "entryLabel": "Earlier completed model steps",
+    "searchPattern": "QUARTZ-4417-LANTERN"
+  },
+  "expect": {
+    "unkeptSpan": {
+      "tool": "get_account",
+      "firstRun": {
+        "listsEntry": true,
+        "searchFinds": true,
+        "readable": true
+      },
+      "chatLedgerHoldsEntry": false,
+      "secondRun": {
+        "listsEntry": false,
+        "searchFinds": false,
+        "readRefused": true
+      }
+    },
+    "keptSpan": {
+      "tool": "get_notes",
+      "chatLedgerHoldsEntry": true,
+      "secondRun": {
+        "listsEntry": true,
+        "searchFinds": true
+      },
+      "sameEntryIdWithoutTheOtherTool": true
+    },
+    "operations": {
+      "unkeptTool": "get_account",
+      "keptTool": "get_notes",
+      "chatLedgerHoldsOperationOf": {
+        "get_account": false,
+        "get_notes": true
+      },
+      "firstRunSearchFinds": true,
+      "secondRunSearchFinds": {
+        "get_account": false,
+        "get_notes": true
+      }
+    }
+  }
+}

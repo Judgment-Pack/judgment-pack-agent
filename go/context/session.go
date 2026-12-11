@@ -745,6 +745,25 @@ func (c *SessionContext) Result(name string, result ToolResult) (ToolResult, err
 	return Answer(reference).WithIsError(isError), nil
 }
 
+// holdsUnkept says whether the messages carry a result of a host tool that declares ChatRetain false
+// (agent#448), whatever its size: an over-limit result is a reference with a preview of its text.
+func (c *SessionContext) holdsUnkept(messages []Message) bool {
+	if len(c.chatUnkept) == 0 {
+		return false
+	}
+	for _, message := range messages {
+		if message.IsText() {
+			continue
+		}
+		for _, part := range message.Parts {
+			if part.Type == "tool-result" && c.chatUnkept[part.ToolName] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // without is the step with the members named left out, as the TypeScript's rest spread leaves them.
 func without(step *Value, names ...string) *Value {
 	out := Object()
@@ -1029,8 +1048,18 @@ func (c *SessionContext) MessagesContext(ctx context.Context, messages []Message
 			return nil, err
 		}
 	}
-	e, err := c.Ledger.Retain(Document{ID: "completed-steps", Kind: "history",
-		Label: "Earlier completed model steps", Value: MessagesValue(chosen.block)}, false)
+	// agent#448: the consumed span is the model's own transcript, which holds a result whole while it is under
+	// the result limit. Where the span holds a result of a tool that declares ChatRetain false, its entry is the
+	// run's own, as the result is; with none, the entry is the one it has always been.
+	steps := Document{ID: "completed-steps", Kind: "history",
+		Label: "Earlier completed model steps", Value: MessagesValue(chosen.block)}
+	var e *Entry
+	var err error
+	if c.holdsUnkept(chosen.block) {
+		e, err = c.Ledger.RetainPrivate(steps)
+	} else {
+		e, err = c.Ledger.Retain(steps, false)
+	}
 	if err != nil {
 		return nil, err
 	}

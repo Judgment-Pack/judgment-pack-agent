@@ -280,7 +280,9 @@ export class ExecutionController {
   // Retain each completed operation once. Repeated extensions must not copy
   // the entire growing operation log into another snapshot every time.
   for(const operation of this.state.operations){
-   const entry=await this.ledger.retain({id:'operation-'+operation.id,kind:'history',label:operation.name+' · '+operation.status,value:operation})
+   const document={id:'operation-'+operation.id,kind:'history' as const,label:operation.name+' · '+operation.status,value:operation}
+   // agent#448: the operation carries its tool's result whole; a tool that declares chatRetain false has it retained for this run only, as its result is.
+   const entry=await((this.session.hostTools??[]).some(tool=>tool.name===operation.name&&!keptInChat(tool.contextPolicy))?this.ledger.retainPrivate(document):this.ledger.retain(document))
    rows.push({name:operation.name,status:operation.status,id:entry.id,paths:{arguments:'/args',result:'/result'}})
   }
   this.restoredResults=rows.slice(-8)

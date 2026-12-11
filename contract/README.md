@@ -213,7 +213,8 @@ files they were rendered from.
   `critic/error-outcome-compared.json` (an error class and phase as a case outcome; the harness's own
   calls, `origin`), `tool-offer/host-declarations.json` (the interaction, delegation and
   presentation members and `contextPolicy.runtime`), `chat/chat-retain.json` (`contextPolicy.chatRetain`,
-  agent#448: two runs of one chat), `tool-call/host-presentation.json` and
+  agent#448: two runs of one chat), `chat/chat-retain-compaction.json` (the entry a compaction retains
+  where its span holds an unkept result), `tool-call/host-presentation.json` and
   `delegation/connection-models.json` (the model a task ran on under two connections,
   `context.connection`). The TypeScript tests that read them are named in each file's `source`.
 - `delegation/handoff.json`: one delegation handoff on an agent capability (ADR-0007) in its four

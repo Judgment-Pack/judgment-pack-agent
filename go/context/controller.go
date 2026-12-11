@@ -1059,6 +1059,16 @@ func (c *ExecutionController) RequestState() string {
 	return guidance + "\n" + state.Text() + loaded
 }
 
+// chatUnkept says whether the session's host tool of this name declares ChatRetain false (agent#448).
+func (c *ExecutionController) chatUnkept(name string) bool {
+	for at := range c.session.HostTools {
+		if c.session.HostTools[at].Name == name && !c.session.HostTools[at].ContextPolicy.KeptInChat() {
+			return true
+		}
+	}
+	return false
+}
+
 // RetainProgress is retainProgress: each completed operation retained once, and the index of them
 // the request state names.
 func (c *ExecutionController) RetainProgress(includeIndex bool) error {
@@ -1069,8 +1079,17 @@ func (c *ExecutionController) RetainProgress(includeIndex bool) error {
 	// Retain each completed operation once. Repeated extensions must not copy the entire growing
 	// operation log into another snapshot every time.
 	for _, operation := range c.State().Operations {
-		entry, err := c.ledger.Retain(Document{ID: "operation-" + operation.ID, Kind: "history",
-			Label: operation.Name + " · " + operation.Status, Value: operation.Value()}, false)
+		document := Document{ID: "operation-" + operation.ID, Kind: "history",
+			Label: operation.Name + " · " + operation.Status, Value: operation.Value()}
+		// agent#448: the operation carries its tool's result whole; a tool that declares ChatRetain false has it
+		// retained for this run only, as its result is.
+		var entry *Entry
+		var err error
+		if c.chatUnkept(operation.Name) {
+			entry, err = c.ledger.RetainPrivate(document)
+		} else {
+			entry, err = c.ledger.Retain(document, false)
+		}
 		if err != nil {
 			return err
 		}
