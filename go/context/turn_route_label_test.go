@@ -172,6 +172,37 @@ func TestRouteLabelDescriptionBounds(t *testing.T) {
 	}
 }
 
+// #444: a routing rule's member names, and its route selection's, are matched exactly, as TypeScript reads them.
+func TestRoutingRuleMemberNamesAreExact(t *testing.T) {
+	policy, _, _, _, _ := classifierDecisionInput(t)
+	rule := map[string]any{"id": "r", "when": map[string]any{"mode": "chat"}, "route": map[string]any{"route": "agent", "skills": []any{}, "tools": "all", "operations": "all", "planning": "offered"}}
+	read := func(rule map[string]any) error {
+		p := map[string]any{"mode": policy["mode"], "tiers": policy["tiers"], "rules": []any{rule}}
+		_, err := ReadRoutingPolicy(p)
+		return err
+	}
+	if err := read(rule); err != nil {
+		t.Fatalf("the exact rule is refused: %v", err)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"rule member": func(r map[string]any) { r["ID"] = r["id"]; delete(r, "id") },
+		"selection member": func(r map[string]any) {
+			s := r["route"].(map[string]any)
+			s["Route"] = s["route"]
+			delete(s, "route")
+		},
+	} {
+		copy := map[string]any{"id": rule["id"], "when": rule["when"], "route": map[string]any{}}
+		for k, v := range rule["route"].(map[string]any) {
+			copy["route"].(map[string]any)[k] = v
+		}
+		mutate(copy)
+		if err := read(copy); !errors.Is(err, ErrTurnRouteInvalid) {
+			t.Fatalf("%s in another letter case: %v", name, err)
+		}
+	}
+}
+
 func TestRouteClassifierGuidanceFixture(t *testing.T) {
 	var v struct {
 		Instructions string `json:"instructions"`

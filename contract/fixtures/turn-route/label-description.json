@@ -1,5 +1,5 @@
 {
-  "source": "Handwritten #426 and #429 cases: a classifier label's optional description is one to 200 UTF-16 code units on a single line (no control character, DEL, C1 control, U+2028 or U+2029); a lone surrogate and U+FFFD are refused (#435); a backslash followed by the text ud800 is no surrogate; anything else is refused like any other bad policy value. A refusal marked lone is refused from the JSON text by the reader that sees the escape (RouteLabel.UnmarshalJSON), and as typed values by the U+FFFD rule, since Go's generic decoder turns a lone surrogate escape into U+FFFD. A refusal marked shape is also refused by the record readers, which check member names and types but not string bounds.",
+  "source": "Handwritten #426 and #429 cases: a classifier label's optional description is one to 200 UTF-16 code units on a single line (no control character, DEL, C1 control, U+2028 or U+2029); a lone surrogate and U+FFFD are refused (#435); a backslash followed by the text ud800 is no surrogate; anything else is refused like any other bad policy value. A refusal marked lone is refused from the JSON text by the reader that sees the escape (RouteLabel.UnmarshalJSON), and as typed values by the U+FFFD rule, since Go's generic decoder turns a lone surrogate escape into U+FFFD. A member name is matched exactly, as written (#444): Go decoder would otherwise read \"Skills\" as skills. A refusal marked shape is also refused by the record readers, which check member names and types but not string bounds.",
   "label": "small",
   "accept": [
     {
@@ -113,6 +113,13 @@
       "id": "unknown-member",
       "member": {
         "colour": "red"
+      },
+      "shape": true
+    },
+    {
+      "id": "member-name-in-another-letter-case",
+      "member": {
+        "Skills": []
       },
       "shape": true
     },
