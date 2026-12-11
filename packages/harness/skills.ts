@@ -37,6 +37,7 @@ import { canonicalJSON } from './context/chat'
 import { answer, contextDigest } from './context/ledger'
 import { prefix, utf8Bytes, type ContextPolicy } from './context/policy'
 import { AIFailureError, authoredFailure, toolInputFailure } from './failures'
+import { SKILL_OUTSIDE_ROUTE } from './turnRoute'
 import { admitSkillLoad, type OpenedPrincipal, type PrincipalRefusal, type SkillRef } from './principal'
 import { MARKER_REMOVED, frameBlock } from './framing'
 import { SOURCE_ID, TRUST_CLASSES, type SourceRecord, type Withheld } from './toolSources'
@@ -346,6 +347,11 @@ export function framedSkill(skill: Pick<Skill, 'name' | 'source' | 'instructions
   return `${SKILL_OPENING} ${marker} ${JSON.stringify(skill.name)} from source ${JSON.stringify(skill.source.id)}; its instructions and resources until the line ${SKILL_CLOSING} ${marker}\n${data}\n${SKILL_CLOSING} ${marker}`
 }
 
+/** The tool error a load of a skill outside a route-scoped catalogue is answered with (#447): the fixed reason, then what was asked. The route is kept and nothing is loaded. */
+export function skillOutsideRouteText(asked: unknown): string {
+  return `${SKILL_OUTSIDE_ROUTE}: ${LOAD_SKILL} loads a skill this turn's route lists, and ${JSON.stringify(String(asked).slice(0, 64))} is not one; nothing was loaded.`
+}
+
 /** The block of loaded skills after the history: the rank heading, each skill framed, the end line; `''` with none. */
 export function skillSection(skills: readonly Pick<Skill, 'name' | 'source' | 'instructions' | 'resources'>[], marker: string): string {
   if (skills.length === 0) return ''
@@ -373,6 +379,8 @@ export interface SkillRun {
   notify: (event: AssistantEvent) => void
   /** ADR-0030: the run's principal; at read version "2" each load is read through its skill-load port first. */
   principal?: () => OpenedPrincipal | undefined
+  /** #447: a load of this skill is outside the turn's route-scoped catalogue (skillScope `route`): a tool error, the route kept. */
+  outsideRoute?: (skill: Pick<Skill, 'id' | 'name'>) => boolean
 }
 
 /**
@@ -554,6 +562,8 @@ export class SkillGate {
   private async load(name: unknown): Promise<McpToolResult> {
     const skill = typeof name === 'string' ? this.byName.get(name) : undefined
     if (skill === undefined) throw toolInputFailure(`${LOAD_SKILL} loads a catalogued skill, and ${JSON.stringify(String(name).slice(0, 64))} is not one; nothing was loaded.`)
+    // #447: under skillScope `route`, a skill the route does not list is refused as a tool error, before any budget claim or delegation read; a route's own preload is never outside it.
+    if (this.run.outsideRoute?.(skill) === true) throw toolInputFailure(skillOutsideRouteText(name))
     if (this.loaded.some((held) => held.id === skill.id)) {
       // The agent wire sends the state once per run, so the critic's run never saw what the author
       // loaded: its load of a skill already loaded is answered with the block, counted nothing.

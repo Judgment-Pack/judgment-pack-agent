@@ -289,7 +289,7 @@ func (c *SessionContext) AskHost(ctx context.Context) error {
 
 // System is system: the system text of every request of the run, guidance, the host's parts, then
 // tools described in text (SystemText), then the skills catalogue (ADR-0009), which a load never
-// changes.
+// changes. A route that decides the turn narrows it once, under skillScope "route" (#447).
 func (c *SessionContext) System(guidance, tools string) string {
-	return SystemText(guidance, c.HostParts, tools) + c.SkillCatalogue
+	return SystemText(guidance, c.HostParts, tools) + c.skillCatalogueSection()
 }

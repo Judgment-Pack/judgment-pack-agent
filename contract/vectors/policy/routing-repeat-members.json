@@ -113,6 +113,62 @@
           }
         ]
       }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "rules",
+        "tiers": [
+          "low"
+        ],
+        "skillScope": "route",
+        "rules": [
+          {
+            "id": "style-only",
+            "when": {
+              "slash": "issue"
+            },
+            "route": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [
+                "issue-style"
+              ],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "rules",
+        "tiers": [
+          "low"
+        ],
+        "skillScope": "run",
+        "rules": [
+          {
+            "id": "style-only",
+            "when": {
+              "slash": "issue"
+            },
+            "route": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [
+                "issue-style"
+              ],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          }
+        ]
+      }
     }
   ]
 }

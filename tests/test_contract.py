@@ -2351,7 +2351,7 @@ class VectorTests(unittest.TestCase):
             changed = copy.deepcopy(self.schemas)
             changed["policy.json"]["$defs"]["routeSelection"]["properties"][member] = False
             self.assertTrue(problems(validator(changed, "policy.json"), rows), member)
-        paths = [["properties", "routing", "properties", "mode"], ["properties", "repeatTools", "properties", "mode"]]
+        paths = [["properties", "routing", "properties", "mode"], ["properties", "routing", "properties", "skillScope"], ["properties", "repeatTools", "properties", "mode"]]
         paths += [["$defs", "routeSelection", "properties", member] for member in ("route", "planning")]
         paths += [["$defs", "routeSelection", "properties", "operations", "oneOf", 1, "items"]]
         for path in paths:
