@@ -51,6 +51,9 @@ func (l *RouteLabel) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &members); err != nil {
 		return err
 	}
+	if !exactRouteMembers(members, append([]string{"description"}, routeSelectionMembers...)) {
+		return ErrTurnRouteInvalid
+	}
 	var description *string
 	if raw, ok := members["description"]; ok {
 		var text string
@@ -71,6 +74,47 @@ func (l *RouteLabel) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*l = RouteLabel{RouteSelection: selection, Description: description}
+	return nil
+}
+
+// routeSelectionMembers are the member names of a route selection, as written.
+var routeSelectionMembers = []string{"route", "tier", "skills", "tools", "operations", "planning"}
+
+// exactRouteMembers reports whether every member name is one of the allowed names, byte for byte.
+// Go's decoder matches a member name in any letter case ("Route" for route), which TypeScript's
+// reader refuses, so a policy's route members are checked here before the decoder sees them (#444).
+func exactRouteMembers(members map[string]json.RawMessage, allowed []string) bool {
+	for name := range members {
+		if !slices.Contains(allowed, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// UnmarshalJSON reads a routing rule, refusing a member name of the rule or of its route selection
+// that is not written exactly (#444). RouteSelection itself has no reader of its own: TurnRoute
+// embeds it, and a promoted reader would stand in for the whole route record.
+func (r *RouteRule) UnmarshalJSON(b []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(b, &members); err != nil {
+		return err
+	}
+	if !exactRouteMembers(members, []string{"id", "when", "route"}) {
+		return ErrTurnRouteInvalid
+	}
+	if raw, ok := members["route"]; ok {
+		var selection map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &selection); err == nil && !exactRouteMembers(selection, routeSelectionMembers) {
+			return ErrTurnRouteInvalid
+		}
+	}
+	type plain RouteRule
+	var out plain
+	if err := json.Unmarshal(b, &out); err != nil {
+		return err
+	}
+	*r = RouteRule(out)
 	return nil
 }
 

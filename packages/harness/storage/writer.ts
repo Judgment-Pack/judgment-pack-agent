@@ -1082,6 +1082,8 @@ export class RunWriter {
    // given that form in place, so the record and what the model is given agree. A guard refusal is an unknown outcome, and
    // nothing of the failure is stored.
    try{await this.enqueue(async()=>{if(this.stopped)return;const classified=classifyFailure(error,kind==='host'||kind==='runtime'?'tool':'agent'),{failure:failed,from}=classified,{failure:recorded,whole}=this.recordedFailure(classified);if(recorded!==failed&&from)restateFailure(from,recorded,whole);claim.state='unknown';if(this.budget&&(kind==='model'||kind==='agent')&&!admitted)this.budget.unknown(claim.id);claim.failure=recorded;if(live?.aborted||this.dispatchClosed){this.dispatchClosed=true;return}const state=this.root?.()??this.latest;if(state&&nativePlanReceiptMatches(planAttempt,binding,claim,state)){claim.planPause=structuredClone(planAttempt!.pause!);mutateCheckpoint(state,{version:3});await this.publish(binding,state,{type:'execution_checkpoint',checkpoint:state,durable:true,version:2},undefined,live)}else await this.publish(binding,undefined,undefined,undefined,live)})}catch{throw new StorageOutcomeUnknown()}
+   // #437: a call a stop outlived fails as the cancelled failure, as Go's returns it, not as the error the call raised; nothing of it is stored.
+   if(this.stopped)throw live?.reason??new DOMException('The operation was aborted','AbortError')
    if(this.budget&&admitted)await this.observeUsage(binding,claim.id,{providerInvocations:1},digest(canonicalJSON({id:claim.id,kind:'agent',state:'unknown',callback:true})),signal)
    if(composed!==undefined)return composed
    if(kind==='model')this.dispatchClosed=true

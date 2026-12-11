@@ -114,3 +114,11 @@ it('caps a stalled attempted finalization independently at five seconds',async()
  expect(result,'missing five-second persistence bound').toBeInstanceOf(StorageOutcomeUnknown)
  await expect(writer.finalizeStop(binding,new AbortController().signal)).rejects.toBe(result)
 },7500)
+
+// #437: a call a stop outlived fails with the cancelled failure, not the error the call raised, as the Go writer returns it (TestLifecycleStopCancelsAFailingToolCallInFlight).
+it('fails a tool call a stop outlived with the cancelled failure, not the error it raised',async()=>{
+ const {writer,binding}=setup('stopped-failing-call'),raised=new Error('the tool\'s own error')
+ const failed=await writer.invoke(binding,'host','source','write','{}',false,async()=>{await writer.finalizeStop(binding,new AbortController().signal);throw raised}).then(()=>undefined,error=>error)
+ expect(failed).not.toBe(raised);expect(failed).toMatchObject({name:'AbortError'})
+ expect(writer.checkpoint!.status).toBe('stopped')
+})

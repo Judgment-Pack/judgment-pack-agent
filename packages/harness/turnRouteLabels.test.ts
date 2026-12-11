@@ -3,7 +3,8 @@ import decision from '../../contract/fixtures/turn-route/decision.json'
 import {readFileSync} from 'node:fs'
 import guidance from '../../contract/fixtures/turn-route/classifier-guidance.json'
 import {checkRecord} from './recordReader'
-import {decideTurnRoute,routeClassifierGuidance,routeDigest,validRoutingPolicy,validTurnRoute,type RoutingPolicy,type RouteCatalogue,type RouteFacts,type RouteClassifierRecord,type RouteLabel} from './turnRoute'
+import tierBound from '../../contract/fixtures/turn-route/tier-bound.json'
+import {decideTurnRoute,routeClassifierGuidance,routeDigest,validRoutingPolicy,validRouteSelection,validTurnRoute,type RoutingPolicy,type RouteCatalogue,type RouteFacts,type RouteClassifierRecord,type RouteLabel} from './turnRoute'
 
 // Read with JSON.parse, which keeps a lone surrogate escape; the bundler's JSON reader refuses one.
 const descriptions=JSON.parse(readFileSync('../../contract/fixtures/turn-route/label-description.json','utf8')) as {label:string;accept:{id:string;member:Record<string,unknown>}[];refuse:{id:string;member:Record<string,unknown>;shape?:boolean;lone?:boolean}[]}
@@ -37,4 +38,11 @@ describe('route label descriptions (#426)',()=>{
   expect(validTurnRoute(route)).toBe(true)
   expect(routeDigest({policy:described})).not.toBe(routeDigest({policy:base.policy}))
  })
+})
+
+// #433: a route selection's tier is one to 100 UTF-16 code units; the schema's maxLength counts code points, so astral text can pass it and be refused here, as in Go.
+describe('route selection tier bound (#433)',()=>{
+ it('has cases to run',()=>{expect(tierBound.accept.length).toBeGreaterThan(0);expect(tierBound.refuse.length).toBeGreaterThan(0)})
+ tierBound.accept.forEach((s,i)=>it(`accepts case ${i} (${s.tier.length} units)`,()=>expect(validRouteSelection(s)).toBe(true)))
+ tierBound.refuse.forEach((s,i)=>it(`refuses case ${i} (${s.tier.length} units)`,()=>expect(validRouteSelection(s)).toBe(false)))
 })

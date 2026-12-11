@@ -359,3 +359,20 @@ func TestLifecycleStopDoesNotRevivePendingHandoff(t *testing.T) {
 		t.Fatal("pending handoff revived stopped root or erased release uncertainty")
 	}
 }
+
+// #437: a call a stop outlived fails with the cancelled failure, not the error the call raised; the
+// TypeScript writer returns the same (storage/lifecycle.test.ts).
+func TestLifecycleStopCancelsAFailingToolCallInFlight(t *testing.T) {
+	store := NewMemoryRunStore(MemoryRunStoreOptions{})
+	writer, binding := writerFixture(t, store, "stopped-failing-call", false)
+	raised := errors.New("the tool's own error")
+	_, err := InvokeDurable(context.Background(), binding, "host", "source", "write", []byte(`{}`), false, func([]byte) (ToolResult, error) {
+		if _, err := writer.FinalizeStop(context.Background(), *binding); err != nil {
+			t.Error(err)
+		}
+		return ToolResult{}, raised
+	}, nil, nil)
+	if !errors.Is(err, failure.Cancelled) || errors.Is(err, raised) {
+		t.Fatalf("a stopped writer returned %v, not the cancelled failure", err)
+	}
+}

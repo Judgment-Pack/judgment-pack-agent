@@ -662,6 +662,33 @@ func toolCeilingsCheck(ctx context.Context, _ *Server, host AgentHost, with func
 		f.fail("the invocations were %v", kinds(calls))
 	}
 
+	// A host that lowers budget.toolCallsPerResponse (agent#445) holds the response to that limit: the call past it
+	// is refused, with the limit in force in the sentence, and the host ran no more reads than it allows.
+	const lowered = 3
+	w, err = newAgentWorld(ctx, host, false)
+	if err != nil {
+		return nil, err
+	}
+	w.run(ctx, with, inner, func(request adapter.AgentRequest, _ int) AgentPlay {
+		return AgentPlay{Steps: append(reads(lowered+2), say("Answered within the lowered limit."))}
+	}, nil, nil, func(run *Run) {
+		run.Policy = runcontext.PolicyLayer{"version": 2, "budget": map[string]any{"toolCallsPerResponse": lowered}}
+	})
+	events = w.take()
+	calls = w.watch.admitted()
+	endsCleanly(f, events)
+	if w.hostRan(readTool) != lowered {
+		f.fail("the host ran %d reads, where the lowered response limit allows %d", w.hostRan(readTool), lowered)
+	}
+	if len(calls) == 1 {
+		answers := calls[0].Answers
+		if len(answers) < lowered+1 || answers[lowered-1].IsError || !answers[lowered].IsError || !strings.Contains(answers[lowered].Text, fmt.Sprintf("This response has made its %d tool calls", lowered)) {
+			f.fail("the call past the lowered response limit was not refused with the limit in force")
+		}
+	} else {
+		f.fail("with the response limit lowered, the invocations were %v", kinds(calls))
+	}
+
 	// The critic's allow-list: its invocation is offered the critic's tools only, and a call of an
 	// author's tool by the name the author was offered it under, a host write, a host read and a
 	// Runtime read outside the list, is refused as a name the invocation was not offered: the host

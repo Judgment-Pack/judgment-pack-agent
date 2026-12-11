@@ -77,6 +77,16 @@ describe('a route-scoped skill catalogue in a run',()=>{
    const unknown=await fail(()=>context.skills!.loadTool().execute({name:'undeclared'},new AbortController().signal));expect(unknown).toBeDefined();expect(unknown).not.toContain(SKILL_OUTSIDE_ROUTE)
   }finally{ready.context.close()}
  })
+ it('refuses an off-route load to the author alone: the critic and the reformat run keep the whole catalogue (#452)',async()=>{
+  const {ready,other}=await open('outside','route',['issue-style'])
+  try{
+   const context=ready.context,owner=context.turnRoute!,off={id:other.id}
+   expect(owner.skillOutside(off)).toBe(true)
+   context.beginCriticPhase();expect(owner.skillOutside(off)).toBe(false);context.endCriticPhase()
+   context.beginReformatPhase();expect(owner.skillOutside(off)).toBe(false);context.endReformatPhase()
+   expect(owner.skillOutside(off)).toBe(true)
+  }finally{ready.context.close()}
+ })
  it('offers no loaders and no catalogue to a route with no skills',async()=>{
   const {ready}=await open('none','route',[])
   try{

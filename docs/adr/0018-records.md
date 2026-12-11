@@ -155,8 +155,7 @@ already leave is stored. An all-items search guards each chat entry on every sea
 bounded by the chat's retained bytes, and one oversized or refused entry fails every all-items search
 of the run, whatever its terms. Two cuts to a thousand units outside the failure path are made before
 any guard reads the text, a delegated task's problem and a failed edit's result text, so a match that
-crosses the cut is not found there. A stopped TypeScript writer rethrows the call's own error where Go's
-returns the cancelled failure; neither stores anything of it. Events are stored without this pass, so a
+crosses the cut is not found there. Events are stored without this pass, so a
 stored error event can hold the detail of a failure a host's model transport authored. A host
 `outputPatterns` entry can still reach the guard's work bound within the roughly 17,000 units the pass
 reads of a detail; the call then fails closed, as any refusal does, and nothing of the failure is
