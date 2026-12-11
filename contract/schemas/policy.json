@@ -650,6 +650,17 @@
         }
       }
     },
+    "guardrail": {
+      "description": "ADR-0031. Events the tool gate and the boundary write about one call. Absent, and with callId absent or false, every guardrail event is byte for byte what the earlier release wrote.",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "boolean",
+          "description": "True: a guardrail event that refuses one call holds the id of that call (run event 3, `callId`), the id its tool_call or tool_result carries. A run resumes only with the setting it began with. No default: an unset member is absent from the resolved policy and from every record."
+        }
+      },
+      "additionalProperties": false
+    },
     "repeatTools": {
       "type": "object",
       "additionalProperties": false,

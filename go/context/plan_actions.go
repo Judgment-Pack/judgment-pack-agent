@@ -338,7 +338,7 @@ func (c *ExecutionController) applyPlan(ctx context.Context, plan, state *Value,
 		if result != nil {
 			_ = c.MutateCheckpoint(CheckpointPatch{"Plan": before.Plan, "PlanState": before.PlanState, "Explanation": before.Explanation, "Status": before.Status})
 			if c.PlanRefused != nil {
-				c.PlanRefused()
+				c.PlanRefused(CallIDOf(ctx))
 			}
 		}
 	}()

@@ -37,10 +37,10 @@ export function installRuntimeActions(context:SessionContext,session:EngineSessi
   const {name,args,source,runtime}=attempt.request
   check(name,args);signal.throwIfAborted()
   const binding=session.context?.[durableOwner]
-  if(!binding)throw context.refuse(name,'Runtime actions require the original durable run store. Nothing was sent.','approval refused')
+  if(!binding)throw context.refuse(name,'Runtime actions require the original durable run store. Nothing was sent.','approval refused',undefined,callId)
   const request=canonicalJSON({version:1,callId,name,args,source,runtime})
   const invoke=()=>binding.writer.invoke(scopeFor(binding,context.storageRole),'runtime','sha256:'+sha256(canonicalJSON({source,runtime})),name,request,false,async raw=>{
-   if(raw!==request)throw context.refuse(name,'The prepared Runtime action changed. Nothing was sent.','approval stale')
+   if(raw!==request)throw context.refuse(name,'The prepared Runtime action changed. Nothing was sent.','approval stale',undefined,callId)
    check(name,args)
    return executeRuntimeAttempt(attempt,admission,signal,async()=>{check(name,args);await session.context?.authorize?.(signal)},()=>delegated(name,true,signal))
   },hostSucceeded,()=>[],signal)
@@ -64,7 +64,7 @@ export function installRuntimeActions(context:SessionContext,session:EngineSessi
   try {
    check(name,args)
    const binding=session.context?.[durableOwner]
-   if(!binding)throw context.refuse(name,'Runtime actions require the original durable run store. Nothing was sent.','approval refused')
+   if(!binding)throw context.refuse(name,'Runtime actions require the original durable run store. Nothing was sent.','approval refused',undefined,callId)
    await delegated(name,false,session.signal)
    const clean=context.output.value(args,'tool argument',true)
    await session.context?.authorize?.(session.signal);session.signal.throwIfAborted()
@@ -72,19 +72,19 @@ export function installRuntimeActions(context:SessionContext,session:EngineSessi
    const answer=runtimePolicy(attempt)
    if(answer==='refuse')throw context.refuse(name,"The host refused this Runtime action. Nothing was sent.",'approval refused')
    if(answer==='ask'){
-    if(context.claimApprovalPause&&!context.claimApprovalPause(callId))throw context.refuse(name,'The invocation did not claim this approval pause. Nothing was sent.','approval pending')
+    if(context.claimApprovalPause&&!context.claimApprovalPause(callId))throw context.refuse(name,'The invocation did not claim this approval pause. Nothing was sent.','approval pending',undefined,callId)
     const record:ApprovalRecord={...runtimeJSON(attempt.request),callId,state:'asked',marker:context.marker}
     context.execution.mutate({approval:record,version:3,status:'paused'})
     try{await binding.writer.save(binding,context.execution.snapshot('paused'),session.signal)}catch(error){context.execution.mutate({approval:undefined,status:'stopped'});context.unsavedAsk??={cause:error};throw error}
     session.signal.throwIfAborted()
-    return {args:runtimeJSON(attempt.request.args),requested:{type:'approval_requested',...runtimeJSON(attempt.request),callId},execute:async()=>{throw context.refuse(name,'The Runtime action waits for the person. Nothing was sent.','approval pending')}}
+    return {args:runtimeJSON(attempt.request.args),requested:{type:'approval_requested',...runtimeJSON(attempt.request),callId},execute:async()=>{throw context.refuse(name,'The Runtime action waits for the person. Nothing was sent.','approval pending',undefined,callId)}}
    }
    return {args:runtimeJSON(attempt.request.args),execute:signal=>execute(attempt,callId,signal)}
   }finally{release()}
  }
  const record=context.execution.state.approval
  if(context.execution.approvalStep==='execute'&&record?.source.kind==='runtime')context.runApproved=async signal=>{
-  if(!record.runtime)throw context.refuse(record.name,'The saved Runtime action has no current execution binding. Nothing was sent.','approval stale')
+  if(!record.runtime)throw context.refuse(record.name,'The saved Runtime action has no current execution binding. Nothing was sent.','approval stale',undefined,record.callId)
   check(record.name,record.args)
   // As an approved call of a source: a refusal is the call's result, and the run continues with it.
   try{

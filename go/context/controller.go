@@ -435,7 +435,7 @@ type ExecutionController struct {
 	ApprovalStep string
 
 	planMu              sync.Mutex
-	PlanRefused         func()
+	PlanRefused         func(callID string)
 	TaskCompletionProof func() []TaskCompletionEvidence
 	PlanProof           func() (*DurableBook, DurableScope)
 	// PlanJobs (#229) is this run's jobs afresh, by their start's dispatch id, where the host offers job tools.
@@ -1439,14 +1439,14 @@ func (c *ExecutionController) Tool() HostTool {
 			args, err := ParseJSON(raw)
 			if err != nil {
 				if c.PlanRefused != nil {
-					c.PlanRefused()
+					c.PlanRefused(CallIDOf(ctx))
 				}
 				return ToolResult{}, failure.ToolInput(planRefused)
 			}
 			explanation := args.Get("explanation")
 			if !hasOnly(args, "explanation", "plan") || !validPlanInput(args.Get("plan"), configured) || !explanation.IsString() || U16Length(explanation.Str()) > 2000 {
 				if c.PlanRefused != nil {
-					c.PlanRefused()
+					c.PlanRefused(CallIDOf(ctx))
 				}
 				return ToolResult{}, failure.ToolInput(planRefused)
 			}
@@ -1464,7 +1464,7 @@ func (c *ExecutionController) Tool() HostTool {
 			plan, state, err = revisePlan(plan, state, args.Get("plan"), explanation.Str())
 			if err != nil {
 				if c.PlanRefused != nil {
-					c.PlanRefused()
+					c.PlanRefused(CallIDOf(ctx))
 				}
 				return ToolResult{}, err
 			}

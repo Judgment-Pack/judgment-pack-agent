@@ -155,7 +155,7 @@ async function* execute<T extends EngineSession>(session:T,run:(session:RequestS
     // The person refused the call: said once, after the refusal is written, with the refused result's
     // own sentence. The person's note is not in it; it reaches the model only inside the continuation's block.
     const refused=context.execution.state.approval!
-    if(refused.state==='refused')yield {type:'guardrail',tool:refused.name,action:'refused',detail:refused.result?.content?.[0]?.text??'The person refused this call; it was not run and nothing was changed.',reason:'approval refused'}
+    if(refused.state==='refused')yield {type:'guardrail',tool:refused.name,action:'refused',detail:refused.result?.content?.[0]?.text??'The person refused this call; it was not run and nothing was changed.',reason:'approval refused',...context.callIdOf(refused.callId)}
    }
    ready.session.prompt=ready.session.prompt+'\n\n'+approvalContinuation(context.execution.state.approval!)
   }else{
@@ -207,7 +207,7 @@ async function* execute<T extends EngineSession>(session:T,run:(session:RequestS
     const call=withPrincipal(context.sources!.decorate(event),context)
     context.execution.observe(call)
     yield call
-    yield {type:'guardrail',tool:event.name,action:'refused',detail:pending,reason:'approval pending'}
+    yield {type:'guardrail',tool:event.name,action:'refused',detail:pending,reason:'approval pending',...context.callIdOf(event.callId)}
     const refused=toolFailureResult(new GateViolation(event.name,pending))
     const result=withPrincipal(context.sources!.decorate({type:'tool_result',...(event.callId===undefined?{}:{callId:event.callId}),name:event.name,isError:true,text:refused.content[0].text,structured:refused.structuredContent}),context)
     context.execution.observe(result)

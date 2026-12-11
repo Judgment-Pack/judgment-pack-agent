@@ -305,7 +305,7 @@ func (g *Drafts) Section() string {
 	}
 	return "PROPOSAL DRAFTS (package-owned data; read with search and read_window; edit with the reserved edit tools; the person accepts each whole document)\n" + FrameBlock("proposal drafts", strings.Join(parts, "\n\n"), g.session.Marker)
 }
-func (g *Drafts) refuse(name, document, reason string) error {
+func (g *Drafts) refuse(callID, name, document, reason string) error {
 	if document == "" || utf8.RuneCountInString(document) > 512 {
 		reason = "Invalid document identifier (expected 1 to 512 characters). " + reason
 	}
@@ -317,13 +317,15 @@ func (g *Drafts) refuse(name, document, reason string) error {
 		identifier = &document
 	}
 	guard := "edit refused"
-	g.notices = append(g.notices, contract.RunEvent{EditRefused: &contract.RunEventEditRefused{Type: "edit_refused", Document: identifier, Reason: reason}}, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Reason: &guard, Detail: reason}})
+	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Reason: &guard, Detail: reason}
+	g.session.GuardrailCallIDs().stamp(notice, callID)
+	g.notices = append(g.notices, contract.RunEvent{EditRefused: &contract.RunEventEditRefused{Type: "edit_refused", Document: identifier, Reason: reason}}, contract.RunEvent{Guardrail: notice})
 	return failure.ToolInput(reason)
 }
 func (g *Drafts) Refuse(name, document string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.refuse(name, document, "Only the author may edit a proposal draft; a child and the critic never edit.")
+	return g.refuse("", name, document, "Only the author may edit a proposal draft; a child and the critic never edit.")
 }
 
 // RefuseEdit refuses a call to an edit tool this run does not offer (agent#423): with the reason
@@ -335,7 +337,7 @@ func (c *SessionContext) RefuseEdit(name, document string) error {
 	g := c.Drafts
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.refuse(name, document, LeftOutRefusal(name))
+	return g.refuse("", name, document, LeftOutRefusal(name))
 }
 func (g *Drafts) TakeNotices() []contract.RunEvent {
 	g.mu.Lock()
@@ -349,7 +351,9 @@ func (g *Drafts) Edit(ctx context.Context, name string, raw json.RawMessage) (To
 	defer g.mu.Unlock()
 	args, err := ParseJSON(raw)
 	document := editString(args.Get("document"))
-	refuse := func(reason string) (ToolResult, error) { return ToolResult{}, g.refuse(name, document, reason) }
+	refuse := func(reason string) (ToolResult, error) {
+		return ToolResult{}, g.refuse(CallIDOf(ctx), name, document, reason)
+	}
 	if !g.session.MemoryAdmitted() || g.session.ContextPhase() == "plan" {
 		return refuse("Only the author may edit a proposal draft; a child and the critic never edit.")
 	}

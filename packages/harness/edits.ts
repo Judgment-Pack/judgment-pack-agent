@@ -93,14 +93,16 @@ export class Drafts {
  }
  proposals():Proposal[]{return [...this.documents.keys()].map(id=>this.proposal(id)!)}
  section(){return this.documents.size?'PROPOSAL DRAFTS (package-owned data; read with search and read_window; edit with the reserved edit tools; the person accepts each whole document)\n'+frameBlock('proposal drafts',[...this.documents.values()].map(d=>d.id+'\n'+d.text).join('\n\n'),this.marker()):''}
- refuse(type:string,document:string,reason:string):never{
+ refuse(type:string,document:string,reason:string,callId?:string):never{
   this.notify(editRefusal(document,reason))
-  this.notify({type:'guardrail',tool:type,action:'refused',reason:'edit refused',detail:reason})
+  this.notify({type:'guardrail',tool:type,action:'refused',reason:'edit refused',detail:reason,...this.callIdOf?.(callId)})
   throw toolInputFailure(reason)
  }
- edit(type:EditType,args:Record<string,unknown>,signal:AbortSignal):Promise<McpToolResult>{return this.serial(async()=>{
+ /** ADR-0031: the member a guardrail holds that names the call it refuses, where the host turned that on. */
+ callIdOf?:(callId:string|undefined)=>{callId?:string}
+ edit(type:EditType,args:Record<string,unknown>,signal:AbortSignal,callId?:string):Promise<McpToolResult>{return this.serial(async()=>{
   const document=typeof args.document==='string'?args.document:''
-  const refuse=(why:string):never=>this.refuse(type,document,why)
+  const refuse=(why:string):never=>this.refuse(type,document,why,callId)
   if(!this.allowed())return refuse('Only the author may edit a proposal draft; a child and the critic never edit.')
   if(Object.keys(args).some(k=>!fields[type].includes(k))||fields[type].some(k=>typeof args[k]!=='string')||!document||[...document].length>512)return refuse('Invalid edit arguments; insertion is anchor-only.')
   const original=this.documents.get('draft:'+document)
@@ -147,5 +149,5 @@ export class Drafts {
   this.notify({type:'edit_applied',document,line,bytes,valid:true})
   return answer({type:'edit_applied',document,line,bytes,valid:true})
  })}
- tools():HostTool[]{return EDIT_TOOLS.map(type=>({name:type,taxonomy:{operation:'propose',effect:'propose'},effect:'proposal',description:'Edit only the package draft; the anchor must occur exactly once. Every candidate is validated; refusal leaves the draft unchanged. The person accepts the whole document.',inputSchema:editSchema(type),execute:(args,signal)=>this.edit(type,args,signal)}))}
+ tools():HostTool[]{return EDIT_TOOLS.map(type=>({name:type,taxonomy:{operation:'propose',effect:'propose'},effect:'proposal',description:'Edit only the package draft; the anchor must occur exactly once. Every candidate is validated; refusal leaves the draft unchanged. The person accepts the whole document.',inputSchema:editSchema(type),execute:(args,signal,callId)=>this.edit(type,args,signal,callId)}))}
 }

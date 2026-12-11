@@ -1302,6 +1302,7 @@ func (c *SessionContext) OpenSources(declared *Declared, catalogue bool, toolSch
 	// child, in Plan mode, while the critic reads or in the reformat run.
 	c.Sources.SetApprovals(approvalBook{c: c, child: parent != nil})
 	c.Sources.UsePrincipal(c.Principal)
+	c.Sources.UseCallIDs(c.GuardrailCallIDs())
 	c.Catalogue = catalogue
 	c.Execution.LoadedSchemas = c.Sources.LoadedSection
 	c.Execution.SourceIdentities = c.Sources.IdentityRows
@@ -1623,6 +1624,11 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 		}
 		if restoring && PrincipalsChanged(saved, current) {
 			return failure.Authored("stale-state", "The run continues under another principal than it began under (principal-changed). Nothing was sent.", "context")
+		}
+		// ADR-0031: the setting of a guardrail's call id is the run's from its first request: a resume under
+		// another is refused (guardrail-call-id-changed), as one under other principals is.
+		if restoring && guardrailCallIDChanged(held.Execution.State().Policy, held.ResolvedPolicy) {
+			return failure.Authored("stale-state", "The run continues with another setting of guardrail.callId than it began with (guardrail-call-id-changed). Nothing was sent.", "context")
 		}
 		if principal != nil {
 			if err := held.Execution.MutateCheckpoint(CheckpointPatch{"Principal": principal.Record.Contract()}); err != nil {
@@ -1976,9 +1982,11 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 	if held.Review.Offered() && !left[FamilyReview] {
 		tools = append(tools, held.Review.ReviewHost(func() bool { return !held.CriticReading && !held.Reformatting }))
 	}
-	held.Execution.PlanRefused = func() {
+	held.Execution.PlanRefused = func(callID string) {
 		reason := "plan update refused"
-		held.notices = append(held.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: "update_plan", Action: "refused", Reason: &reason, Detail: "The plan update is invalid or exceeds its bounds. The plan was left untouched."}})
+		notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: "update_plan", Action: "refused", Reason: &reason, Detail: "The plan update is invalid or exceeds its bounds. The plan was left untouched."}
+		held.GuardrailCallIDs().stamp(notice, callID)
+		held.notices = append(held.notices, contract.RunEvent{Guardrail: notice})
 	}
 	held.Execution.TaskProfiles = func() []*contract.SubagentRecord {
 		pins := []*contract.SubagentRecord{}
@@ -2384,7 +2392,9 @@ func (c *SessionContext) continueApproval(ctx context.Context, step string, tool
 		// the continuation's block.
 		if approval := c.Execution.State().Approval; approval != nil && approval.State == "refused" {
 			reason := "approval refused"
-			c.continued = append(c.continued, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: approval.Name, Action: "refused", Detail: RefusedDetail(approval.Name), Reason: &reason}})
+			refused := &contract.RunEventGuardrail{Type: "guardrail", Tool: approval.Name, Action: "refused", Detail: RefusedDetail(approval.Name), Reason: &reason}
+			c.GuardrailCallIDs().stamp(refused, approval.CallID)
+			c.continued = append(c.continued, contract.RunEvent{Guardrail: refused})
 		}
 		return nil
 	}

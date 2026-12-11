@@ -15200,10 +15200,11 @@ type Policy struct {
 	Failover       *PolicyFailover       `json:"failover,omitzero"`
 	Version        *int64                `json:"version,omitzero"`
 	Routing        *PolicyRouting        `json:"routing,omitzero"`
+	Guardrail      *PolicyGuardrail      `json:"guardrail,omitzero"`
 	RepeatTools    *PolicyRepeatTools    `json:"repeatTools,omitzero"`
 }
 
-var policyMembers = []string{"compaction", "records", "budget", "critic", "models", "concurrency", "pace", "taskClass", "outputGuard", "outputPatterns", "outputAllow", "failover", "version", "routing", "repeatTools"}
+var policyMembers = []string{"compaction", "records", "budget", "critic", "models", "concurrency", "pace", "taskClass", "outputGuard", "outputPatterns", "outputAllow", "failover", "version", "routing", "guardrail", "repeatTools"}
 
 // UnmarshalJSON decodes a Policy object and refuses a member the closed schema does not name.
 func (v *Policy) UnmarshalJSON(data []byte) error {
@@ -15431,6 +15432,34 @@ func (v *PolicyFailover) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes a PolicyFailover object.
 func (v PolicyFailover) MarshalJSON() ([]byte, error) {
 	type plain PolicyFailover
+	return encodeObject(plain(v), nil)
+}
+
+// From policy.json#/properties/guardrail. ADR-0031. Events the tool gate and the boundary write
+// about one call. Absent, and with callId absent or false, every guardrail event is byte for byte
+// what the earlier release wrote.
+type PolicyGuardrail struct {
+	CallID *bool `json:"callId,omitzero"`
+}
+
+var policyGuardrailMembers = []string{"callId"}
+
+// UnmarshalJSON decodes a PolicyGuardrail object and refuses a member the closed schema does not name.
+func (v *PolicyGuardrail) UnmarshalJSON(data []byte) error {
+	type plain PolicyGuardrail
+	var p plain
+	extra, err := decodeObject(data, &p, policyGuardrailMembers, true)
+	if err != nil {
+		return errorf("PolicyGuardrail: %w", err)
+	}
+	*v = PolicyGuardrail(p)
+	_ = extra
+	return nil
+}
+
+// MarshalJSON encodes a PolicyGuardrail object.
+func (v PolicyGuardrail) MarshalJSON() ([]byte, error) {
+	type plain PolicyGuardrail
 	return encodeObject(plain(v), nil)
 }
 
@@ -18869,11 +18898,12 @@ type RunEventGuardrail struct {
 	Detail    string               `json:"detail"`
 	Reason    *string              `json:"reason,omitzero"`
 	Version   *int64               `json:"version,omitzero"`
+	CallID    *string              `json:"callId,omitzero"`
 	Refusal   *RunPrincipalRefusal `json:"refusal,omitzero"`
 	Principal *RunPrincipal        `json:"principal,omitzero"`
 }
 
-var runEventGuardrailMembers = []string{"type", "tool", "action", "detail", "reason", "version", "refusal", "principal"}
+var runEventGuardrailMembers = []string{"type", "tool", "action", "detail", "reason", "version", "callId", "refusal", "principal"}
 
 // UnmarshalJSON decodes a RunEventGuardrail object and refuses a member the closed schema does not name.
 func (v *RunEventGuardrail) UnmarshalJSON(data []byte) error {

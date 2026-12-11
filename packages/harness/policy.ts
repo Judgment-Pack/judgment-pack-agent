@@ -18,6 +18,8 @@ export interface PolicyRole { model?: string; reasoning?: string; discovered?: {
 export interface PolicyLayer {
   version?:1|2
   repeatTools?:{mode?:'off'|'on';remindAt?:number;stopAt?:number}
+  /** ADR-0031: true makes a guardrail that refuses one call hold that call's id (run event 3). No default. */
+  guardrail?:{callId?:boolean}
   routing?:Partial<RoutingPolicy>
   compaction?: 'index' | 'summary'
   outputGuard?: 'off' | 'redact' | 'refuse'

@@ -201,7 +201,9 @@ func (b *Boundary) event(event contract.RunEvent) ([]contract.RunEvent, bool) {
 			decorated := withPrincipal(context.Sources.Decorate(event), context)
 			context.Execution.ObserveToolCall(*decorated.ToolCall)
 			reason := "approval pending"
-			out = append(out, decorated, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: call.Name, Action: "refused", Detail: detail, Reason: &reason}})
+			pending := &contract.RunEventGuardrail{Type: "guardrail", Tool: call.Name, Action: "refused", Detail: detail, Reason: &reason}
+			context.GuardrailCallIDs().stamp(pending, callID)
+			out = append(out, decorated, contract.RunEvent{Guardrail: pending})
 			text, structured := failure.ToolFailure(failure.NewError(contract.Failure{Version: 1, Code: "permission", Source: "tool", Outcome: "not-started", Detail: &detail}))
 			result := contract.RunEvent{ToolResult: &contract.ToolResult{Type: "tool_result", CallID: call.CallID, Name: call.Name, IsError: true, Text: text, Structured: structured}}
 			result = withPrincipal(context.Sources.Decorate(result), context)

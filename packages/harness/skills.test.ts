@@ -6,6 +6,7 @@
  * scenario 9 runs the same on every engine.
  */
 import { describe, expect, it } from 'vitest'
+import { writeRunEvent } from './recordReader'
 import declarations from '../../contract/vectors/skills/declarations.json'
 import admitted from '../../contract/vectors/skills/admitted.json'
 import catalogueVector from '../../contract/vectors/skills/catalogue.json'
@@ -14,6 +15,7 @@ import unloadVector from '../../contract/vectors/skills/unload.json'
 import withheldDigest from '../../contract/vectors/skills/withheld-digest.json'
 import withheldTool from '../../contract/vectors/skills/withheld-tool.json'
 import budgetVector from '../../contract/vectors/skills/budget.json'
+import budgetCallId from '../../contract/vectors/guardrail-call-id/skill-budget.json'
 import checkpointVector from '../../contract/vectors/skills/checkpoint.json'
 import loadSkillVector from '../../contract/vectors/skills/load-skill.json'
 import unloadSkillVector from '../../contract/vectors/skills/unload-skill.json'
@@ -62,13 +64,13 @@ async function admittedSkills(): Promise<Skill[]> {
   return (await declareSkills(SKILLS, HOST_TOOLS, CONTEXT_DEFAULTS, [], HOST_TAXONOMIES)).skills
 }
 
-function gateOf(skills: Skill[], state: ExecutionCheckpoint, options: { agentWire?: boolean; skillsPerRun?: number; marker?: string } = {}) {
+function gateOf(skills: Skill[], state: ExecutionCheckpoint, options: { agentWire?: boolean; skillsPerRun?: number; marker?: string; callIds?: boolean } = {}) {
   const events: AssistantEvent[] = []
-  const gate = new SkillGate(skills, { skillsPerRun: options.skillsPerRun ?? CONTEXT_DEFAULTS.skillsPerRun }, { state: () => state, marker: () => options.marker ?? MARKER, agentWire: options.agentWire ?? false, notify: (event) => { events.push(event) } }, skills.map((skill) => skill.source.id))
-  const call = async (tool: HostTool, name: string): Promise<McpToolResult> => {
-    try { return await tool.execute({ name }, new AbortController().signal) } catch (error) { return toolFailureResult(error) }
+  const gate = new SkillGate(skills, { skillsPerRun: options.skillsPerRun ?? CONTEXT_DEFAULTS.skillsPerRun }, { state: () => state, marker: () => options.marker ?? MARKER, agentWire: options.agentWire ?? false, callIds: () => options.callIds === true, notify: (event) => { events.push(event) } }, skills.map((skill) => skill.source.id))
+  const call = async (tool: HostTool, name: string, callId?: string): Promise<McpToolResult> => {
+    try { return await tool.execute({ name }, new AbortController().signal, callId) } catch (error) { return toolFailureResult(error) }
   }
-  return { gate, events, load: (name: string) => call(gate.loadTool(), name), unload: (name: string) => call(gate.unloadTool(), name) }
+  return { gate, events, load: (name: string, callId?: string) => call(gate.loadTool(), name, callId), unload: (name: string) => call(gate.unloadTool(), name) }
 }
 
 describe('the declaration (ADR-0009)', () => {
@@ -208,6 +210,19 @@ describe('the load and the unload (ADR-0009)', () => {
     expect(refused).toMatchObject({ isError: true, content: [{ type: 'text', text: result.text }], structuredContent: result.structured })
     expect(state.sources!.map((row) => row.skills)).toEqual([2, 0, 2])
     expect(state.skills!.map((load) => load.id)).toEqual(['expense-policy', 'review-checklist'])
+  })
+
+  it('names the call it refuses in the skill budget guardrail only where the host turned guardrail.callId on, the contract’s vector', async () => {
+    for (const callIds of [true, false]) {
+      const state = runState()
+      const { events, load, unload } = gateOf(await admittedSkills(), state, { callIds })
+      for (const name of ['expense_policy', 'review_checklist']) { await load(name); await unload(name); await load(name) }
+      events.length = 0
+      await load('issue_style', 'call_6_1')
+      // On: the vector's event with its callId; off: skills/budget.json's, byte for byte, with no callId member.
+      expect(callIds ? events.map(writeRunEvent) : events).toEqual(callIds ? budgetCallId.items : [budgetVector.items[1]])
+      expect(JSON.stringify(events).includes('callId')).toBe(callIds)
+    }
   })
 
   it('loads only a catalogued skill: any other name is invalid-tool-input and nothing is counted', async () => {

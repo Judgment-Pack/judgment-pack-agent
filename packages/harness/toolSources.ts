@@ -908,7 +908,7 @@ interface Mark {
  * refusal on the event (`run-event.json#/$defs/guardrail`).
  */
 export type SourceGuardrailReason = 'approval refused' | 'approval pending' | 'approval stale' | 'identity changed' | 'approval downgraded' | 'delegation refused'
-export type Refuse = (tool: string, detail: string, reason?: SourceGuardrailReason, refusal?: PrincipalRefusal) => Error
+export type Refuse = (tool: string, detail: string, reason?: SourceGuardrailReason, refusal?: PrincipalRefusal, callId?: string) => Error
 export type SourceNotice = (event: Extract<AssistantEvent, { type: 'guardrail' }>) => void
 
 /**
@@ -1084,9 +1084,14 @@ export class SourceGate {
       }
     })
   }
+  /** A refusal of the call `callId` names (ADR-0031): its guardrail carries the id where the host turned that on. */
+  private refuseCall(callId: string | undefined, tool: string, detail: string, reason?: SourceGuardrailReason, refusal?: PrincipalRefusal): Error { return this.refuse(tool, detail, reason, refusal, callId) }
   private delegationRefused(entry: SourceEntry, name: string, refusal: PrincipalRefusal, callId: string | undefined): Error {
-    return this.refused(entry, this.refuse(name, refusalDetail(name, refusal), 'delegation refused', refusal), callId)
+    return this.refused(entry, this.refuseCall(callId, name, refusalDetail(name, refusal), 'delegation refused', refusal), callId)
   }
+  /** ADR-0031: the run's setting of `guardrail.callId`, for the guardrails this gate writes itself. */
+  callIds = false
+  useCallIds(on: boolean){this.callIds=on}
   publish(){if(this.parent)this.parent.publish();else this.changedState?.()}
 
   private get identityStates(): SourceIdentityState[] {
@@ -1241,7 +1246,7 @@ export class SourceGate {
       if (firstServiceAct && answer === 'allow') {
         answer = 'ask'
         const detail = `${name} acts as service identity ${entry.record.identity.label}; the first act call of this source in a run is asked even though the host policy allowed it.`
-        this.notify?.({ type: 'guardrail', tool: name, action: 'rewrote', detail, reason: 'approval downgraded' })
+        this.notify?.({ type: 'guardrail', tool: name, action: 'rewrote', detail, reason: 'approval downgraded', ...(this.callIds && callId !== undefined && callId !== '' && callId.length <= 256 ? { callId } : {}) })
       }
       // A run with nowhere to write the pause cannot ask: its call is refused.
       if (answer === 'ask' && this.book === undefined) answer = 'refuse'
@@ -1305,14 +1310,14 @@ export class SourceGate {
     const entry = this.entries.get(record.name)
     const refusedWith = (error: unknown) => ({ result: toolFailureResult(error), ran: false })
     if (entry === undefined || run === undefined || !this.needsApproval(record.name) || canonicalJSON(entry.record) !== canonicalJSON(record.source)) {
-      return refusedWith(this.refuse(record.name, `${record.name} is no longer offered as it was when the person decided; the call was not run and nothing was changed`, 'approval stale'))
+      return refusedWith(this.refuseCall(record.callId, record.name, `${record.name} is no longer offered as it was when the person decided; the call was not run and nothing was changed`, 'approval stale'))
     }
-    if (entry.declared.source?.gatewayReceipt !== undefined) return refusedWith(this.refused(entry,this.refuse(record.name,'Gateway acquisition verification cannot execute an approved action; this call was not run'),record.callId))
+    if (entry.declared.source?.gatewayReceipt !== undefined) return refusedWith(this.refused(entry,this.refuseCall(record.callId, record.name,'Gateway acquisition verification cannot execute an approved action; this call was not run'),record.callId))
     const args = approvedArguments(record)
-    if (args === undefined) return refusedWith(this.refused(entry, this.refuse(record.name, `${record.name}'s approval holds only a form of the call that may not be what the person saw; the call was not run and nothing was changed. Call it again to be asked again.`, 'approval stale'), record.callId))
+    if (args === undefined) return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, `${record.name}'s approval holds only a form of the call that may not be what the person saw; the call was not run and nothing was changed. Call it again to be asked again.`, 'approval stale'), record.callId))
     const id = entry.record.id
     const row = this.row(id)
-    if (this.alteredSources.has(id)) return refusedWith(this.refused(entry, this.refuse(record.name, this.changedDetail(entry), this.alteredIdentities.has(id) ? 'identity changed' : undefined), record.callId))
+    if (this.alteredSources.has(id)) return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, this.changedDetail(entry), this.alteredIdentities.has(id) ? 'identity changed' : undefined), record.callId))
     if (entry.catalogued) {
       const problem = argumentProblem(describedSchema(entry.declared.inputSchema, this.bounds.toolDescriptionBytes), args)
       if (problem !== undefined) return refusedWith(this.refused(entry, toolInputFailure(`${record.name}'s arguments do not match its schema: ${problem}. This call was not run.`), record.callId))
@@ -1324,7 +1329,7 @@ export class SourceGate {
     const giveBack = this.claimCall(row, entry.record.identity)
     if ((entry.declared.source?.currentIdentity !== undefined || this.alteredIdentities.has(id)) && await this.identityChanged(entry)) {
       giveBack()
-      return refusedWith(this.refused(entry, this.refuse(record.name, this.changedDetail(entry), 'identity changed'), record.callId))
+      return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, this.changedDetail(entry), 'identity changed'), record.callId))
     }
     const check = entry.declared.source?.currentDigest
     if (check !== undefined && (entry.record.kind === 'mcp' || entry.declared.source?.descriptorSnapshot !== undefined)) {
@@ -1334,7 +1339,7 @@ export class SourceGate {
       if (!unchanged) {
         this.alteredSources.add(id)
         giveBack()
-        return refusedWith(this.refused(entry, this.refuse(record.name, this.changedDetail(entry)), record.callId))
+        return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, this.changedDetail(entry)), record.callId))
       }
     }
     // ADR-0029: the approval carries no authority past the delegation; the call is admitted again, and counted only at its dispatch.
@@ -1377,7 +1382,7 @@ export class SourceGate {
   async call(tool: HostTool, args: Record<string, unknown>, signal: AbortSignal, run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<McpToolResult>, callId?: string): Promise<McpToolResult> {
     const entry = this.entries.get(tool.name)
     if (entry === undefined) return run(args, signal)
-    if (entry.declared.source?.gatewayReceipt !== undefined && (entry.effectClass !== 'read' || entry.declared.taxonomy?.effect !== 'read-external')) throw this.refused(entry,this.refuse(tool.name,'Gateway acquisition verification requires read-external taxonomy; this call was not run'),callId)
+    if (entry.declared.source?.gatewayReceipt !== undefined && (entry.effectClass !== 'read' || entry.declared.taxonomy?.effect !== 'read-external')) throw this.refused(entry,this.refuseCall(callId, tool.name,'Gateway acquisition verification requires read-external taxonomy; this call was not run'),callId)
     const id = entry.record.id
     const row = this.row(id)
     // ADR-0008: an act call is answered by the decision taken before its tool_call, or by one taken now;
@@ -1393,8 +1398,8 @@ export class SourceGate {
     // The boundary already said why, with the call and its result: refused here without a second notice.
     if (decided?.answer === 'pending') throw new GateViolation(tool.name, decided.detail)
     // The policy's refusal is approval refused; a decision that no longer holds for this call is the gate's, approval stale.
-    if (decided?.answer === 'refuse' || decided?.answer === 'closed' || decided?.answer === 'stale') throw this.refused(entry, this.refuse(tool.name, decided.detail, decided.answer === 'refuse' ? 'approval refused' : decided.answer === 'stale' ? 'approval stale' : undefined), callId)
-    if (this.alteredSources.has(id)) throw this.refused(entry, this.refuse(tool.name, this.changedDetail(entry), this.alteredIdentities.has(id) ? 'identity changed' : undefined), callId)
+    if (decided?.answer === 'refuse' || decided?.answer === 'closed' || decided?.answer === 'stale') throw this.refused(entry, this.refuseCall(callId, tool.name, decided.detail, decided.answer === 'refuse' ? 'approval refused' : decided.answer === 'stale' ? 'approval stale' : undefined), callId)
+    if (this.alteredSources.has(id)) throw this.refused(entry, this.refuseCall(callId, tool.name, this.changedDetail(entry), this.alteredIdentities.has(id) ? 'identity changed' : undefined), callId)
     if (entry.catalogued) {
       if (!this.loaded.has(tool.name)) {
         throw this.refused(entry, toolInputFailure(`${tool.name} is catalogued: call ${LOAD_TOOL} with its name first and call it with the schema that loads. This call was not run.`), callId)
@@ -1418,7 +1423,7 @@ export class SourceGate {
     const giveBackCall = proposal ? () => { row.proposed--;this.publish() } : () => { row.calls--; identityFigures!.calls--;this.publish() }
     if ((entry.declared.source?.currentIdentity !== undefined || this.alteredIdentities.has(id)) && await this.identityChanged(entry)) {
       giveBackCall()
-      throw this.refused(entry, this.refuse(tool.name, this.changedDetail(entry), 'identity changed'), callId)
+      throw this.refused(entry, this.refuseCall(callId, tool.name, this.changedDetail(entry), 'identity changed'), callId)
     }
     const check = entry.declared.source?.currentDigest
     if (check !== undefined && (entry.record.kind === 'mcp' || entry.declared.source?.descriptorSnapshot !== undefined)) {
@@ -1427,7 +1432,7 @@ export class SourceGate {
       if (now !== entry.record.toolListDigest) {
         this.alteredSources.add(id)
         giveBackCall()
-        throw this.refused(entry, this.refuse(tool.name, this.changedDetail(entry)), callId)
+        throw this.refused(entry, this.refuseCall(callId, tool.name, this.changedDetail(entry)), callId)
       }
     }
     // ADR-0029: admitted under the run's delegation with counting unset, so a read the caches answer counts nothing.
@@ -1451,7 +1456,7 @@ export class SourceGate {
     // ADR-0008: only an allowed act call reaches here; one whose checks refused it before any approval was asked never does.
     if (decided !== undefined && decided.answer !== 'allow') {
       giveBackCall()
-      throw this.refused(entry, this.refuse(tool.name, `${tool.name} acts on ${id}, and this call's approval was not given; it was not run and nothing was changed`, 'approval stale'), callId)
+      throw this.refused(entry, this.refuseCall(callId, tool.name, `${tool.name} acts on ${id}, and this call's approval was not given; it was not run and nothing was changed`, 'approval stale'), callId)
     }
     if (signal.aborted) {
       giveBackCall()
@@ -1490,7 +1495,7 @@ export class SourceGate {
       return { shown, receipt, verified }
     }) : undefined
     const withheld = () => {
-      this.refuse(tool.name, RECEIPT_WITHHELD)
+      this.refuseCall(callId, tool.name, RECEIPT_WITHHELD)
       return this.refused(entry, receiptWithheld(), callId)
     }
     try {

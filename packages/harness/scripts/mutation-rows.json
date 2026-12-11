@@ -3490,7 +3490,7 @@
   {
    "name": "a refused continuation emits no approval refused guardrail",
    "file": "context/managed.ts",
-   "find": "    if(refused.state==='refused')yield {type:'guardrail',tool:refused.name,action:'refused',detail:refused.result?.content?.[0]?.text??'The person refused this call; it was not run and nothing was changed.',reason:'approval refused'}\n",
+   "find": "    if(refused.state==='refused')yield {type:'guardrail',tool:refused.name,action:'refused',detail:refused.result?.content?.[0]?.text??'The person refused this call; it was not run and nothing was changed.',reason:'approval refused',...context.callIdOf(refused.callId)}\n",
    "replace": "",
    "tests": [
     "certification/scenarios.test.ts"

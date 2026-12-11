@@ -1,0 +1,25 @@
+{
+  "description": "ADR-0031: with guardrail.callId on, the guardrail that refuses a load_skill past skillsPerRun holds the id of that call and, as written, is event 3. Without the option it is skills/budget.json's. Written by hand; skills.test.ts and go/context/skills_test.go hold SkillGate to it.",
+  "schema": "run-event.json",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/skills.ts (SkillGate.loadTool)",
+      "go/context/skills.go (SkillGate)"
+    ]
+  },
+  "items": [
+    {
+      "version": 3,
+      "type": "guardrail",
+      "tool": "load_skill",
+      "action": "refused",
+      "detail": "This response has loaded skills 4 times, the most one response may (skillsPerRun); issue_style was not loaded. Use the skills already loaded.",
+      "reason": "skill budget",
+      "callId": "call_6_1"
+    }
+  ]
+}
