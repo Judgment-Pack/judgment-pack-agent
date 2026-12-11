@@ -6,6 +6,14 @@ import {isEventStream,withAbort} from '../engines/contract'
 export const DURABLE_MODEL_BYTES=4*1024*1024
 const incomplete=()=>new AIFailureError({...failure('invalid-response','model','unknown'),detail:'The durable model response has no verified complete terminal outcome.'})
 const object=(value:unknown):value is Record<string,any>=>value!==null&&typeof value==='object'&&!Array.isArray(value)
+/**
+ * What a response that cannot be verified is. An answer whose status is an error (400 or more) is classed by that status whatever
+ * its body holds, with its status and the provider's retry time (Retry-After, seconds or a date): an empty, non-JSON, non-UTF-8 or
+ * oversized body is no reason to lose them (#455). Its outcome stays unknown, as that of a refusal whose body is no complete JSON
+ * object always was (#407): nothing shows the provider answered it, so it is no verified refusal, and dispatch closes. Any other
+ * response that cannot be verified has no verified complete terminal outcome (invalid-response).
+ */
+const unverified=(response:Response,now:number)=>response.status>=400&&response.status<=599?new AIFailureError({...normalizeFailure({statusCode:response.status,responseHeaders:response.headers},'model',now),outcome:'unknown'}):incomplete()
 const reasons={
  'openai-compatible':['stop','length','tool_calls','function_call','content_filter'],
  anthropic:['end_turn','stop_sequence','pause_turn','max_tokens','model_context_window_exceeded','tool_use','refusal'],
@@ -73,8 +81,8 @@ export function verifyModelTerminal(family:EndpointKind,streamed:boolean,text:st
 }
 
 /** Read the original bounded response before returning anything executable to either SDK. */
-export async function quarantineModelResponse(family:EndpointKind,response:Response,signal:AbortSignal):Promise<{response:Response;refusal?:unknown}>{
- if(response.body===null)throw incomplete()
+export async function quarantineModelResponse(family:EndpointKind,response:Response,signal:AbortSignal,now=Date.now()):Promise<{response:Response;refusal?:unknown}>{
+ if(response.body===null)throw unverified(response,now)
  const reader=response.body.getReader(),chunks:Uint8Array[]=[]
  let length=0
  const stop=()=>void reader.cancel().catch(()=>undefined)
@@ -85,7 +93,7 @@ export async function quarantineModelResponse(family:EndpointKind,response:Respo
    const step=await withAbort(()=>reader.read(),signal)
    if(step.done)break
    length+=step.value.byteLength
-   if(length>DURABLE_MODEL_BYTES)throw incomplete()
+   if(length>DURABLE_MODEL_BYTES)throw unverified(response,now)
    chunks.push(step.value.slice())
   }
   signal.throwIfAborted()
@@ -96,10 +104,10 @@ export async function quarantineModelResponse(family:EndpointKind,response:Respo
  }
  const bytes=new Uint8Array(length);let offset=0
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}
- let text:string;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{throw incomplete()}
+ let text:string;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{throw unverified(response,now)}
  if(response.ok)verifyModelTerminal(family,isEventStream(response),text)
- else{let value:unknown;try{value=JSON.parse(text)}catch{throw incomplete()};if(!object(value))throw incomplete()}
+ else{let value:unknown;try{value=JSON.parse(text)}catch{throw unverified(response,now)};if(!object(value))throw unverified(response,now)}
  const replay=new Response(length?bytes:null,{status:response.status,statusText:response.statusText,headers:new Headers(response.headers)})
  signal.throwIfAborted()
- return {response:replay,...(response.ok?{}:{refusal:new AIFailureError(normalizeFailure({statusCode:response.status,responseBody:text,responseHeaders:response.headers},'model'))})}
+ return {response:replay,...(response.ok?{}:{refusal:new AIFailureError(normalizeFailure({statusCode:response.status,responseBody:text,responseHeaders:response.headers},'model',now))})}
 }

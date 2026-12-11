@@ -1,0 +1,190 @@
+{
+  "description": "Handwritten Retry-After header values and the retryAt each must give, read against `now` (agent#455). The value is a count of seconds (digits, one optional fraction) or an HTTP date in one of the three forms RFC 9110 names (the IMF date, the obsolete RFC 850 date and the asctime date), read as GMT; anything else gives no retryAt. A wait is capped at a day, whatever the count. A date in the past, a negative count and any date with no GMT zone give no retryAt. Go (go/failure) and TypeScript (packages/harness/failures.ts) read this file.",
+  "now": "2030-01-01T00:00:00.000Z",
+  "cases": [
+    {
+      "name": "no Retry-After header",
+      "retryAt": null
+    },
+    {
+      "name": "empty value",
+      "retryAfter": "",
+      "retryAt": null
+    },
+    {
+      "name": "seconds",
+      "retryAfter": "60",
+      "retryAt": "2030-01-01T00:01:00.000Z"
+    },
+    {
+      "name": "zero seconds",
+      "retryAfter": "0",
+      "retryAt": "2030-01-01T00:00:00.000Z"
+    },
+    {
+      "name": "fractional seconds",
+      "retryAfter": "1.5",
+      "retryAt": "2030-01-01T00:00:01.500Z"
+    },
+    {
+      "name": "exactly a day",
+      "retryAfter": "86400",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "a second over a day",
+      "retryAfter": "86401",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "huge seconds, past what a 64-bit nanosecond count holds",
+      "retryAfter": "9999999999",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "seconds of thirty-two digits",
+      "retryAfter": "99999999999999999999999999999999",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "seconds of four hundred digits, past any float",
+      "retryAfter": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "negative seconds",
+      "retryAfter": "-5",
+      "retryAt": null
+    },
+    {
+      "name": "negative zero",
+      "retryAfter": "-0",
+      "retryAt": null
+    },
+    {
+      "name": "signed seconds",
+      "retryAfter": "+5",
+      "retryAt": null
+    },
+    {
+      "name": "exponent",
+      "retryAfter": "1e3",
+      "retryAt": null
+    },
+    {
+      "name": "an HTTP date in the future",
+      "retryAfter": "Tue, 01 Jan 2030 00:01:30 GMT",
+      "retryAt": "2030-01-01T00:01:30.000Z"
+    },
+    {
+      "name": "an HTTP date that is now",
+      "retryAfter": "Tue, 01 Jan 2030 00:00:00 GMT",
+      "retryAt": "2030-01-01T00:00:00.000Z"
+    },
+    {
+      "name": "an HTTP date two days ahead",
+      "retryAfter": "Thu, 03 Jan 2030 00:00:00 GMT",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "an HTTP date in the past",
+      "retryAfter": "Mon, 31 Dec 2029 23:59:59 GMT",
+      "retryAt": null
+    },
+    {
+      "name": "an HTTP date a year in the past",
+      "retryAfter": "Tue, 01 Jan 2029 00:00:00 GMT",
+      "retryAt": null
+    },
+    {
+      "name": "an HTTP date whose weekday name is wrong (the name is not checked)",
+      "retryAfter": "Wed, 01 Jan 2030 00:01:30 GMT",
+      "retryAt": "2030-01-01T00:01:30.000Z"
+    },
+    {
+      "name": "the obsolete RFC 850 date",
+      "retryAfter": "Tuesday, 01-Jan-30 00:02:00 GMT",
+      "retryAt": "2030-01-01T00:02:00.000Z"
+    },
+    {
+      "name": "the asctime date",
+      "retryAfter": "Tue Jan  1 00:03:00 2030",
+      "retryAt": "2030-01-01T00:03:00.000Z"
+    },
+    {
+      "name": "the asctime date with a one-digit day and one space",
+      "retryAfter": "Tue Jan 1 00:03:00 2030",
+      "retryAt": "2030-01-01T00:03:00.000Z"
+    },
+    {
+      "name": "a date with no zone",
+      "retryAfter": "Tue, 01 Jan 2030 00:01:30",
+      "retryAt": null
+    },
+    {
+      "name": "a date in the zone UTC",
+      "retryAfter": "Tue, 01 Jan 2030 00:01:30 UTC",
+      "retryAt": null
+    },
+    {
+      "name": "a date with a numeric offset",
+      "retryAfter": "Tue, 01 Jan 2030 00:01:30 +0000",
+      "retryAt": null
+    },
+    {
+      "name": "a date in another zone",
+      "retryAfter": "Tue, 01 Jan 2030 00:01:30 EST",
+      "retryAt": null
+    },
+    {
+      "name": "a date in ISO form",
+      "retryAfter": "2030-01-01T00:01:30Z",
+      "retryAt": null
+    },
+    {
+      "name": "a date in ISO form with no zone",
+      "retryAfter": "2030-01-01T00:01:30",
+      "retryAt": null
+    },
+    {
+      "name": "a date with no weekday",
+      "retryAfter": "01 Jan 2030 00:01:30 GMT",
+      "retryAt": null
+    },
+    {
+      "name": "a day that does not exist",
+      "retryAfter": "Fri, 30 Feb 2030 00:00:00 GMT",
+      "retryAt": null
+    },
+    {
+      "name": "a day past the end of the month",
+      "retryAfter": "Fri, 32 Jan 2030 00:00:00 GMT",
+      "retryAt": null
+    },
+    {
+      "name": "an hour that does not exist",
+      "retryAfter": "Tue, 01 Jan 2030 24:00:00 GMT",
+      "retryAt": null
+    },
+    {
+      "name": "a bare run of digits is seconds, however large",
+      "retryAfter": "1893456000000",
+      "retryAt": "2030-01-02T00:00:00.000Z"
+    },
+    {
+      "name": "garbage",
+      "retryAfter": "soon",
+      "retryAt": null
+    },
+    {
+      "name": "a word",
+      "retryAfter": "tomorrow",
+      "retryAt": null
+    },
+    {
+      "name": "a date followed by text",
+      "retryAfter": "Tue, 01 Jan 2030 00:01:30 GMT now",
+      "retryAt": null
+    }
+  ]
+}

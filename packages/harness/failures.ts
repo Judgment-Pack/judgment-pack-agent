@@ -29,11 +29,35 @@ export class AIFailureError extends Error {
 export function failure(code:FailureCode,source:FailureSource='desk',outcome:AIFailure['outcome']='unknown'):AIFailure {return {version:1,code,source,outcome}}
 export const failureError=(code:FailureCode,source:FailureSource='desk',outcome:AIFailure['outcome']='unknown')=>new AIFailureError(failure(code,source,outcome))
 const alias=(v:unknown):FailureCode|undefined=>typeof v==='string'&&Object.hasOwn(catalog.aliases,v)?(catalog.aliases as Record<string,FailureCode>)[v]:undefined
+const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
+const DAYS='(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)',MONTH='(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)',CLOCK='(\\d{1,2}):(\\d{2}):(\\d{2})(?:[.,](\\d+))?'
+const IMF=new RegExp(`^${DAYS}, (\\d{2}) ${MONTH} (\\d{4}) ${CLOCK} GMT$`,'i')
+const RFC850=new RegExp(`^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\\d{2})-${MONTH}-(\\d{2}) ${CLOCK} GMT$`,'i')
+const ASCTIME=new RegExp(`^${DAYS} ${MONTH} {1,2}(\\d{1,2}) ${CLOCK} (\\d{4})$`,'i')
+/**
+ * #455: an HTTP date as `http.ParseTime` reads it in Go (the same rule, so a durable record holds the same retryAt in either
+ * language): the IMF date, the obsolete RFC 850 date and the asctime date, as GMT, with a real calendar day and clock. The zone
+ * is the literal GMT (any other, and a date with none, is no date), a weekday is not checked, and a date in no other form is read
+ * (`Date.parse` takes ISO dates and a zoneless one in the local zone). NaN where the text is no date.
+ */
+function httpDate(text:string):number {
+ let year:number,month:string,day:string,clock:string[]
+ const imf=IMF.exec(text),old=imf?null:RFC850.exec(text),asc=imf||old?null:ASCTIME.exec(text)
+ if(imf){if(!text.endsWith('GMT'))return NaN;[,day,month,,...clock]=imf as unknown as string[];year=Number(imf[3])}
+ else if(old){if(!text.endsWith('GMT'))return NaN;[,day,month,,...clock]=old as unknown as string[];year=Number(old[3])>=69?1900+Number(old[3]):2000+Number(old[3])}
+ else if(asc){[,month,day,...clock]=asc as unknown as string[];year=Number(clock.pop())}
+ else return NaN
+ const [hour,minute,second,fraction]=clock,m=MONTHS.indexOf(month!.toLowerCase()),d=Number(day!)
+ if(Number(hour)>23||Number(minute)>59||Number(second)>59)return NaN
+ const at=new Date(0);at.setUTCFullYear(year,m,d);at.setUTCHours(Number(hour),Number(minute),Number(second),fraction===undefined?0:Math.floor(Number('0.'+fraction)*1000))
+ return at.getUTCFullYear()===year&&at.getUTCMonth()===m&&at.getUTCDate()===d?at.getTime():NaN
+}
 function metadata(headers:unknown,now:number):Pick<AIFailure,'requestId'|'retryAt'> {
  const get=(key:string):unknown=>headers instanceof Headers?headers.get(key):object(headers)?Object.entries(headers).find(([name])=>name.toLowerCase()===key)?.[1]:undefined
  const id=get('request-id')??get('x-request-id');const after=get('retry-after')
- const delay=typeof after==='string'?( /^\d+(?:\.\d+)?$/.test(after)?Number(after)*1000:Date.parse(after)-now):NaN
- return {...(typeof id==='string'&&/^[-a-zA-Z0-9_]{1,128}$/.test(id)?{requestId:id}:{}),...(Number.isFinite(delay)&&delay>=0?{retryAt:new Date(now+Math.min(delay,86400000)).toISOString()}: {})}
+ const delay=typeof after==='string'?( /^\d+(?:\.\d+)?$/.test(after)?Number(after)*1000:httpDate(after)-now):NaN
+ const wait=Math.min(delay,86400000)
+ return {...(typeof id==='string'&&/^[-a-zA-Z0-9_]{1,128}$/.test(id)?{requestId:id}:{}),...(Number.isFinite(wait)&&wait>=0?{retryAt:new Date(now+wait).toISOString()}: {})}
 }
 /** Typed SDK/Desk codes and status only. Never retain provider prose, bodies, URLs, headers or stacks. */
 export function normalizeFailure(cause:unknown,source:FailureSource='desk',now=Date.now()):AIFailure {return classifyFailure(cause,source,now).failure}

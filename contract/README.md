@@ -16,6 +16,10 @@ Raw protocol evidence belongs in `fixtures/`, separate from the schema-named rec
 `vectors/`. The handwritten `fixtures/storage/model-terminals.json` cases include invalid and
 truncated provider responses; Go and TypeScript terminal-verification tests consume them directly.
 They are parser acceptance fixtures, not serialized Agent records or schema vectors.
+The handwritten `fixtures/storage/model-refusals.json` cases are error-status answers (empty, HTML,
+non-object JSON, cut stream, a `Retry-After` in seconds and as an HTTP date) on every family, and
+the unreadable 2xx answers beside them, with the failure each must be read as; Go and TypeScript read
+them directly.
 
 Shared scenario inputs and expected refusals also live in `fixtures/`: `feedback/` covers ratings,
 candidates and relation evidence; `history/` covers archive, capture, checkpoint display, task
@@ -513,3 +517,6 @@ These members are additive for inspection of existing version-1 checkpoints; the
 no save, acquisition, preparation or execution authority. The provisional private
 Runtime document role must be repinned with reviewed immutable Spec artifacts before
 full #171 release qualification. See [dialect authoring](../docs/design/dialect-authoring.md).
+The handwritten `fixtures/failures/retry-after.json` cases are `Retry-After` values (seconds, a huge
+count, negative, zero, the three HTTP date forms, a past date, a date with no zone, garbage) with the
+`retryAt` each gives against a fixed clock; Go and TypeScript read them directly.
