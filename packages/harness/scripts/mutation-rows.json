@@ -18425,8 +18425,8 @@
   {
    "name": "#352 a durable run's read is answered in the recorded form but kept in the chat raw",
    "file": "execution/controller.ts",
-   "find": "if(!result.isError&&chat)await chat.keep(this.ledger,name,args,result,chatKey)",
-   "replace": "if(!result.isError&&chat)await chat.keep(this.ledger,name,args,executed,chatKey)",
+   "find": "if(!result.isError&&chat)await(chatKept?chat.keep(this.ledger,name,args,result,chatKey):chat.keepPrivate(this.ledger,name,result))",
+   "replace": "if(!result.isError&&chat)await(chatKept?chat.keep(this.ledger,name,args,executed,chatKey):chat.keepPrivate(this.ledger,name,result))",
    "tests": [
     "storage/recordedReads.test.ts"
    ],
