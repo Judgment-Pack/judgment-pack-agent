@@ -1,0 +1,28 @@
+{
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/policy.ts",
+      "packages/harness/context/session.ts (guardrailCallIds)"
+    ]
+  },
+  "schema": "policy.json",
+  "description": "Handwritten policy layers setting guardrail.callId (#391, ADR-0031): on, a guardrail that refuses one call carries that call's id; off, as a layer that does not set it. The member is read from a format-2 layer only.",
+  "items": [
+    {
+      "version": 2,
+      "guardrail": {
+        "callId": true
+      }
+    },
+    {
+      "version": 2,
+      "guardrail": {
+        "callId": false
+      }
+    }
+  ]
+}

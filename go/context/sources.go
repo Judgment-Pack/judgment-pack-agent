@@ -1206,6 +1206,8 @@ type SourceGate struct {
 	// child's gate holds its parent's through parentGate.
 	principal  *OpenedPrincipal
 	parentGate *SourceGate
+	// callIDOn (ADR-0031) puts the call's id on each guardrail this gate writes about one call.
+	callIDOn GuardrailCallIDs
 	// skillSet is this run's own loaded set, which its reads name at read version "2" (ADR-0030): a
 	// child's gate holds its own, never its parent's.
 	skillSet PrincipalSkills
@@ -1307,6 +1309,9 @@ func NewSourceGate(declared *Declared, policy *Policy, marker, schemas string, r
 	return g
 }
 
+// UseCallIDs turns on the call id of every guardrail this gate writes about one call (ADR-0031).
+func (g *SourceGate) UseCallIDs(on GuardrailCallIDs) { g.callIDOn = on }
+
 // UsePrincipal hands the gate a delegated run's principal (ADR-0029), once, before any call.
 func (g *SourceGate) UsePrincipal(principal *OpenedPrincipal) { g.principal = principal }
 
@@ -1353,13 +1358,14 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 
 // refuseDelegation is a delegation refusal (ADR-0029): its guardrail names the refusal and the run's
 // actor and subject, never a credential. The caller holds the lock.
-func (g *SourceGate) refuseDelegation(name string, refusal PrincipalRefusal) error {
+func (g *SourceGate) refuseDelegation(callID, name string, refusal PrincipalRefusal) error {
 	detail := PrincipalRefusalDetail(name, refusal)
 	reason := "delegation refused"
 	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Detail: detail, Reason: &reason, Refusal: refusal.Contract()}
 	if principal := g.Principal(); principal != nil {
 		notice.Principal = principal.Record.Contract()
 	}
+	g.callIDOn.stamp(notice, callID)
 	g.notices = append(g.notices, contract.RunEvent{Guardrail: notice})
 	return failure.NewError(contract.Failure{Version: 1, Code: "permission", Source: "tool", Outcome: "not-started", Detail: &detail})
 }
@@ -1462,12 +1468,13 @@ func (g *SourceGate) mark(wire, callID string, held mark) {
 // refuse is a refusal that earns a guardrail: the notice, put on the stream before the call's
 // result, and the permission failure the model reads. reason (ADR-0008) names an approval's
 // refusal on the event, or is "".
-func (g *SourceGate) refuse(tool, detail string, reason ...string) error {
+func (g *SourceGate) refuse(callID, tool, detail string, reason ...string) error {
 	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: tool, Action: "refused", Detail: detail}
 	if len(reason) > 0 && reason[0] != "" {
 		held := reason[0]
 		notice.Reason = &held
 	}
+	g.callIDOn.stamp(notice, callID)
 	g.notices = append(g.notices, contract.RunEvent{Guardrail: notice})
 	return failure.NewError(contract.Failure{Version: 1, Code: "permission", Source: "tool", Outcome: "not-started", Detail: &detail})
 }
@@ -1614,7 +1621,9 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 			answer = "ask"
 			detail := name + " acts as service identity " + entry.Record.Identity.Label + "; the first act call of this source in a run is asked even though the host policy allowed it."
 			reason := "approval downgraded"
-			g.notices = append(g.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "rewrote", Detail: detail, Reason: &reason}})
+			downgraded := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "rewrote", Detail: detail, Reason: &reason}
+			g.callIDOn.stamp(downgraded, callID)
+			g.notices = append(g.notices, contract.RunEvent{Guardrail: downgraded})
 		}
 		// A run with nowhere to write the pause cannot ask: its call is refused.
 		if answer == "ask" && g.book == nil {
@@ -1753,14 +1762,14 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 	}
 	if entry == nil || run == nil || !g.NeedsApproval(record.Name) || CanonicalJSON(recordValue(entry.Record)) != CanonicalJSON(recordValue(record.Source)) {
 		g.mu.Lock()
-		err := g.refuse(record.Name, record.Name+" is no longer offered as it was when the person decided; the call was not run and nothing was changed", "approval stale")
+		err := g.refuse(record.CallID, record.Name, record.Name+" is no longer offered as it was when the person decided; the call was not run and nothing was changed", "approval stale")
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
 	}
 	if entry.Declared.Source.GatewayReceipt != nil {
 		g.mu.Lock()
-		err := g.refused(entry, record.CallID, g.refuse(record.Name, "Gateway acquisition verification cannot execute an approved action; this call was not run"))
+		err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, "Gateway acquisition verification cannot execute an approved action; this call was not run"))
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
@@ -1769,7 +1778,7 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 	args, held := approvedArguments(record)
 	if !held {
 		g.mu.Lock()
-		err := g.refused(entry, record.CallID, g.refuse(record.Name, record.Name+"'s approval holds only a form of the call that may not be what the person saw; the call was not run and nothing was changed. Call it again to be asked again.", "approval stale"))
+		err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, record.Name+"'s approval holds only a form of the call that may not be what the person saw; the call was not run and nothing was changed. Call it again to be asked again.", "approval stale"))
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
@@ -1780,7 +1789,7 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 		if g.changedIdentity[id] {
 			reason = "identity changed"
 		}
-		err := g.refused(entry, record.CallID, g.refuse(record.Name, g.changedDetail(entry), reason))
+		err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, g.changedDetail(entry), reason))
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
@@ -1813,7 +1822,7 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 	if g.identityChanged(ctx, entry) {
 		g.mu.Lock()
 		g.giveBackCall(g.row(id), *entry.Record.Identity)
-		err := g.refused(entry, record.CallID, g.refuse(record.Name, g.changedDetail(entry), "identity changed"))
+		err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, g.changedDetail(entry), "identity changed"))
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
@@ -1824,7 +1833,7 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 			g.mu.Lock()
 			g.changed[id] = true
 			g.giveBackCall(g.row(id), *entry.Record.Identity)
-			err := g.refused(entry, record.CallID, g.refuse(record.Name, g.changedDetail(entry)))
+			err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, g.changedDetail(entry)))
 			g.publishLocked()
 			g.mu.Unlock()
 			return refusedWith(err)
@@ -1841,7 +1850,7 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 			return ToolResult{}, false, err
 		}
 		g.mu.Lock()
-		err := g.refused(entry, record.CallID, g.refuseDelegation(record.Name, *refusal))
+		err := g.refused(entry, record.CallID, g.refuseDelegation(record.CallID, record.Name, *refusal))
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
@@ -1887,7 +1896,7 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 	g.row(id).Milliseconds += time.Since(started).Milliseconds()
 	if err == nil && entry.Declared.Source.GatewayReceipt != nil && !gatewayVerified {
 		detail := "Gateway receipt verification failed; its result was withheld. The call ran; do not retry automatically."
-		g.refuse(record.Name, detail)
+		g.refuse(record.CallID, record.Name, detail)
 		return ToolResult{}, true, g.refused(entry, record.CallID, failure.NewError(contract.Failure{Version: 1, Code: "tool-failed", Source: "tool", Outcome: "unknown", Detail: &detail}))
 	}
 	if err != nil {
@@ -2120,7 +2129,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 	callID := CallIDOf(ctx)
 	if entry.Declared.Source.GatewayReceipt != nil && (entry.EffectClass != "read" || entry.Declared.Taxonomy == nil || entry.Declared.Taxonomy.Effect != "read-external") {
 		g.mu.Lock()
-		err := g.refused(entry, callID, g.refuse(name, "Gateway acquisition verification requires read-external taxonomy; this call was not run"))
+		err := g.refused(entry, callID, g.refuse(callID, name, "Gateway acquisition verification requires read-external taxonomy; this call was not run"))
 		g.publishLocked()
 		g.mu.Unlock()
 		return ToolResult{}, err
@@ -2166,7 +2175,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 		case "stale":
 			reason = "approval stale"
 		}
-		err := g.refused(entry, callID, g.refuse(name, decided.detail, reason))
+		err := g.refused(entry, callID, g.refuse(callID, name, decided.detail, reason))
 		g.publishLocked()
 		g.mu.Unlock()
 		return ToolResult{}, err
@@ -2177,7 +2186,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 		if g.changedIdentity[id] {
 			reason = "identity changed"
 		}
-		err := g.refused(entry, callID, g.refuse(name, g.changedDetail(entry), reason))
+		err := g.refused(entry, callID, g.refuse(callID, name, g.changedDetail(entry), reason))
 		g.publishLocked()
 		g.mu.Unlock()
 		return ToolResult{}, err
@@ -2230,7 +2239,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 	if g.identityChanged(ctx, entry) {
 		g.mu.Lock()
 		giveBack()
-		err := g.refused(entry, callID, g.refuse(name, g.changedDetail(entry), "identity changed"))
+		err := g.refused(entry, callID, g.refuse(callID, name, g.changedDetail(entry), "identity changed"))
 		g.publishLocked()
 		g.mu.Unlock()
 		return ToolResult{}, err
@@ -2241,7 +2250,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 			g.mu.Lock()
 			g.changed[id] = true
 			giveBack()
-			err := g.refused(entry, callID, g.refuse(name, g.changedDetail(entry)))
+			err := g.refused(entry, callID, g.refuse(callID, name, g.changedDetail(entry)))
 			g.publishLocked()
 			g.mu.Unlock()
 			return ToolResult{}, err
@@ -2258,7 +2267,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 			if err != nil {
 				g.mark(name, callID, mark{})
 			} else {
-				err = g.refused(entry, callID, g.refuseDelegation(name, *refusal))
+				err = g.refused(entry, callID, g.refuseDelegation(callID, name, *refusal))
 			}
 			g.publishLocked()
 			g.mu.Unlock()
@@ -2276,7 +2285,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 	if decided != nil && decided.answer != "allow" {
 		g.mu.Lock()
 		giveBack()
-		err := g.refused(entry, callID, g.refuse(name, name+" acts on "+id+", and this call's approval was not given; it was not run and nothing was changed", "approval stale"))
+		err := g.refused(entry, callID, g.refuse(callID, name, name+" acts on "+id+", and this call's approval was not given; it was not run and nothing was changed", "approval stale"))
 		g.publishLocked()
 		g.mu.Unlock()
 		return ToolResult{}, err
@@ -2373,7 +2382,7 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 	defer func() { g.publishLocked(); g.mu.Unlock() }()
 	g.row(id).Milliseconds += time.Since(started).Milliseconds()
 	if !receiptOK {
-		g.refuse(name, receiptWithheldDetail)
+		g.refuse(callID, name, receiptWithheldDetail)
 		return ToolResult{}, g.refused(entry, callID, receiptWithheld())
 	}
 	if err != nil {
@@ -2439,7 +2448,7 @@ func (g *SourceGate) holdDispatch(bounded context.Context, entry *SourceEntry, n
 		giveBack()
 		g.mu.Lock()
 		defer func() { g.publishLocked(); g.mu.Unlock() }()
-		return g.refused(entry, callID, g.refuseDelegation(name, *refusal))
+		return g.refused(entry, callID, g.refuseDelegation(callID, name, *refusal))
 	})
 }
 

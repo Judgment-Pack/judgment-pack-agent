@@ -574,7 +574,7 @@ func (g *SkillGate) HoldDelegation(ctx context.Context) error {
 			return err
 		}
 		if refusal != nil {
-			g.refuseLoad(principal, skill.ID, skill.Name, *refusal)
+			g.refuseLoad("", principal, skill.ID, skill.Name, *refusal)
 			dropped = true
 			continue
 		}
@@ -592,7 +592,7 @@ func (g *SkillGate) HoldDelegation(ctx context.Context) error {
 // refuseLoad is a refused skill-load read: its guardrail, between the call and its result, names the
 // refusal and the run's principal, and the model is told the refusal by name and that nothing loaded.
 // The caller holds the lock.
-func (g *SkillGate) refuseLoad(principal *OpenedPrincipal, tool, name string, refusal PrincipalRefusal) string {
+func (g *SkillGate) refuseLoad(callID string, principal *OpenedPrincipal, tool, name string, refusal PrincipalRefusal) string {
 	named := refusal.Name
 	if refusal.Reason != "" {
 		named += " (" + refusal.Reason + ")"
@@ -600,6 +600,7 @@ func (g *SkillGate) refuseLoad(principal *OpenedPrincipal, tool, name string, re
 	detail := "The skill " + name + " was not loaded: the delegation this run acts under does not admit it (" + named + "). Nothing was loaded. Do not retry it; use the skills already loaded."
 	reason := "delegation refused"
 	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: tool, Action: "refused", Detail: detail, Reason: &reason, Refusal: refusal.Contract(), Principal: principal.Record.Contract()}
+	g.sources.callIDOn.stamp(notice, callID)
 	g.sources.Notify(contract.RunEvent{Guardrail: notice})
 	return detail
 }
@@ -768,7 +769,9 @@ func (g *SkillGate) loadLocked(ctx context.Context, asked any) (ToolResult, bool
 		}
 		detail := fmt.Sprintf("This response has loaded skills %d time%s, the most one response may (skillsPerRun); %s was not loaded. Use the skills already loaded.", g.limit, plural, skill.Name)
 		reason := "skill budget"
-		g.sources.Notify(contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: LoadSkill, Action: "refused", Detail: detail, Reason: &reason}})
+		budget := &contract.RunEventGuardrail{Type: "guardrail", Tool: LoadSkill, Action: "refused", Detail: detail, Reason: &reason}
+		g.sources.callIDOn.stamp(budget, CallIDOf(ctx))
+		g.sources.Notify(contract.RunEvent{Guardrail: budget})
 		return ToolResult{}, false, failure.NewError(contract.Failure{Version: 1, Code: "tool-failed", Source: "tool", Outcome: "not-started", Detail: &detail})
 	}
 	// ADR-0030: at read version "2", a delegated run loads a skill only on the issuing host's skill-load
@@ -780,7 +783,7 @@ func (g *SkillGate) loadLocked(ctx context.Context, asked any) (ToolResult, bool
 			return ToolResult{}, false, err
 		}
 		if refusal != nil {
-			detail := g.refuseLoad(principal, LoadSkill, skill.Name, *refusal)
+			detail := g.refuseLoad(CallIDOf(ctx), principal, LoadSkill, skill.Name, *refusal)
 			return ToolResult{}, true, failure.NewError(contract.Failure{Version: 1, Code: "tool-failed", Source: "tool", Outcome: "not-started", Detail: &detail})
 		}
 	}

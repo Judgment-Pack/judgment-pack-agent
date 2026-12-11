@@ -375,6 +375,8 @@ type runtimeActionFixture struct {
 	observe      func() gate.RuntimeExecutionOwner
 	presentation []contract.ToolOfferRuntimeTool
 	link         *runtimeActionLink
+	// callIDs is the run's guardrail.callId setting (ADR-0031); nil leaves it unset.
+	callIDs *bool
 }
 
 func newRuntimeActionFixture(t *testing.T) *runtimeActionFixture {
@@ -440,6 +442,9 @@ func (f *runtimeActionFixture) run(t *testing.T, store runcontext.RunStore, engi
 		run.Context.Link = f.link
 	}
 	run.Context.Principal = f.principal
+	if f.callIDs != nil {
+		run.Policy = runcontext.PolicyLayer{"version": 2, "guardrail": map[string]any{"callId": *f.callIDs}}
+	}
 	run.EnrollContext = func(ctx context.Context, offer adapter.ContextOffer) error {
 		if !ack {
 			return nil

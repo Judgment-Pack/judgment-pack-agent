@@ -4,6 +4,7 @@
 // counts nothing; a resume names what it refuses; and a run resumed at its handoff starts no child outside its delegation.
 import {describe,it,expect,beforeEach,vi} from 'vitest'
 import chains from '../../contract/vectors/principal/chains.json'
+import runtimeRefusal from '../../contract/vectors/guardrail-call-id/runtime-delegation-refused.json'
 import type {Transport} from '@modelcontextprotocol/sdk/shared/transport.js'
 import type {JSONRPCMessage} from '@modelcontextprotocol/sdk/types.js'
 import {openAssistantConnection} from './session'
@@ -78,6 +79,19 @@ describe('an acting Runtime call under a delegation',()=>{
    expect(events.some(e=>e.type==='approval_requested')).toBe(false)
    expect(refused(events).map(e=>e.refusal)).toEqual([{name:'out-of-scope',reason:'source'}])
   }finally{await held.close()}
+ })
+ it('names the refused call by its id with guardrail.callId on, and carries none with it off (ADR-0031)',async()=>{
+  for(const setting of [true,false,undefined]){
+   const current=owner(),held=await runtime({owner:current,current:async()=>current}),store=new MemoryRunStore()
+   try{
+    const given={...input(held,store,principal([])),...(setting===undefined?{}:{policy:{version:2,guardrail:{callId:setting}}})} as EngineSession
+    const all=await collect(given),events=refused(all)
+    expect(held.calls).toEqual([])
+    // The engine mints the call's id: the refusal holds the model's call, and the vector's stands for it.
+    if(setting===true)expect(events.map(e=>({...JSON.parse(JSON.stringify(e)),callId:typeof (e as {callId?:string}).callId==='string'&&(e as {callId:string}).callId.length>0?runtimeRefusal.items[0]!.callId:'none'}))).toEqual(runtimeRefusal.items)
+    else{expect(events).toHaveLength(1);expect(JSON.stringify(events[0])).not.toContain('callId');expect(JSON.parse(JSON.stringify(events[0]))).toEqual({...runtimeRefusal.items[0]!,version:3,callId:undefined})}
+   }finally{await held.close()}
+  }
  })
  it('reads the port under source runtime, effect act, uncounted before it is asked',async()=>{
   const current=owner(),held=await runtime({owner:current,current:async()=>current}),store=new MemoryRunStore(),reads:AdmissionRead[]=[]

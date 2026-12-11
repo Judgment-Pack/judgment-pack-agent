@@ -1,0 +1,25 @@
+{
+  "description": "ADR-0031: with guardrail.callId on, the guardrail that refuses an update_plan call (an unknown step field, an explanation over 2000 characters, or an update the plan rules refuse) holds the id of that call (c3, the one its tool_call and tool_result carry) and is event 3. Without the option the same event is plan/update-refused.json's, without callId. Written by hand; guardrailCallId.test.ts and go/context hold the session to it.",
+  "schema": "run-event.json",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/execution/controller.ts (update_plan)",
+      "packages/harness/context/session.ts (planRefused)"
+    ]
+  },
+  "items": [
+    {
+      "version": 3,
+      "type": "guardrail",
+      "tool": "update_plan",
+      "action": "refused",
+      "reason": "plan update refused",
+      "detail": "The plan update is invalid or exceeds its bounds. The plan was left untouched.",
+      "callId": "c3"
+    }
+  ]
+}

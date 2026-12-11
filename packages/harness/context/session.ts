@@ -83,6 +83,8 @@ export type Compactor=(request:CompactorRequest,signal:AbortSignal)=>Promise<str
  * (`checkpoint.json#/$defs/approvalDecision`), the continuation input beside a request grant. A
  * decision for any other call is refused before anything runs (`stale-state`).
  */
+/** ADR-0031: the refusal of a resume under another setting of `guardrail.callId` than the run began with. */
+export const GUARDRAIL_CALL_ID_CHANGED='The run continues with another setting of guardrail.callId than it began with (guardrail-call-id-changed). Nothing was sent.'
 export interface ContextInput {/** #229: the job a resumed job wait's run continues after (resumeParked's `job`), as its record says: one fixed line and one data block in the first request. */jobContinuation?:RunJob;/** #341: the wait id of a question wait resumeParked claimed: the run continues the same response at the head the wait was parked at, a complete head included, with one fixed line and one data block of the question and the wait's resolution (questionAnswerText), read from the store. */questionContinuation?:string;/** #340, #341: set by durableSession only. */[questionAnswers]?:import('../storage/successor').QuestionAnswer[];/** ADR-0029: the delegation a delegated run acts under, supplied by the issuing host; absent, the run is undelegated and its records unchanged. */principal?:RunPrincipal;/** Explicit task-step capability opt-in; never execution authority. */taskSteps?:true;taskStepEnvelope?:import('../taskSteps').TaskStepEnvelope;usageBudget?:UsageBudgetInput;[prepareProviderDispatch]?:(kind:'model'|'agent',role:string,recovering:boolean,atomic?:true)=>Promise<void>;runStore?:DurableRunInput;[durableOwner]?:DurableBinding;acceptedDocuments?:AcceptedDocument[];currentState?:string;artifactProposals?:boolean;authorize?:(signal:AbortSignal)=>Promise<void>;checkpoint?:(state:import('../execution/state').ExecutionCheckpoint)=>Promise<void>;execution?:import('../execution/state').ExecutionCheckpoint;requestCap?:number;currentRequest?:CurrentRequest;phase?:'plan'|'work';plan?:ChatPlan;planResolver?:import('../planning/references').PlanResolver;planDrift?:import('../execution/plan').DepartureKind[];configuration?:ContextConfiguration;documents?:ContextDocument[];chat?:ChatScope;runtime?:RuntimeIdentity;memory?:boolean;objective?:string;link?:ExecutionLink;connection?:AITarget;connectionRevisions?:Readonly<Record<string,string>>;delegationReuse?:boolean;approval?:import('../execution/state').ApprovalDecision;compactor?:Compactor}
 /** How the delegation coordinator reaches a run it starts (agent#14): told the run's context once its execution is initialized, before its first request. */
 export interface ExecutionLink {attach(context:SessionContext):void;/** ADR-0006: the delegating run's source gate, which a child's gate shares the report's rows and the changed sources of. */sources?():SourceGate|undefined;/** ADR-0029: the delegating run's principal, which a child's own is narrowed from. */principal?():OpenedPrincipal|undefined}
@@ -283,7 +285,7 @@ export class SessionContext {
   const catalogue=catalogueSkills(declared.skills,this.policy,this.marker)
   this.skillCatalogue=catalogue.section
   this.cataloguedSkills=catalogue.catalogued
-  this.skills=new SkillGate(catalogue.catalogued,this.policy,{state:()=>this.execution.state,write:patch=>this.execution.mutate(patch),sources:()=>this.sources!.figures(),publishSources:()=>this.sources!.publish(),marker:()=>this.marker,agentWire,critic:()=>this.criticRunning,notify:event=>{this.notices.push(event)},principal:()=>this.principal,outsideRoute:skill=>this.turnRoute?.skillOutside(skill)??false},declared.sourceIds)
+  this.skills=new SkillGate(catalogue.catalogued,this.policy,{state:()=>this.execution.state,write:patch=>this.execution.mutate(patch),sources:()=>this.sources!.figures(),publishSources:()=>this.sources!.publish(),marker:()=>this.marker,agentWire,critic:()=>this.criticRunning,notify:event=>{this.notices.push(event)},principal:()=>this.principal,callIds:()=>this.guardrailCallIds,outsideRoute:skill=>this.turnRoute?.skillOutside(skill)??false},declared.sourceIds)
   const gate=this.skills
   this.sources?.useSkills(()=>gate.principalSkills())
   const notices:SkillNotice[]=[...declared.withheld,...catalogue.withheld,...this.skills.restore()]
@@ -308,8 +310,9 @@ export class SessionContext {
     :this.narrowed!==null?'The critic and the reformat run admit no act call; this call was not run and nothing was changed':''
   }
   const rows=this.execution.state.sources!,identities=this.execution.state.sourceIdentities!
-  this.sources=new SourceGate(declared.entries,declared.sources,this.policy,this.marker,(name,detail,reason,refusal)=>this.refuse(name,detail,reason,refusal),()=>rows,this.capabilities?.toolSchemas,parent,book,event=>this.notices.push(event),identities,()=>this.execution.mutate({sources:rows,sourceIdentities:identities}))
+  this.sources=new SourceGate(declared.entries,declared.sources,this.policy,this.marker,(name,detail,reason,refusal,callId)=>this.refuse(name,detail,reason,refusal,callId),()=>rows,this.capabilities?.toolSchemas,parent,book,event=>this.notices.push(event),identities,()=>this.execution.mutate({sources:rows,sourceIdentities:identities}))
   this.sources.usePrincipal(this.principal)
+  this.sources.useCallIds(this.guardrailCallIds)
   this.catalogue=catalogue
   for(const held of declared.withheld)this.notices.push({type:'guardrail',tool:held.tool,action:'refused',detail:held.detail})
   this.execution.loadedSchemas=()=>this.sources?.loadedSection()??''
@@ -474,10 +477,10 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * guardrail `review refused`.
   */
  reviewTool():import('../engine').HostTool{
-  return {name:REQUEST_REVIEW,taxonomy:{operation:'own-state',effect:'pure'},description:REQUEST_REVIEW_DESCRIPTION,inputSchema:structuredClone(REQUEST_REVIEW_SCHEMA),effect:'plan',execute:async args=>{
+  return {name:REQUEST_REVIEW,taxonomy:{operation:'own-state',effect:'pure'},description:REQUEST_REVIEW_DESCRIPTION,inputSchema:structuredClone(REQUEST_REVIEW_SCHEMA),effect:'plan',execute:async (args,_signal,callId)=>{
    if(args.reason!==undefined&&typeof args.reason!=='string')throw authoredFailure('invalid-tool-input',`${REQUEST_REVIEW} takes one optional reason, a string; nothing was recorded.`,'tool')
    const refused=this.review.ask(this.narrowed===null)
-   if(refused!==null){this.notices.push({type:'guardrail',tool:REQUEST_REVIEW,action:'refused',detail:refused,reason:'review refused'});throw new AIFailureError({version:1,code:'tool-failed',source:'tool',outcome:'not-started',detail:refused})}
+   if(refused!==null){this.notices.push({type:'guardrail',tool:REQUEST_REVIEW,action:'refused',detail:refused,reason:'review refused',...this.callIdOf(callId)});throw new AIFailureError({version:1,code:'tool-failed',source:'tool',outcome:'not-started',detail:refused})}
    return answer({asked:true,note:REVIEW_TAKEN})
   }}
  }
@@ -528,9 +531,12 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * A refusal the boundary makes itself: the guardrail event, put on the stream
   * before the call's result, and the failure the model reads.
   */
- refuse(name:string,detail:string,reason?:'approval refused'|'approval pending'|'approval stale'|'identity changed'|'approval downgraded'|'skill withheld'|'skill budget'|'review refused'|'subagent refused'|'subagent withheld'|'memory refused'|'edit refused'|'failover refused'|'delegation refused',refusal?:PrincipalRefusal):GateViolation{
+ /** ADR-0031: where the host turned `guardrail.callId` on, a guardrail that refuses one call holds that call's id. */
+ get guardrailCallIds():boolean{return this.resolvedPolicy['guardrail.callId']?.value===true}
+ callIdOf(callId:string|undefined):{callId?:string}{return this.guardrailCallIds&&callId!==undefined&&callId!==''&&callId.length<=256?{callId}:{}}
+ refuse(name:string,detail:string,reason?:'approval refused'|'approval pending'|'approval stale'|'identity changed'|'approval downgraded'|'skill withheld'|'skill budget'|'review refused'|'subagent refused'|'subagent withheld'|'memory refused'|'edit refused'|'failover refused'|'delegation refused',refusal?:PrincipalRefusal,callId?:string):GateViolation{
   // ADR-0029: a delegation refusal names its refusal and the run's actor and subject, never a credential.
-  this.notices.push({type:'guardrail',tool:name,action:'refused',detail,...(reason===undefined?{}:{reason}),...(reason==='delegation refused'&&refusal!==undefined?{refusal:{...refusal},...(this.principal?{principal:structuredClone(this.principal.record)}:{})}:{})})
+  this.notices.push({type:'guardrail',tool:name,action:'refused',detail,...(reason===undefined?{}:{reason}),...this.callIdOf(callId),...(reason==='delegation refused'&&refusal!==undefined?{refusal:{...refusal},...(this.principal?{principal:structuredClone(this.principal.record)}:{})}:{})})
   return new GateViolation(name,detail)
  }
  /**
@@ -544,8 +550,8 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
  private claimApproval(){if(this.approvalPreparing)return false;this.approvalPreparing=true;return true}
  private releaseApproval(){this.approvalPreparing=false}
  claimApprovalPause?:(callId?:string)=>boolean
- beginApproval(name:string):()=>void {
-  if(this.execution.state.approval?.state==='asked'||!this.claimApproval())throw this.refuse(name,'One act call already waits for approval. Nothing was sent.','approval pending')
+ beginApproval(name:string,callId?:string):()=>void {
+  if(this.execution.state.approval?.state==='asked'||!this.claimApproval())throw this.refuse(name,'One act call already waits for approval. Nothing was sent.','approval pending',undefined,callId)
   return ()=>this.releaseApproval()
  }
  async approval(name:string,args:Record<string,unknown>,callId?:string):Promise<Extract<AssistantEvent,{type:'approval_requested'}>|undefined>{
@@ -611,11 +617,11 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * engine calls it before its own handling of a host tool (a question, a
   * delegation, `propose_pack`), so no engine path reaches past it.
   */
- admit(name:string,kind:'runtime'|'host',args:Record<string,unknown>={}){
-  if(this.execution.state.planState?.pending)throw this.refuse(name,'PlanApprovalRequired: this run waits for its plan decision.','approval pending')
+ admit(name:string,kind:'runtime'|'host',args:Record<string,unknown>={},callId?:string){
+  if(this.execution.state.planState?.pending)throw this.refuse(name,'PlanApprovalRequired: this run waits for its plan decision.','approval pending',undefined,callId)
   if(!this.execution.approvalAsked)this.turnRoute?.require(name,args)
   if(isEdit(name)&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuseUnoffered(name,args)
-  if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'Only the author may propose memory.','memory refused')
+  if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'Only the author may propose memory.','memory refused',undefined,callId)
   // agent#430: a history reader the host left out of the author's offer is refused with that reason, and never runs: as a host
   // call, and as the unoffered call an engine puts through the runtime's boundary.
   if(this.historyLeftOut(name))throw this.refuse(name,leftOutRefusal(name))
@@ -994,6 +1000,8 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  // run that was not delegated, or one that is no longer, is refused (principal-changed).
  const saved=context.execution.state.principal,restoring=session.context?.execution!==undefined
  if(restoring&&principalsChanged(saved,principal?.record))throw authoredFailure('stale-state',PRINCIPAL_CHANGED,'context')
+ // ADR-0031: a resume keeps the run's setting of a guardrail's call id: another is refused (guardrail-call-id-changed).
+ if(restoring&&(context.execution.state.policy?.['guardrail.callId']?.value===true)!==context.guardrailCallIds)throw authoredFailure('stale-state',GUARDRAIL_CALL_ID_CHANGED,'context')
  if(principal)context.execution.mutate({principal:structuredClone(principal.record)})
  const persistence=session.context?.[durableOwner]
  const legacyID=legacyCheckpointIdentity(session.context?.checkpoint)
@@ -1052,6 +1060,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  context.execution.useConnection(context.provider('author').connection,'author',(()=>{const b=context.connection('author')!;return 'model'in b?b.model.model:b.agent.model})())
  context.carryMarker()
  context.drafts=new Drafts(context.ledger,context.policy,()=>context.execution.state,event=>context.memoryNotice(event),()=>!context.criticRunning&&!session.context?.objective&&!session.childDefinition&&session.context?.phase!=='plan',async(text,signal)=>{context.admit('validate','runtime');signal.throwIfAborted();if(!session.tools.some(t=>t.name==='validate'))throw new Error('Runtime validate is not offered.');return session.callTool('validate',{content:text})},()=>context.marker,(value,where)=>context.output.value(value,where),session.signal,(where,pattern)=>context.output.refuse(where,pattern),patch=>context.execution.mutate(patch))
+ context.drafts.callIdOf=callId=>context.callIdOf(callId)
  await context.drafts.open(session.context?.objective||session.childDefinition?[]:session.context?.acceptedDocuments)
  context.execution.loadedDrafts=()=>context.drafts.section()
  let offeredCatalogue=false
@@ -1091,10 +1100,10 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  const own=new Set(session.hostTools.filter(tool=>readingTool(tool)).map(tool=>tool.name))
  // ADR-0029: a host's tool with no source is not matched against the scope, which names sources, and is still refused under a delegation that no longer stands. A question or a delegation is the package's own interaction, not the host's dispatch.
  const sourceless=new Set(session.hostTools.filter(tool=>tool.source===undefined&&tool.interaction===undefined).map(tool=>tool.name))
- const stands=async(tool:HostTool,signal:AbortSignal)=>{
+ const stands=async(tool:HostTool,signal:AbortSignal,callId?:string)=>{
   if(!context.principal||!sourceless.has(tool.name))return
   const refusal=await admitStanding(context.principal,tool.name,tool.taxonomy?.effect,signal,async()=>await context.sources?.principalSkills()??[])
-  if(refusal)throw context.refuse(tool.name,refusalDetail(tool.name,refusal),'delegation refused',refusal)
+  if(refusal)throw context.refuse(tool.name,refusalDetail(tool.name,refusal),'delegation refused',refusal,callId)
  }
  // ADR-0006: load_tool beside the ledger's tools where the tools with a source are a catalogue; each call
  // of a tool with a source is held by the source gate before the host's execute (SourceGate.call).
@@ -1122,7 +1131,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   return binding.writer.invoke(scopeFor(binding,context.storageRole),'host',identity,tool.name,canonicalJSON(args),durableReadingTool(tool),invoke,hostSucceeded,result=>tool.artifacts?.(result,args)??[],signal,undefined,undefined,undefined,admission?result=>admission.admit(result):undefined,durableReadingTool(tool)||exactlyHeld(args),job?.kind==='start'?{mint:job.mint,bind:id=>{started=id}}:undefined,cancelDispatch)
  }
  // update_plan publishes its exact guarded checkpoint/event before answering the call.
- context.execution.planRefused=()=>context.memoryNotice({type:'guardrail',tool:'update_plan',action:'refused',reason:'plan update refused',detail:'The plan update is invalid or exceeds its bounds. The plan was left untouched.'})
+ context.execution.planRefused=callId=>context.memoryNotice({type:'guardrail',tool:'update_plan',action:'refused',reason:'plan update refused',detail:'The plan update is invalid or exceeds its bounds. The plan was left untouched.',...context.callIdOf(callId)})
  const taskBinding=session.context?.[durableOwner]
  try{
  if(session.context?.taskSteps===true||taskBinding&&!taskBinding.root&&taskBinding.writer.hasTaskSteps){
@@ -1170,7 +1179,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  context.execution.planLeftOut=context.leftOut.has('plan')
  context.execution.budgetLeftOut=context.leftOut.has('budget')
  context.review.leftOut=context.leftOut.has('review')
- const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,detail=>context.refuse(REMEMBER,detail,'memory refused'),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));await session.context?.authorize?.(signal);await stands(tool,signal);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>executeHost(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
+ const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,(detail,callId)=>context.refuse(REMEMBER,detail,'memory refused',undefined,callId),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args,callId);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>executeHost(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
  const routePolicy=routingPolicyFromMembers(context.resolvedPolicy)
  if(routePolicy&&!session.childDefinition&&!session.context?.objective)context.turnRoute=new TurnRouteOwner(context,session,routePolicy,hostTools)
  // ADR-0008: the act call the person approved runs through the host's own execute, as every call of it would.

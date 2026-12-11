@@ -337,11 +337,16 @@ func (s *CriticSwitch) Ask(authorPhase bool) string {
 
 // Refuse is the guardrail a refused ask earns, put on the stream before the call's result, and the
 // failure the model reads: tool-failed, not-started.
-func (s *CriticSwitch) Refuse(detail string) error {
+func (s *CriticSwitch) Refuse(detail string) error { return s.refuseCall("", detail) }
+
+// refuseCall is Refuse for the call callID names, which a guardrail carries where the host turned that on (ADR-0031).
+func (s *CriticSwitch) refuseCall(callID, detail string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	reason := "review refused"
-	s.notices = append(s.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: RequestReview, Action: "refused", Detail: detail, Reason: &reason}})
+	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: RequestReview, Action: "refused", Detail: detail, Reason: &reason}
+	GuardrailCallIDsOf(s.settings.ResolvedPolicy).stamp(notice, callID)
+	s.notices = append(s.notices, contract.RunEvent{Guardrail: notice})
 	return failure.NewError(contract.Failure{Version: 1, Code: "tool-failed", Source: "tool", Outcome: "not-started", Detail: &detail})
 }
 
@@ -411,7 +416,7 @@ func ValidCriticRecord(record *contract.CheckpointCritic) bool {
 // whether the run is in the author's phase when the call is made.
 func (s *CriticSwitch) ReviewHost(authorPhase func() bool) HostTool {
 	return HostTool{Name: RequestReview, Taxonomy: &ToolTaxonomy{Operation: "own-state", Effect: "pure"}, Effect: "plan", Description: RequestReviewDescription, InputSchema: json.RawMessage(RequestReviewSchema),
-		Execute: func(_ context.Context, args json.RawMessage) (ToolResult, error) {
+		Execute: func(ctx context.Context, args json.RawMessage) (ToolResult, error) {
 			var asked map[string]json.RawMessage
 			if err := json.Unmarshal(nonEmptyArgs(args), &asked); err != nil {
 				return ToolResult{}, failure.ToolInput(RequestReview + " takes one optional reason, a string; nothing was recorded.")
@@ -423,7 +428,7 @@ func (s *CriticSwitch) ReviewHost(authorPhase func() bool) HostTool {
 				}
 			}
 			if refused := s.Ask(authorPhase()); refused != "" {
-				return ToolResult{}, s.Refuse(refused)
+				return ToolResult{}, s.refuseCall(CallIDOf(ctx), refused)
 			}
 			value, _ := ParseJSON([]byte(`{"asked":true,"note":` + QuoteJSON(ReviewTaken) + `}`))
 			return Answer(value), nil

@@ -59,7 +59,7 @@ export class ExecutionController {
  private planQueue:Promise<unknown>=Promise.resolve()
  private serialPlan<T>(run:()=>Promise<T>):Promise<T>{const task=this.planQueue.then(run);this.planQueue=task.catch(()=>{});return task}
  taskProfiles?:()=>import('../subagents').SubagentRecord[]
- planRefused?:()=>void
+ planRefused?:(callId?:string)=>void
  proof?:()=>import('./planActions').PlanProof|undefined
  /** #229: fresh job records for the next proof, where the host offers job tools. */
  refreshProof?:(signal:AbortSignal)=>Promise<void>
@@ -386,15 +386,15 @@ export class ExecutionController {
   }
  }
  tool():HostTool {
-  return {name:'update_plan',taxonomy:{operation:'own-state',effect:'pure'},effect:'plan',description:'Track this task’s execution progress. Use for multi-stage work, not simple answers. This does not approve a plan, increase limits, save artifacts or prove success. Refer to current steps by their package id; omit id only for a new step. Keep completed steps and explain material changes. At most one step is in progress.',inputSchema:{type:'object',properties:{explanation:{type:'string',maxLength:2000},plan:{type:'array',minItems:1,maxItems:20,items:{type:'object',properties:{id:{type:'string',pattern:'^step-[1-9][0-9]{0,15}$'},step:{type:'string',maxLength:1000},status:{type:'string',enum:['pending','in_progress','completed','not-needed']},detail:{type:'string',maxLength:1500},...(this.session.context?.taskSteps===true?{dependsOn:{type:'array',maxItems:19,uniqueItems:true,items:{type:'string',pattern:'^step-[1-9][0-9]{0,15}$'}},budget:{type:'object',properties:{requests:{type:'integer',minimum:1,maximum:100}},required:['requests'],additionalProperties:false},...((this.taskProfiles?.().length??0)>0?{delegation:{enum:this.taskProfiles!()}}:{})}:{})},required:['step','status'],additionalProperties:false}}},required:['explanation','plan'],additionalProperties:false},execute:async(args,signal)=>this.serialPlan(async()=>{
+  return {name:'update_plan',taxonomy:{operation:'own-state',effect:'pure'},effect:'plan',description:'Track this task’s execution progress. Use for multi-stage work, not simple answers. This does not approve a plan, increase limits, save artifacts or prove success. Refer to current steps by their package id; omit id only for a new step. Keep completed steps and explain material changes. At most one step is in progress.',inputSchema:{type:'object',properties:{explanation:{type:'string',maxLength:2000},plan:{type:'array',minItems:1,maxItems:20,items:{type:'object',properties:{id:{type:'string',pattern:'^step-[1-9][0-9]{0,15}$'},step:{type:'string',maxLength:1000},status:{type:'string',enum:['pending','in_progress','completed','not-needed']},detail:{type:'string',maxLength:1500},...(this.session.context?.taskSteps===true?{dependsOn:{type:'array',maxItems:19,uniqueItems:true,items:{type:'string',pattern:'^step-[1-9][0-9]{0,15}$'}},budget:{type:'object',properties:{requests:{type:'integer',minimum:1,maximum:100}},required:['requests'],additionalProperties:false},...((this.taskProfiles?.().length??0)>0?{delegation:{enum:this.taskProfiles!()}}:{})}:{})},required:['step','status'],additionalProperties:false}}},required:['explanation','plan'],additionalProperties:false},execute:async(args,signal,callId)=>this.serialPlan(async()=>{
    signal.throwIfAborted()
    if(this.state.planState?.pending)throw toolInputFailure('PlanApprovalRequired: this run waits for its plan decision.')
-   if(Array.isArray(args.plan)&&args.plan.some(s=>s&&typeof s==='object'&&Object.keys(s).some(k=>!(this.session.context?.taskSteps===true?['id','step','status','detail','dependsOn','budget','delegation']:['id','step','status','detail']).includes(k)))){this.planRefused?.();throw toolInputFailure('PlanIdentityInvalid: package-owned task fields cannot be supplied.')}
-   if(Object.keys(args).some(k=>!["explanation","plan"].includes(k))||!validPlanInput(args.plan,this.session.context?.taskSteps===true)||typeof args.explanation!=='string'||args.explanation.length>2000){this.planRefused?.();throw toolInputFailure('Provide one to twenty task steps, at most one in progress, and a short explanation.')}
+   if(Array.isArray(args.plan)&&args.plan.some(s=>s&&typeof s==='object'&&Object.keys(s).some(k=>!(this.session.context?.taskSteps===true?['id','step','status','detail','dependsOn','budget','delegation']:['id','step','status','detail']).includes(k)))){this.planRefused?.(callId);throw toolInputFailure('PlanIdentityInvalid: package-owned task fields cannot be supplied.')}
+   if(Object.keys(args).some(k=>!["explanation","plan"].includes(k))||!validPlanInput(args.plan,this.session.context?.taskSteps===true)||typeof args.explanation!=='string'||args.explanation.length>2000){this.planRefused?.(callId);throw toolInputFailure('Provide one to twenty task steps, at most one in progress, and a short explanation.')}
    let next:ReturnType<typeof revisePlan>
-   try{next=revisePlan(identifyPlan(this.state.plan,this.state.planState),args.plan,args.explanation)}catch(error){this.planRefused?.();throw error}
+   try{next=revisePlan(identifyPlan(this.state.plan,this.state.planState),args.plan,args.explanation)}catch(error){this.planRefused?.(callId);throw error}
    const event:Extract<AssistantEvent,{type:'plan_revised'}>={type:'plan_revised',execution:this.state.id,...next.planState.history.at(-1)!}
-   await this.applyPlan(next,args.explanation,event)
+   await this.applyPlan(next,args.explanation,event,callId)
    return answer({status:this.state.planState?.pending?'approval-required':'progress-recorded',plan:this.state.plan,planRevision:this.state.planState!.revision,planSequence:this.state.planState!.sequence,...(this.state.unit==='model-requests'?{remaining:this.remaining}:{budget:'provider-managed'}),permissionsUnchanged:true})
   })}
  }
@@ -404,7 +404,7 @@ export class ExecutionController {
   const asked=this.state.approval
   if(asked?.state==='asked')return {type:'approval_requested',callId:asked.callId,name:asked.name,tool:asked.tool,source:structuredClone(asked.source),args:structuredClone(asked.args),...(asked.runtime?{runtime:structuredClone(asked.runtime)}:{}),...(asked.request===undefined?{}:{request:asked.request})}
  }
- private async applyPlan(next:ReturnType<typeof identifyPlan>,explanation:string,event:PlanEvent){
+ private async applyPlan(next:ReturnType<typeof identifyPlan>,explanation:string,event:PlanEvent,callId?:string){
   const before={plan:structuredClone(this.state.plan),planState:structuredClone(this.state.planState),explanation:this.state.explanation,status:this.state.status}
   try{
   const changes=changedDepartures(identifyPlan(this.state.plan,this.state.planState),next,explanation)
@@ -421,7 +421,7 @@ export class ExecutionController {
   this.mutate({...next,explanation})
   if(changes.length)await this.publishPlan?.(this.snapshot(),{type:'plan_departed',execution:this.state.id,revision:next.planState.revision,acceptedRevision:next.planState.accepted!.revision,explanation,departures:changes})
   await this.publishPlan?.(this.snapshot(),event)
-  }catch(error){this.mutate(before);this.planRefused?.();throw error}
+  }catch(error){this.mutate(before);this.planRefused?.(callId);throw error}
  }
  completionTool():HostTool{return {name:'complete_plan_step',taxonomy:{operation:'own-state',effect:'pure'},effect:'plan',description:'Close only the current active step with acknowledged execution evidence, or as not-needed with a reason. Pass its exact id and current planRevision.',inputSchema:{type:'object',properties:{id:{type:'string',maxLength:100},expectedRevision:{type:'string',pattern:'^sha256:[a-f0-9]{64}$'},outcome:{enum:['completed','not-needed']},reason:{type:'string',minLength:1,maxLength:1500},evidence:{type:'object',properties:{...(this.session.context?.taskSteps===true?{child:{type:'object',properties:{task:{type:'string',maxLength:100},checkpointDigest:{type:'string',pattern:'^sha256:[a-f0-9]{64}$'},resultDigest:{type:'string',pattern:'^sha256:[a-f0-9]{64}$'},eventDigest:{type:'string',pattern:'^sha256:[a-f0-9]{64}$'},commitId:{type:'string',maxLength:100}},required:['task','checkpointDigest','resultDigest','eventDigest','commitId'],additionalProperties:false}}:{}),operations:{type:'array',maxItems:20,items:{type:'string',maxLength:256}},artifacts:{type:'array',maxItems:20,items:{type:'object',properties:{kind:{enum:['artifact','dialect']},id:{type:'string',maxLength:256},digest:{type:'string',pattern:'^sha256:[a-f0-9]{64}$'}},required:['kind','id','digest'],additionalProperties:false}}},required:['operations','artifacts'],additionalProperties:false}},required:['id','expectedRevision','outcome'],additionalProperties:false,oneOf:[{"properties":{"outcome":{"const":"completed"}},"required":["evidence"],"not":{"required":["reason"]}},{"properties":{"outcome":{"const":"not-needed"}},"required":["reason"],"not":{"required":["evidence"]}}]},execute:async(args,signal)=>this.serialPlan(async()=>{
   signal.throwIfAborted()

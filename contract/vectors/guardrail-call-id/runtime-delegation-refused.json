@@ -1,0 +1,51 @@
+{
+  "description": "ADR-0031: with guardrail.callId on, the guardrail that refuses an acting Runtime call to a delegation that does not name the Runtime source holds the id of that call (call_1, the one the model's call carries) and is event 3. Without the option the same event is the one the earlier release wrote, without callId. Written by hand; principalPaths.test.ts and go/adapter/principaltests hold both engines to it.",
+  "schema": "run-event.json",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/context/runtimeActions.ts (delegated)"
+    ]
+  },
+  "items": [
+    {
+      "version": 3,
+      "type": "guardrail",
+      "tool": "experimental_evaluate",
+      "action": "refused",
+      "detail": "experimental_evaluate was not run: the delegation this run acts under does not admit it (out-of-scope (source)). Nothing was changed. Do not retry it; say what could not be done.",
+      "reason": "delegation refused",
+      "refusal": {
+        "name": "out-of-scope",
+        "reason": "source"
+      },
+      "principal": {
+        "actor": {
+          "agent": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "host": "desk",
+          "software": {
+            "package": "@judgment-pack/harness",
+            "version": "0.13.0"
+          }
+        },
+        "subject": {
+          "kind": "person",
+          "issuer": "https://login.example.com/",
+          "subject": "approver@example.com"
+        },
+        "delegation": {
+          "id": "33333333333333333333333333333333",
+          "digest": "sha256:68cd7810dd91634757d2376deaab93a7425f03cb4c2759745c8b61948ed6ca4a"
+        },
+        "chain": [
+          "sha256:68cd7810dd91634757d2376deaab93a7425f03cb4c2759745c8b61948ed6ca4a"
+        ],
+        "rootActor": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+      },
+      "callId": "call_1"
+    }
+  ]
+}

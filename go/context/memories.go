@@ -322,9 +322,11 @@ func (g *MemoryGate) RecordRecall(recall MemoryRecall) error {
 func (c *SessionContext) MemoryAdmitted() bool {
 	return c.objective == "" && c.session.ChildDefinition == nil && !c.CriticReading && !c.Reformatting
 }
-func (g *MemoryGate) refuse(detail string) error {
+func (g *MemoryGate) refuse(callID, detail string) error {
 	reason := "memory refused"
-	g.notices = append(g.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: Remember, Action: "refused", Detail: detail, Reason: &reason}})
+	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: Remember, Action: "refused", Detail: detail, Reason: &reason}
+	g.session.GuardrailCallIDs().stamp(notice, callID)
+	g.notices = append(g.notices, contract.RunEvent{Guardrail: notice})
 	return failure.ToolInput(detail)
 }
 func (c *SessionContext) RefuseMemory() string {
@@ -335,7 +337,7 @@ func (c *SessionContext) RefuseMemory() string {
 	if c.familyLeftOut(FamilyRemember) {
 		detail = LeftOutRefusal(Remember)
 	}
-	_ = g.refuse(detail)
+	_ = g.refuse("", detail)
 	return detail
 }
 func (g *MemoryGate) Tool() HostTool {
@@ -343,14 +345,14 @@ func (g *MemoryGate) Tool() HostTool {
 		g.mu.Lock()
 		defer func() { g.session.Execution.MutateCheckpoint(CheckpointPatch{"Memories": &g.book}); g.mu.Unlock() }()
 		if !g.session.MemoryAdmitted() {
-			return ToolResult{}, g.refuse("Only the author may propose memory.")
+			return ToolResult{}, g.refuse(CallIDOf(ctx), "Only the author may propose memory.")
 		}
 		args, err := ParseJSON(raw)
 		if err != nil || !isObject(args) || !hasOnly(args, "kind", "text") || !memoryKind(args.Get("kind").Str()) || !args.Get("text").IsString() || args.Get("text").Str() == "" || len(args.Get("text").Str()) > g.session.Policy.MemoryProposalBytes {
-			return ToolResult{}, g.refuse("Memory proposal has an invalid kind, text or byte bound.")
+			return ToolResult{}, g.refuse(CallIDOf(ctx), "Memory proposal has an invalid kind, text or byte bound.")
 		}
 		if len(g.book.Proposed) >= g.session.Policy.MemoryProposalsPerRun {
-			return ToolResult{}, g.refuse("Memory proposals exceed memoryProposalsPerRun.")
+			return ToolResult{}, g.refuse(CallIDOf(ctx), "Memory proposals exceed memoryProposalsPerRun.")
 		}
 		m := contract.Memory{ID: DataMarker(), Kind: args.Get("kind").Str(), Text: args.Get("text").Str(), Source: contract.MemorySource{Run: g.session.Execution.State().ID, ProposedBy: "model"}, Scope: "project", Digest: "sha256:" + ContextDigest(args.Get("text").Str()), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), State: "proposed"}
 		g.book.Proposed = append(g.book.Proposed, m)

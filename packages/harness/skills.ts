@@ -377,6 +377,8 @@ export interface SkillRun {
   critic?: () => boolean
   /** An event for the stream, between the call and its result. */
   notify: (event: AssistantEvent) => void
+  /** ADR-0031: whether a guardrail that refuses one call holds the call's id. */
+  callIds?: () => boolean
   /** ADR-0030: the run's principal; at read version "2" each load is read through its skill-load port first. */
   principal?: () => OpenedPrincipal | undefined
   /** #447: a load of this skill is outside the turn's route-scoped catalogue (skillScope `route`): a tool error, the route kept. */
@@ -463,10 +465,10 @@ export class SkillGate {
     })
   }
 
-  private refuseLoad(principal: OpenedPrincipal, skill: Skill, refusal: PrincipalRefusal, tool: string = LOAD_SKILL): AIFailureError {
+  private refuseLoad(principal: OpenedPrincipal, skill: Skill, refusal: PrincipalRefusal, tool: string = LOAD_SKILL, callId?: string): AIFailureError {
     const named = refusal.name + (refusal.reason ? ` (${refusal.reason})` : '')
     const detail = `The skill ${skill.name} was not loaded: the delegation this run acts under does not admit it (${named}). Nothing was loaded. Do not retry it; use the skills already loaded.`
-    this.run.notify({ type: 'guardrail', tool, action: 'refused', detail, reason: 'delegation refused', refusal: { ...refusal }, principal: structuredClone(principal.record) })
+    this.run.notify({ type: 'guardrail', tool, action: 'refused', detail, reason: 'delegation refused', refusal: { ...refusal }, principal: structuredClone(principal.record), ...this.callIdOf(callId) })
     const failure = new AIFailureError({ version: 1, code: 'tool-failed', source: 'tool', outcome: 'not-started', detail })
     this.refusals.add(failure)
     return failure
@@ -544,7 +546,7 @@ export class SkillGate {
       effect: 'plan',
       description: LOAD_SKILL_DESCRIPTION,
       inputSchema: LOAD_SKILL_SCHEMA,
-      execute: async (args) => this.locked(() => this.load(args.name))
+      execute: async (args, _signal, callId) => this.locked(() => this.load(args.name, callId))
     }
   }
 
@@ -559,7 +561,11 @@ export class SkillGate {
     }
   }
 
-  private async load(name: unknown): Promise<McpToolResult> {
+  /** ADR-0031: the call id a guardrail about the call `callId` names carries, where the host turned that on. */
+  private callIdOf(callId: string | undefined): { callId?: string } {
+    return this.run.callIds?.() === true && callId !== undefined && callId !== '' && callId.length <= 256 ? { callId } : {}
+  }
+  private async load(name: unknown, callId?: string): Promise<McpToolResult> {
     const skill = typeof name === 'string' ? this.byName.get(name) : undefined
     if (skill === undefined) throw toolInputFailure(`${LOAD_SKILL} loads a catalogued skill, and ${JSON.stringify(String(name).slice(0, 64))} is not one; nothing was loaded.`)
     // #447: under skillScope `route`, a skill the route does not list is refused as a tool error, before any budget claim or delegation read; a route's own preload is never outside it.
@@ -575,7 +581,7 @@ export class SkillGate {
     const limit = this.bounds.skillsPerRun
     if (this.loads() >= limit) {
       const detail = `This response has loaded skills ${limit} time${limit === 1 ? '' : 's'}, the most one response may (skillsPerRun); ${skill.name} was not loaded. Use the skills already loaded.`
-      this.run.notify({ type: 'guardrail', tool: LOAD_SKILL, action: 'refused', detail, reason: 'skill budget' })
+      this.run.notify({ type: 'guardrail', tool: LOAD_SKILL, action: 'refused', detail, reason: 'skill budget', ...this.callIdOf(callId) })
       throw new AIFailureError({ version: 1, code: 'tool-failed', source: 'tool', outcome: 'not-started', detail })
     }
     const rows = this.run.sources?.() ?? this.run.state().sources ?? []
@@ -586,7 +592,7 @@ export class SkillGate {
     const principal = this.run.principal?.()
     if (principal?.readVersion === '2') {
       const refusal = await admitSkillLoad(principal, { id: skill.id, digest: skill.digest }, this.refs())
-      if (refusal !== undefined) throw this.refuseLoad(principal, skill, refusal)
+      if (refusal !== undefined) throw this.refuseLoad(principal, skill, refusal, LOAD_SKILL, callId)
     }
     this.loaded.push(skill)
     this.write([...(this.run.state().skills ?? []), { id: skill.id, digest: skill.digest, bytes: skill.bytes, loadedAt: new Date().toISOString() }])
