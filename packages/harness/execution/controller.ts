@@ -28,6 +28,8 @@ export interface ToolAllowance {used:number;limit:number;scope:'response'|'task'
 
 export class ExecutionController {
  readonly progress=new ExecutionProgressTracker()
+ /** agent#448: the admitted host tools that declare chatRetain false; the session context gives its own set once it admits them. */
+ unkeptInChat:ReadonlySet<string>=new Set()
  private checkpoint=new CheckpointMutation()
  get state():ExecutionCheckpoint{return this.checkpoint.read()}
  get revision(){return this.checkpoint.revision}
@@ -282,7 +284,7 @@ export class ExecutionController {
   for(const operation of this.state.operations){
    const document={id:'operation-'+operation.id,kind:'history' as const,label:operation.name+' · '+operation.status,value:operation}
    // agent#448: the operation carries its tool's result whole; a tool that declares chatRetain false has it retained for this run only, as its result is.
-   const entry=await((this.session.hostTools??[]).some(tool=>tool.name===operation.name&&!keptInChat(tool.contextPolicy))?this.ledger.retainPrivate(document):this.ledger.retain(document))
+   const entry=await(this.unkeptInChat.has(operation.name)?this.ledger.retainPrivate(document):this.ledger.retain(document))
    rows.push({name:operation.name,status:operation.status,id:entry.id,paths:{arguments:'/args',result:'/result'}})
   }
   this.restoredResults=rows.slice(-8)
