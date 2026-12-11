@@ -854,7 +854,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "pattern": "^[^\\u0000-\\u001f]+$"
+          "pattern": "^[^\\u0000-\\u001f]+$",
+          "description": "A tier of the routing policy's tiers: one to 100 UTF-16 code units, no control character. maxLength counts code points, so a text of astral characters (two UTF-16 code units each) can pass it and still be refused by the readers, which count UTF-16 units."
         },
         "skills": {
           "type": "array",

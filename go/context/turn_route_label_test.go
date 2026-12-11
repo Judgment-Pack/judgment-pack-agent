@@ -293,3 +293,26 @@ func TestRouteClassifierCaps(t *testing.T) {
 		}
 	}
 }
+
+// #433: a route selection's tier is one to 100 UTF-16 code units. The schema's maxLength counts code points, so a
+// text of astral characters can pass it and be refused here; TypeScript reads the same cases (turnRouteLabels.test.ts).
+func TestRouteSelectionTierBoundIsInUTF16Units(t *testing.T) {
+	var v struct {
+		Accept []RouteSelection `json:"accept"`
+		Refuse []RouteSelection `json:"refuse"`
+	}
+	readRouteFixture(t, "tier-bound.json", &v)
+	if len(v.Accept) == 0 || len(v.Refuse) == 0 {
+		t.Fatal("fixture has no cases")
+	}
+	for i, s := range v.Accept {
+		if !ValidRouteSelection(s) {
+			t.Errorf("accept %d (%d units) refused", i, U16Length(*s.Tier))
+		}
+	}
+	for i, s := range v.Refuse {
+		if ValidRouteSelection(s) {
+			t.Errorf("refuse %d (%d units) accepted", i, U16Length(*s.Tier))
+		}
+	}
+}
