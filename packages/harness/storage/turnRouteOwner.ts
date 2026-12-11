@@ -144,11 +144,13 @@ export class TurnRouteOwner {
   const tools=[{name:'choose_turn_route',description:'Choose one declared route label.',schema:{type:'object',properties:{label:{type:'string',enum:labels}},required:['label'],additionalProperties:false}}]
   const opening=await context.opening(this.session.prompt,instructions,tools,this.session.context?.currentRequest)
   const record:RouteClassifierRecord={binding:identity,promptDigest:routeDigest('not-dispatched'),status:'refused'}
+  let dispatched=false
   try{
    // #452: the setup is inside the try, as Go's Generate holds it: a family that throws on the classifier's reasoning value leaves the turn on its default route and does not fail the run.
    const slot=openThinking({...values,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})
    const encoded=encodeRequest({family:values.model.family,model:values.model.model,system:{head:instructions},messages:[humanText(opening)],tools,oneCallPerTurn:true,placement:'trailing-user',tier:slot.members(),maxOutputTokens:c.maxOutputTokens,reasoningField:values.capabilities.streamingQuirks.reasoningField,wholeAnswer:true,images:{count:0,bytes:0}})
    record.promptDigest=routeDigest(encoded.body)
+   dispatched=true
    const response=await withAbort(()=>values.model.call(encoded.suffix,{method:'POST',body:encoded.body,headers:encoded.headers,signal}),signal)
    const last=context.execution.state.prompts?.at(-1);if(last)record.promptDigest=`sha256:${last.sha256}`
    if(!response.ok){context.execution.recordCompletion(modelCompletion('error',{}),'work');return record}
@@ -164,7 +166,8 @@ export class TurnRouteOwner {
   }catch(error){
    // A selection fallback never bypasses original-writer uncertainty or cancellation.
    const binding=this.session.context?.[durableOwner];if(signal.aborted||this.session.signal.aborted||binding?.writer.failed||context.execution.state.usageBudget?.entries.some(r=>r.state==='unknown'))throw error
-   record.status=signal.aborted?'timeout':'refused';return record
+   // A setup the family cannot encode is the classifier's configuration, as Go's Generate maps it: unsupported, never sent.
+   record.status=signal.aborted?'timeout':dispatched?'refused':'unsupported';return record
   }
  }
 }

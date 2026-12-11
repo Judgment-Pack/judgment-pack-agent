@@ -26,6 +26,6 @@ describe('the classifier setup is inside the try',()=>{
   expect(events.filter(e=>e.type==='error')).toEqual([])
   expect(bodies).toHaveLength(1);expect(bodies[0]).not.toContain('choose_turn_route')
   const cp=JSON.parse(new TextDecoder().decode((await store.load(`setup-${family}`))!.checkpoint!))
-  expect(cp.turnRoute).toMatchObject({decidedBy:'default'});expect(cp.turnRoute.classifier.status).toBe('refused')
+  expect(cp.turnRoute).toMatchObject({decidedBy:'default'});expect(cp.turnRoute.classifier.status).toBe('unsupported')
  })
 })
