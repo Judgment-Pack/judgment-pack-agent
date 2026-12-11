@@ -43,13 +43,14 @@ func ReadPersona(persona string) error {
 	return nil
 }
 
-// ReadLeaveOutTools is readLeaveOutTools: the families the run leaves out, as a set, each one of the
-// closed names and none repeated beyond what a set holds; an unknown name is refused, never ignored.
+// ReadLeaveOutTools is readLeaveOutTools: the families and history readers the run leaves out, as a
+// set, each one of the closed names (ToolFamilies, and since agent#449 the HistoryReaders by name) and
+// none repeated beyond what a set holds; an unknown name is refused, never ignored.
 func ReadLeaveOutTools(names []string) (map[string]bool, error) {
 	left := map[string]bool{}
 	for _, name := range names {
-		if !slices.Contains(ToolFamilies, name) {
-			return nil, errors.New("The session's leaveOutTools names a tool family that is none of " + strings.Join(ToolFamilies, ", ") + ".")
+		if !slices.Contains(ToolFamilies, name) && !slices.Contains(HistoryReaders, name) {
+			return nil, errors.New("The session's leaveOutTools names a tool family that is none of " + strings.Join(ToolFamilies, ", ") + ", or a history reader that is none of " + strings.Join(HistoryReaders, ", ") + ".")
 		}
 		left[name] = true
 	}
@@ -66,12 +67,25 @@ func (c *SessionContext) familyLeftOut(family string) bool {
 	return c.leftOut[family]
 }
 
-// HistoryLeftOut reports whether name is a history reader the run's host left out of the author's offer
-// (agent#430). Only the author loses them: a delegated child keeps the readers it reads its references
-// with, and the critic keeps read_window and search, as both are offered them today. The data rule,
-// which names read_window and read_context, stays word for word.
+// HistoryLeftOut reports whether name is a history reader the run's host left out of the author's offer:
+// the family (agent#430) or the reader by its own name (agent#449); naming both is the family. Only the
+// author loses them: a delegated child keeps the readers it reads its references with, and the critic
+// keeps read_window and search, as both are offered them today. The data rule, which names read_window
+// and read_context, stays word for word.
 func (c *SessionContext) HistoryLeftOut(name string) bool {
-	return c.familyLeftOut(FamilyHistory) && c.objective == "" && !c.admittedChild && !c.CriticReading && !c.Reformatting && slices.Contains(HistoryReaders, name)
+	return c.authorReads(name) && (c.familyLeftOut(FamilyHistory) || c.leftOut[name])
+}
+
+// authorReads reports whether name is a history reader in the author's own run, the only run that loses one.
+func (c *SessionContext) authorReads(name string) bool {
+	return c.objective == "" && !c.admittedChild && !c.CriticReading && !c.Reformatting && slices.Contains(HistoryReaders, name)
+}
+
+// IndexNamesReader reports whether the chat index may name the reader (agent#449): not once the host left
+// it out by its own name. The family alone leaves the index as v0.18.0 wrote it, pointing at a reader the
+// author is refused (agent#430), and naming the family with a reader is the family.
+func (c *SessionContext) IndexNamesReader(name string) bool {
+	return !(c.authorReads(name) && c.leftOut[name] && !c.familyLeftOut(FamilyHistory))
 }
 
 // RefuseHistory refuses a call to a history reader the host left out of the author's offer (agent#434): the

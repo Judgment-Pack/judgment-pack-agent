@@ -23,12 +23,12 @@ import {nativePlanAttempt,runNativePlanAttempt} from '../storage/nativePlanPause
 import {canonicalJSON} from './chat'
 import {normalize,wireFor,dialectFor,TIER_MEMBERS,RESPONSE_TOKENS} from '../thinking'
 import {resolvePolicy,PolicyRefusal,failoverRefusal,type PolicyConnection,type PolicyMembers,type ProviderRecord,type CrossProvider,type FailoverClass} from '../policy'
-import {runtimeToolContextPolicy} from './toolPolicy'
+import {runtimeToolContextPolicy,keptInChat} from './toolPolicy'
 import {failureError,AIFailureError,authoredFailure,normalizeFailure} from '../failures'
 import {PRINCIPAL_CHANGED,admitStanding,openRunPrincipal,principalsChanged,refusalDetail,type OpenedPrincipal,type PrincipalRefusal,type RunPrincipal} from '../principal'
 import {holdLeasePrincipal} from '../storage/lease'
 import {criticMayCall,criticMayRead,criticRefusalDetail,readCriticCases,type CriticCase} from '../refutation'
-import {readPersona,readLeaveOutTools,leftOutRefusal,HISTORY_READERS,type ToolFamily} from '../engines/contract'
+import {readPersona,readLeaveOutTools,leftOutRefusal,HISTORY_READERS,type LeaveOutName} from '../engines/contract'
 import {CriticSwitch,readCriticSettings,REQUEST_REVIEW,REQUEST_REVIEW_DESCRIPTION,REQUEST_REVIEW_SCHEMA,REVIEW_TAKEN,type CriticDecision,type CriticTier} from '../criticSwitch'
 import {GateViolation} from '../toolGate'
 import {TEST_TOOL} from '../toolGate'
@@ -202,7 +202,9 @@ export class SessionContext {
 
  readonly resolvedPolicy:PolicyMembers;readonly paceWarning?:string
  requestValues:RequestValues
- readonly policy;readonly ledger;readonly execution:ExecutionController;readonly leftOut:ReadonlySet<ToolFamily>;private compactions=0
+ readonly policy;readonly ledger;readonly execution:ExecutionController;readonly leftOut:ReadonlySet<LeaveOutName>;private compactions=0
+ /** The host tools that declare `contextPolicy.chatRetain` false (agent#448): a result of one that the run retains is retained in the run's own entries, never in a chat's ledger. */
+ private readonly chatUnkept:ReadonlySet<string>
  /** The model's capability record (agent#4), resolved once for the run; none for an agent session. */
  readonly capabilities?:ModelCapabilities
  /**
@@ -437,6 +439,7 @@ export class SessionContext {
   try{readCriticSettings(session,'agent'in session)}catch(cause){if(cause instanceof PolicyRefusal)throw cause;throw authoredFailure('configuration',(cause as Error).message,'context')}
   // agent#412, agent#413: the persona and the tool families left out, read closed before any request.
   try{readPersona(session.persona);this.leftOut=readLeaveOutTools(session.leaveOutTools)}catch(cause){throw authoredFailure('configuration',(cause as Error).message,'context')}
+  this.chatUnkept=new Set(session.hostTools.filter(tool=>!keptInChat(tool.contextPolicy)).map(tool=>tool.name))
   const admission=resolveSessionPolicy(session,engine)
   this.identity=admission.identity
   this.existingPack=session.existingPack===true
@@ -446,7 +449,7 @@ export class SessionContext {
   this.suppliedConnections=new Set(Object.keys(session.policyConnections??{}))
   if(engine)this.named={models:named}
   this.resolvedPolicy=resolved.members;this.requestValues=new RequestValues(resolved.members,role=>this.connection(role));this.paceWarning=resolved.warning
-this.storedBinding=session.context?.[durableOwner];this.storedChat=session.context?.chat instanceof StoredChatScope?session.context.chat:session.context?.runStore?.context; if(this.storedChat?.ledgerScope)this.storedChat.attachPrivate();this.turn=session.context?.chat?.openTurn();this.objective=session.context?.objective;this.ledger=new ContextLedger(this.policy,this.turn);this.execution=new ExecutionController(session,this.ledger,this.resolvedPolicy);this.execution.recordGuard=()=>((this as unknown as {output?:import('../records').RecordGuard}).output);this.referenceTools=new Set([...session.hostTools.filter(t=>t.contextPolicy?.reference),...session.tools.filter(t=>runtimeToolContextPolicy(t.name).reference)].map(t=>t.name))
+this.storedBinding=session.context?.[durableOwner];this.storedChat=session.context?.chat instanceof StoredChatScope?session.context.chat:session.context?.runStore?.context; if(this.storedChat?.ledgerScope)this.storedChat.attachPrivate();this.turn=session.context?.chat?.openTurn();this.objective=session.context?.objective;this.ledger=new ContextLedger(this.policy,this.turn);this.execution=new ExecutionController(session,this.ledger,this.resolvedPolicy);this.execution.unkeptInChat=this.chatUnkept;this.execution.recordGuard=()=>((this as unknown as {output?:import('../records').RecordGuard}).output);this.referenceTools=new Set([...session.hostTools.filter(t=>t.contextPolicy?.reference),...session.tools.filter(t=>runtimeToolContextPolicy(t.name).reference)].map(t=>t.name))
   for(const [name,member] of Object.entries(resolved.members))if(name.startsWith('budget.'))Object.assign(this.policy,{[name.slice(7)]:member.value})
   this.policy.criticDefault=String(resolved.members['critic.default']!.value)
   this.authorTier=resolved.members['models.author.reasoning']!.value as CriticTier|undefined
@@ -487,7 +490,7 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   */
  private indexWithin(allowance:number,room:number):string{
   if(this.turn===undefined||this.ledger.chat!==this.turn)return ''
-  const index=this.turn.index(this.policy,this.marker,Math.min(Math.floor(allowance*INDEX_SHARE),room))
+  const index=this.turn.index(this.policy,this.marker,Math.min(Math.floor(allowance*INDEX_SHARE),room),name=>this.indexNamesReader(name))
   if(index)this.turn.sent()
   return index
  }
@@ -631,7 +634,11 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * them: a delegated child keeps the readers it reads its references with, and the critic keeps `read_window` and
   * `search`. The data rule, which names two of them, stays word for word.
   */
- historyLeftOut(name:string):boolean{return this.leftOut.has('history')&&!this.memoryChild&&this.narrowed===null&&(HISTORY_READERS as readonly string[]).includes(name)}
+ historyLeftOut(name:string):boolean{return this.authorReads(name)&&(this.leftOut.has('history')||this.leftOut.has(name as LeaveOutName))}
+ /** agent#449: whether `name` is a history reader in the author's own run, the only run that loses one. */
+ private authorReads(name:string):boolean{return !this.memoryChild&&this.narrowed===null&&(HISTORY_READERS as readonly string[]).includes(name)}
+ /** agent#449: whether the chat index may name the reader: not once the host left it out by its own name. The family alone leaves the index as v0.18.0 wrote it, and naming the family with a reader is the family. */
+ indexNamesReader(name:string):boolean{return !(this.authorReads(name)&&this.leftOut.has(name as LeaveOutName)&&!this.leftOut.has('history'))}
  /** The guardrail events the critic's refusals earned since the last read. */
  memoryNotice(event:AssistantEvent){this.notices.push(event)}
  takeNotices():AssistantEvent[]{const taken=this.notices;this.notices=[];return taken}
@@ -727,7 +734,8 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   // ADR-0006: a tool with a source is shown whole only up to its source's bound.
   if(utf8Bytes(encoded(value))<=(this.sources?.resultLimit(name)??this.policy.toolResultBytes))return value
   let e
-  try{e=await this.ledger.retain({id:'result-'+name+'-'+await contextDigest(encoded(result)),kind:'tool',label:name,value:result})}
+  // agent#448: a result of a tool that declares `chatRetain` false is retained for this run only.
+  try{const document={id:'result-'+name+'-'+await contextDigest(encoded(result)),kind:'tool' as const,label:name,value:result};e=await(this.chatUnkept.has(name)?this.ledger.retainPrivate(document):this.ledger.retain(document))}
   catch(error){
    if(!(error instanceof ContextBudgetError))throw error
    return {...answer({operationReturned:true,isError:result.isError===true,contextUnavailable:true,note:'The tool returned, but its full output exceeds the retained-context budget. Do not repeat the operation. Inspect the saved object with a smaller read or ask the user to narrow the request.'}),isError:result.isError===true}
@@ -821,7 +829,9 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
    })
    return historyBinding!.writer.historyOriginal(historyBinding!,this.ledger.scope,encoded(consumed),'messages',0,this.signal)
   })():undefined
-  const e=await this.ledger.retain({id:'completed-steps',kind:'history',label:'Earlier completed model steps',value:choice.block})
+  // agent#448: the consumed span is the model's own transcript, which holds a result whole while it is under the result limit. Where the span holds a result of a tool that declares chatRetain false, its entry is the run's own, as the result is; with none, the entry is the one it has always been.
+  const steps={id:'completed-steps',kind:'history' as const,label:'Earlier completed model steps',value:choice.block}
+  const e=await(this.holdsUnkept(choice.block)?this.ledger.retainPrivate(steps):this.ledger.retain(steps))
   for(const step of choice.steps.values()){
    for(const key of ['read','arguments']){const read=step[key] as {id:string;path:string}|undefined;if(read?.id==='pending-context-reference')read.id=e.id}
   }
@@ -869,6 +879,11 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
  /** A reading tool's answer as the model is shown it: one data block closed by this run's marker (framing.ts). */
  frame(tool:string,text:string):string{return frameData(tool,text,this.marker)}
  /** What a tool result's output held: a framed answer read back to the value it framed (agent#12). */
+ /** Whether the messages carry a result of a host tool that declares chatRetain false (agent#448), whatever its size: an over-limit result is a reference with a preview of its text. */
+ private holdsUnkept(messages:ModelMessage[]):boolean{
+  if(!this.chatUnkept.size)return false
+  return messages.some(m=>Array.isArray(m.content)&&m.content.some(p=>p.type==='tool-result'&&this.chatUnkept.has((p as {toolName:string}).toolName)))
+ }
  private answered(output:{type:string;value?:unknown}):unknown{
   if(output.type!=='text'||typeof output.value!=='string')return output.value
   const data=unframeData(output.value,this.marker)

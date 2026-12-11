@@ -213,8 +213,9 @@ tools arrive as declarations (`name`, `description`, `inputSchema`) with host-de
 model never supplies: `effect` (`read`, `proposal`, `workflow`, `memory`, `plan`), `interaction`
 (`question`, which pauses the run, or `delegation`, the delegate call the coordinator runs; see
 Delegated tasks), `delegation` (the read-only capability a
-child may use), `contextPolicy` (`immutable`, `reference`, and, since agent#8, `runtime`: the
-result depends on the Runtime serving it) and `presentation`. The boundary adds
+child may use), `contextPolicy` (`immutable`, `reference`, since agent#8 `runtime`: the
+result depends on the Runtime serving it, and since agent#448 `chatRetain`: false keeps the tool's
+results out of a chat's ledger) and `presentation`. The boundary adds
 `list_context`, `read_context`, `read_window` and `search` to every session and, in a conversation,
 `update_plan` and `request_budget_increase`; an offered tool may not take those names.
 (`read_window`, the reader below, is this harness's, agent#1, and so is `search`, agent#5; the Desk
@@ -1462,6 +1463,17 @@ set ends the run with a `configuration` failure and nothing is sent.
   route; the check that a call repeats completed work, or that the request is reserved for a final answer, comes
   first, so such a call is turned away for that reason without the guardrail.
 
+A reader may be named by itself (agent#449): `leaveOutTools` also carries `list_context`, `read_context`, `read_window`
+and `search`, each closed as the families are (an unknown name is refused when the run opens, never ignored). A reader
+named is left out as the family leaves it out: not in the author's offer, a call to it refused with the same left-out
+reason and `guardrail` `refused` event, the same exemptions (a delegated child, the critic, an objective run, a
+reformatting run), and the others of the four unchanged. Naming the family with a reader is the family. The chat
+index names only the readers the author is offered: with `read_window` left out by name the notice says so instead of
+inviting a read by id, with `search` or `list_context` left out it drops that reader's clause, and the
+`olderResults` sentence says `list_context` is left out. With nothing left out by name, and with the family alone, the
+index is byte for byte what v0.18.0 wrote. A reader named once the family is not: `read_context` is never named in the
+index, so leaving it out changes no byte. A v0.18.0 reader refuses a `leaveOutTools` that carries a reader name.
+
 `persona` and `leaveOutTools` are run options, not run state: neither is stored in a checkpoint. A host that
 resumes a run must send them again; a host that does not gets the default persona and the full offer back.
 
@@ -1478,7 +1490,16 @@ one `ChatContext` per chat and hand it to every run of that chat as `context.cha
   Each answer of a session tool that reads (every runtime tool, and a host tool declared a read) is
   retained, with its tool and the SHA-256 of its canonical arguments, whatever its size. The
   ledger's own tools and the plan tools are not: their answers are windows of what the chat holds,
-  or working state.
+  or working state. A host tool that declares `contextPolicy.chatRetain` false (agent#448; absent or
+  true is kept) is not kept either: its result is retained in its own run's entries, which the run
+  lists, reads with `read_window` and `read_context` and searches as it does the chat's, which its
+  checkpoint carries and which the run's end drops. The chat's ledger, its index, its read cache and
+  its snapshot never hold it, so a later run of the chat finds no row for it, reads no id of it (the
+  answer is the unavailable-reference one) and is served nothing from the cache: it calls the tool
+  again. A result over the result limit takes the same route (its reference is readable by its own
+  run only). A runtime tool's policy is fixed (`runtimeToolContextPolicy`) and never carries the
+  member. A reader that does not know it (v0.18.0) keeps the result. `retainedBytes` bounds a run's own
+  entries on their own, as it bounds the chat's.
 - **The chat's read cache.** A read the tool declares immutable (`contextPolicy.immutable` on a host
   tool that reads; the gate's catalogue, `runtimeToolContextPolicy`, for a runtime tool) is served
   again across the chat's runs without a call, under the SHA-256 of the canonical JSON of `{tool,

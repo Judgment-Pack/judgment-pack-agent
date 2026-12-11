@@ -380,7 +380,9 @@ func executionOf(saved *contract.Checkpoint) (*Execution, error) {
 // ExecutionController is ExecutionController: one response's request allowance, journal, read
 // cache and plan tools.
 type ExecutionController struct {
-	taskSteps    bool
+	taskSteps bool
+	// unkeptInChat are the admitted host tools that declare ContextPolicy.ChatRetain false (agent#448).
+	unkeptInChat map[string]bool
 	TaskProfiles func() []*contract.SubagentRecord
 	// Progress is the repeated-work tracker.
 	Progress       *ProgressTracker
@@ -1059,6 +1061,12 @@ func (c *ExecutionController) RequestState() string {
 	return guidance + "\n" + state.Text() + loaded
 }
 
+// chatUnkept says whether the session's host tool of this name declares ChatRetain false (agent#448).
+// The set is the session context's own, given once its host tools are admitted (SessionContext.chatUnkept).
+func (c *ExecutionController) chatUnkept(name string) bool {
+	return c.unkeptInChat[name]
+}
+
 // RetainProgress is retainProgress: each completed operation retained once, and the index of them
 // the request state names.
 func (c *ExecutionController) RetainProgress(includeIndex bool) error {
@@ -1069,8 +1077,17 @@ func (c *ExecutionController) RetainProgress(includeIndex bool) error {
 	// Retain each completed operation once. Repeated extensions must not copy the entire growing
 	// operation log into another snapshot every time.
 	for _, operation := range c.State().Operations {
-		entry, err := c.ledger.Retain(Document{ID: "operation-" + operation.ID, Kind: "history",
-			Label: operation.Name + " · " + operation.Status, Value: operation.Value()}, false)
+		document := Document{ID: "operation-" + operation.ID, Kind: "history",
+			Label: operation.Name + " · " + operation.Status, Value: operation.Value()}
+		// agent#448: the operation carries its tool's result whole; a tool that declares ChatRetain false has it
+		// retained for this run only, as its result is.
+		var entry *Entry
+		var err error
+		if c.chatUnkept(operation.Name) {
+			entry, err = c.ledger.RetainPrivate(document)
+		} else {
+			entry, err = c.ledger.Retain(document, false)
+		}
 		if err != nil {
 			return err
 		}
@@ -1297,6 +1314,9 @@ func (c *ExecutionController) WrapRead(name string, execute func(ctx context.Con
 	policy *ToolContextPolicy, readOnly bool, kept *KeptRead) func(ctx context.Context, args json.RawMessage) (ToolResult, error) {
 	// A mistaken hint on a write can never suppress or replay that operation.
 	immutable := policy != nil && policy.Immutable && readOnly
+	// agent#448: a host tool that declares ChatRetain false has its results kept in the run's own ledger and in
+	// no chat's. A runtime tool's policy is fixed and never says so (RuntimeToolContextPolicy), and is kept.
+	chatKept := kept != nil && kept.Runtime || policy.KeptInChat()
 	return func(ctx context.Context, raw json.RawMessage) (ToolResult, error) {
 		// No arguments at all are {}: what runs is what the caches key (#271).
 		if len(raw) == 0 {
@@ -1320,7 +1340,7 @@ func (c *ExecutionController) WrapRead(name string, execute func(ctx context.Con
 		// member name. Two different arguments would share one key.
 		cacheable := immutable && cacheableArguments(raw)
 		chatKey, hasChatKey := "", false
-		if chat != nil && cacheable {
+		if chat != nil && cacheable && chatKept {
 			runtimeBound := kept.Runtime || (policy != nil && policy.Runtime)
 			var runtime *RuntimeIdentity
 			if c.session.Context != nil {
@@ -1376,7 +1396,11 @@ func (c *ExecutionController) WrapRead(name string, execute func(ctx context.Con
 			}
 		}
 		if !result.Err() && chat != nil {
-			if err := chat.Keep(c.ledger, name, args, result, chatKey, hasChatKey); err != nil {
+			if chatKept {
+				if err := chat.Keep(c.ledger, name, args, result, chatKey, hasChatKey); err != nil {
+					return result, err
+				}
+			} else if err := chat.KeepPrivate(c.ledger, name, result); err != nil {
 				return result, err
 			}
 		}

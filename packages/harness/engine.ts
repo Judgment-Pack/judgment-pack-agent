@@ -272,9 +272,11 @@ export interface AssistantSession {
    * open; nothing named is today's offer. `history` (agent#430) leaves `list_context`, `read_context`, `read_window` and
    * `search` out of the author's offer only, refused with the left-out reason: a delegated child and the critic keep
    * their readers, and previews, overflow and compaction notices and the chat index still point at a reader, so it
-   * suits a host whose whole chat fits in the prompt.
+   * suits a host whose whole chat fits in the prompt. Since agent#449 each of the four readers may also be named
+   * by itself and is then left out as the family leaves it out; the chat index names only the readers the author is
+   * offered, and naming the family with a reader is the family.
    */
-  leaveOutTools?: readonly import('./engines/contract').ToolFamily[]
+  leaveOutTools?: readonly import('./engines/contract').LeaveOutName[]
   /** Optional presentation events; adapters without them still deliver final messages. */
   interactive?: boolean
   /**

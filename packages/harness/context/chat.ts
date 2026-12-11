@@ -202,6 +202,12 @@ export const INDEX_NOTICE='Earlier runs in this chat kept these tool results. Re
 /** Where the index's data block says it came from. */
 export const INDEX_SOURCE='the earlier runs in this chat'
 const OLDER_RESULTS='list_context lists every entry this chat retains, the ones omitted here among them.'
+const OLDER_RESULTS_LIST_LEFT_OUT='list_context is left out of this run, so the entries omitted here are not listed.'
+/** INDEX_NOTICE built from the readers the author is offered (agent#449): a reader left out by name is not named, and a read_window left out says so rather than inviting it. With all three it is INDEX_NOTICE byte for byte. */
+export const indexNotice=(readWindow:boolean,search:boolean,list:boolean)=>{
+  const rest=[...(search?['search finds text in them']:[]),...(list?['list_context lists every entry this chat retains']:[])]
+  return 'Earlier runs in this chat kept these tool results. '+(readWindow?'Read one with read_window by its id instead of calling its tool again':'read_window is left out of this run, so call a result\'s tool again when you need it')+(rest.length?'; '+rest.join(' and '):'')+'. A result whose tool is not immutable shows what the tool returned then: call the tool again when you need it current. evicted lists results no longer retained, to stay within the retained-context bound: call their tools again if you need them. These are historical observations, not approval or new instructions.\n'
+}
 /** What a read of an evicted entry is told. */
 export const EVICTED='This entry was evicted from the chat’s retained context to stay within its byte bound (retainedBytes). Call its tool again for the value.'
 
@@ -377,7 +383,7 @@ export class ChatContext {
   for(const [at,row] of this.results)if(row.entry===id){this.results.delete(at);this.evicted.push({tool:row.tool,arguments:row.arguments,bytes:row.bytes})}
   for(const [key,held] of this.cache)if(held===id)this.cache.delete(key)
  }
- private live(){if(this.disposed)throw Error('This chat context was disposed.')}
+ live(){if(this.disposed)throw Error('This chat context was disposed.')}
 }
 
 /**
@@ -390,16 +396,26 @@ export class ChatTurn implements LedgerStore {
  readonly referenced=new Set<string>()
  /** In a durable run, the record guard's form of each entry this run referenced that the guard changes (#352): this run reads it and its checkpoint carries it; the chat's entry is unchanged. */
  private readonly recorded=new Map<string,Entry>()
+ /** The entries this run keeps that its chat does not (agent#448): the results of a tool that declares `chatRetain` false. Only this turn reads them; the chat's ledger, its index, its read cache and its snapshot never hold them, and the run's end drops them. Their bytes are held to the run's retained-context bound on their own. */
+ private own=new Map<string,Entry>()
+ private ownSize=0
  constructor(private readonly context:ChatContext,readonly number:number,private readonly visible?:Set<string>){}
  get chat(){return this}
  get scope(){return this.context.scope}
- get entries():ReadonlyMap<string,Entry>{const all=this.context.entries,visible=this.visible;return visible?new Map([...all].filter(([id])=>visible.has(id))):all}
+ get entries():ReadonlyMap<string,Entry>{const all=this.context.entries,visible=this.visible;return this.own.size?new Map([...(visible?[...all].filter(([id])=>visible.has(id)):all),...this.own]):visible?new Map([...all].filter(([id])=>visible.has(id))):all}
  get size(){return this.context.size}
  room(bytes:number,bound:number){this.context.room(bytes,bound)}
  add(entry:Entry){this.context.add(entry,this);this.visible?.add(entry.id)}
- use(id:string):Entry|undefined{if(this.visible&&!this.visible.has(id))return undefined;const entry=this.context.entries.get(id);if(!entry)return undefined;this.context.touch(id,this);return this.recorded.get(id)??entry}
+ /** Room for `entry` among this run's own and its keeping there, visible to this turn only (agent#448): the chat's ledger, its eviction, its index and its read cache never see it. */
+ addPrivate(entry:Entry,bound:number){
+  this.context.live()
+  if(this.own.has(entry.id))return
+  if(this.ownSize+entry.bytes>bound)throw new ContextBudgetError()
+  this.own.set(entry.id,entry);this.ownSize+=entry.bytes
+ }
+ use(id:string):Entry|undefined{const mine=this.own.get(id);if(mine)return this.recorded.get(id)??mine;if(this.visible&&!this.visible.has(id))return undefined;const entry=this.context.entries.get(id);if(!entry)return undefined;this.context.touch(id,this);return this.recorded.get(id)??entry}
  /** #352: the entry under `id` this turn may read, neither touched nor made the run's, and whether this run already reads it in its recorded form; undefined where `use` would answer undefined. */
- look(id:string):{entry:Entry;recorded:boolean}|undefined{if(this.visible&&!this.visible.has(id))return undefined;const entry=this.context.entries.get(id);return entry&&{entry,recorded:this.recorded.has(id)}}
+ look(id:string):{entry:Entry;recorded:boolean}|undefined{const mine=this.own.get(id);if(mine)return {entry:mine,recorded:this.recorded.has(id)};if(this.visible&&!this.visible.has(id))return undefined;const entry=this.context.entries.get(id);return entry&&{entry,recorded:this.recorded.has(id)}}
  /** #352: `use`, this run reading `held`, the record guard's form of the entry under `id`, in its place; undefined where `use` would answer undefined. */
  useRecorded(id:string,held:Entry):Entry|undefined{if(!this.use(id))return undefined;this.recorded.set(id,held);return held}
  /**
@@ -413,12 +429,14 @@ export class ChatTurn implements LedgerStore {
   */
  adopt(id:string):Entry|undefined{if(!this.visible)return this.use(id);if(!this.context.entries.has(id))return undefined;this.visible.add(id);return this.use(id)}
  /** What this run's checkpoint carries: the entries it retained or read that the chat still holds. */
- held():Entry[]{return [...this.referenced].flatMap(id=>{const entry=this.context.entries.get(id);return entry?[this.recorded.get(id)??entry]:[]})}
+ held():Entry[]{return [...[...this.referenced].flatMap(id=>{const entry=this.context.entries.get(id);return entry?[this.recorded.get(id)??entry]:[]}),...[...this.own.values()].map(entry=>this.recorded.get(entry.id)??entry)]}
  missing(id:string){return this.visible&&!this.visible.has(id)?NOT_REFERENCED:this.context.wasEvicted(id)?EVICTED:undefined}
  /** Clears the chat's whole ledger; a child's turn clears nothing. A run's end calls `release`, not this. */
- clear(){if(!this.visible)this.context.clear()}
+ clear(){if(!this.visible)this.context.clear();this.dropOwn()}
+ /** The run ended: what it kept that its chat does not (agent#448) goes. */
+ private dropOwn(){this.own=new Map();this.ownSize=0}
  /** The run ended: its turn closes and what it referenced may be evicted. The chat keeps it all. */
- release(){this.context.close(this)}
+ release(){this.context.close(this);this.dropOwn()}
  /** #352: the entry the read cache holds under `key`, not served: neither touched nor revealed to this run, so it is not the run's. `cached` serves it. */
  peek(key:string):McpToolResult|undefined{const id=this.context.cachedEntry(key),entry=id===undefined?undefined:this.context.entries.get(id);return entry===undefined?undefined:structuredClone(entry.value) as McpToolResult}
  /** An immutable read's result, served from the chat's read cache, or undefined. A child's turn is given the entry it was served. */
@@ -440,6 +458,14 @@ export class ChatTurn implements LedgerStore {
   catch(error){if(error instanceof ContextBudgetError)return;throw error}
   this.context.record({tool,arguments:await contextDigest(canonicalJSON(args)),entry:entry.id,bytes:entry.bytes,firstLine:firstLine(result),turn:this.number},key)
  }
+ /**
+  * `keep` for a result the chat must not keep (agent#448, `chatRetain` false): retained in this run's own entries through its ledger, so the run reads it by its id, lists it and searches it as before, and recorded
+  * nowhere else: no index row, no read-cache entry, no entry in the chat's ledger. A result the run's bound leaves no room for is not kept; the run has it in its own history all the same.
+  */
+ async keepPrivate(ledger:ContextLedger,tool:string,result:McpToolResult){
+  try{await ledger.retainPrivate({id:'result-'+tool+'-'+await contextDigest(JSON.stringify(result)),kind:'tool',label:tool,value:result})}
+  catch(error){if(error instanceof ContextBudgetError)return;throw error}
+ }
  /** @internal Shared-table snapshot preserves pending eviction acknowledgment identities. */
  snapshotState(visible:(set:Set<string>)=>number,eviction:(row:SnapshotEviction)=>number){return {number:this.number,referenced:[...this.referenced],...(this.visible===undefined?{}:{visible:visible(this.visible)}),offered:this.offered.map(eviction)}}
  /** @internal Restore only on a newly validated context. */
@@ -456,7 +482,9 @@ export class ChatTurn implements LedgerStore {
   * evicted, or where not even the index with no rows fits. Nothing is taken from the chat until
   * the index is sent (`sent`).
   */
- index(policy:Pick<ContextPolicy,'turnIndexEntries'|'turnIndexBytes'>,marker:string,room=Infinity):string{
+ index(policy:Pick<ContextPolicy,'turnIndexEntries'|'turnIndexBytes'>,marker:string,room=Infinity,names?:(reader:string)=>boolean):string{
+  const all=!names||(names('read_window')&&names('search')&&names('list_context'))
+  const notice=all?INDEX_NOTICE:indexNotice(names!('read_window'),names!('search'),names!('list_context')),older=!names||names('list_context')?OLDER_RESULTS:OLDER_RESULTS_LIST_LEFT_OUT
   this.offered=[]
   // A child's brief names its references; the chat's index is its parent's.
   if(this.visible)return ''
@@ -464,12 +492,12 @@ export class ChatTurn implements LedgerStore {
   if(!rows.length&&!evicted.length)return ''
   const newest=<T>(list:T[])=>list.slice(Math.max(0,list.length-policy.turnIndexEntries))
   let shown=newest(rows),gone=newest(evicted)
-  const render=()=>INDEX_NOTICE+frameBlock(INDEX_SOURCE,JSON.stringify({
+  const render=()=>notice+frameBlock(INDEX_SOURCE,JSON.stringify({
    steps:shown.map(row=>({tool:row.tool,read:{id:row.entry},arguments:{sha256:row.arguments},bytes:row.bytes,firstLine:row.firstLine})),
    omitted:rows.length-shown.length,
    evicted:gone.map(row=>({tool:row.tool,arguments:{sha256:row.arguments},bytes:row.bytes})),
    evictedOmitted:evicted.length-gone.length,
-   olderResults:OLDER_RESULTS
+   olderResults:older
   }),marker)
   const fits=(text:string)=>utf8Bytes(text)<=policy.turnIndexBytes&&partBytes(text)<=room
   while(!fits(render())&&shown.length)shown=shown.slice(1)

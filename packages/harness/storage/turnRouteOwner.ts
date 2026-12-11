@@ -52,6 +52,8 @@ export class TurnRouteOwner {
   if(this.context.criticRunning)return
   if(this.#pending)throw new RouteCapabilityNeeded()
   if(!this.#route||this.#classifying)return
+  // agent#449: a history reader the host left out is refused by the gate as a tool error with its guardrail, as it is without a route; it never sets pending and the route is never widened.
+  if(this.context.historyLeftOut(name))return
   let capability=name
   if(name==='load_skill'&&typeof args.name==='string'){
    const skill=this.context.skills?.routingSkills().find(s=>s.name===args.name)

@@ -379,6 +379,9 @@ func (c *SessionContext) RequireRouteCapability(name string, args json.RawMessag
 	if o.route == nil || o.classifying {
 		return nil
 	}
+	if c.HistoryLeftOut(name) {
+		return nil
+	}
 	capability := name
 	knownSkill := false
 	if name == "load_skill" && c.Skills != nil {

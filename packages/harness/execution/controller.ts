@@ -3,7 +3,7 @@ import {resolvePlanReference} from '../planning/references'
 import {identifyPlan,revisePlan} from './plan'
 import {CheckpointIncrement,CheckpointMutation,mutateCheckpoint,type CheckpointPatch} from './mutation'
 import {ExecutionProgressTracker} from './progress'
-import type {ContextToolPolicy} from '../context/toolPolicy'
+import {keptInChat,type ContextToolPolicy} from '../context/toolPolicy'
 import {authoredFailure,toolInputFailure} from '../failures'
 import type {AssistantEvent,EngineSession,HostTool,McpToolResult} from '../engine'
 import {answer,contextDigest,requestIdentity,type ContextLedger} from '../context/ledger'
@@ -28,6 +28,8 @@ export interface ToolAllowance {used:number;limit:number;scope:'response'|'task'
 
 export class ExecutionController {
  readonly progress=new ExecutionProgressTracker()
+ /** agent#448: the admitted host tools that declare chatRetain false; the session context gives its own set once it admits them. */
+ unkeptInChat:ReadonlySet<string>=new Set()
  private checkpoint=new CheckpointMutation()
  get state():ExecutionCheckpoint{return this.checkpoint.read()}
  get revision(){return this.checkpoint.revision}
@@ -280,7 +282,9 @@ export class ExecutionController {
   // Retain each completed operation once. Repeated extensions must not copy
   // the entire growing operation log into another snapshot every time.
   for(const operation of this.state.operations){
-   const entry=await this.ledger.retain({id:'operation-'+operation.id,kind:'history',label:operation.name+' · '+operation.status,value:operation})
+   const document={id:'operation-'+operation.id,kind:'history' as const,label:operation.name+' · '+operation.status,value:operation}
+   // agent#448: the operation carries its tool's result whole; a tool that declares chatRetain false has it retained for this run only, as its result is.
+   const entry=await(this.unkeptInChat.has(operation.name)?this.ledger.retainPrivate(document):this.ledger.retain(document))
    rows.push({name:operation.name,status:operation.status,id:entry.id,paths:{arguments:'/args',result:'/result'}})
   }
   this.restoredResults=rows.slice(-8)
@@ -356,13 +360,15 @@ export class ExecutionController {
  wrapRead(name:string,execute:(args:Record<string,unknown>)=>Promise<McpToolResult>,policy:ContextToolPolicy={},readOnly=false,kept?:{runtime:boolean;offered?:boolean},admission?:{admit(result:McpToolResult):Promise<void>}){
   // A mistaken hint on a write can never suppress or replay that operation.
   const immutable=policy.immutable===true&&readOnly
+  // agent#448: a host tool that declares `chatRetain` false has its results kept in the run's own ledger and in no chat's. A runtime tool's policy is fixed and never says so (`runtimeToolContextPolicy`), and is kept.
+  const chatKept=kept?.runtime===true||keptInChat(policy)
   return async(args:Record<string,unknown>)=>{
    if((name==='read_window'||name==='read_context')&&typeof args.id==='string'&&args.id.startsWith('draft:'))return execute(args)
    const chat=kept?this.ledger.chat:undefined
    // #246: arguments with a lone UTF-16 surrogate are neither served from nor kept in either cache; Go reads them as U+FFFD.
    // #271: neither are arguments that are not one object their JSON text says exactly: the keys are made from that text.
    const cacheable=immutable&&scalarValue(args)&&exactArguments(args)
-   const chatKey=chat&&cacheable?await readCacheKey(name,args,kept!.runtime||policy.runtime===true,this.session.context?.runtime):undefined
+   const chatKey=chat&&cacheable&&chatKept?await readCacheKey(name,args,kept!.runtime||policy.runtime===true,this.session.context?.runtime):undefined
    // The cache serves only a name the run's session offers: an unoffered name goes on to the inner offer check and the gate, and a served entry never joins a child's visible set.
    // #352: a durable run is served an entry another run kept (one that records nothing, or one a stored chat brought back) only where its record guard leaves the entry as it is. One the guard would change is not served nor made this run's: the read runs as on a miss, and its result, in the recorded form, is kept in its place. One the guard refuses is the call's refusal (thrown), and nothing is served or run.
    if(chatKey!==undefined&&kept!.offered!==false){
@@ -374,7 +380,7 @@ export class ExecutionController {
    // #352: in a durable run a read that is no dispatch of its own (a Runtime read through callTool) is answered, retained and cached in the form the record guard leaves of it, as a dispatch's result is (#343). A dispatch's result already has that form, and keeps it.
    const executed=await execute(args),result=this.recordedRead?this.recordedRead(executed):executed
    await admission?.admit(result)
-   if(!result.isError&&chat)await chat.keep(this.ledger,name,args,result,chatKey)
+   if(!result.isError&&chat)await(chatKept?chat.keep(this.ledger,name,args,result,chatKey):chat.keepPrivate(this.ledger,name,result))
    if(chatKey===undefined&&cacheable&&!result.isError)this.cache.set(key,structuredClone(result))
    return result
   }

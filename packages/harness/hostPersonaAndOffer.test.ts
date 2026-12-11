@@ -183,6 +183,17 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('built-
     expect(flow[at + 1]).toMatchObject({ type: 'tool_result', name: 'read_window', isError: true })
   })
 
+  it.each(HISTORY_READERS)('leaves %s out alone when it is named in leaveOutTools, and refuses a call to it with the guardrail (agent#449)', async (reader) => {
+    const today = (await conversation({}, hello)).asked[0]!
+    const { asked, events } = await conversation({ leaveOutTools: [reader] }, (n) => (n === 1 ? { tool: { name: reader, args: { id: 'x' } } } : { text: 'Done.' }))
+    expect(asked[0]!.tools).toEqual(today.tools.filter((name) => name !== reader))
+    expect(asked[0]!.system).toBe(today.system)
+    const flow = events.filter((event) => (event.type === 'tool_call' || event.type === 'tool_result') && (event as { name?: string }).name === reader || event.type === 'guardrail' && (event as { tool?: string }).tool === reader)
+    expect(flow.map((event) => event.type)).toEqual(['tool_call', 'guardrail', 'tool_result'])
+    expect(flow[1]).toMatchObject({ type: 'guardrail', tool: reader, action: 'refused', detail: leftOutRefusal(reader) })
+    expect(flow[2]).toMatchObject({ type: 'tool_result', name: reader, isError: true })
+  })
+
   it('keeps the data rule word for word and a delegated child’s readers when history is left out (agent#430)', async () => {
     const today = (await conversation({}, hello)).asked[0]!
     const left = (await conversation({ leaveOutTools: ['history'] }, hello)).asked[0]!

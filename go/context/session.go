@@ -151,6 +151,9 @@ type SessionContext struct {
 	Policy *Policy
 	// Ledger is what the run retains and reads.
 	Ledger *ContextLedger
+	// chatUnkept are the host tools that declare ContextPolicy.ChatRetain false (agent#448): a result of one
+	// that the run retains is retained in the run's own entries, never in a chat's ledger.
+	chatUnkept map[string]bool
 	// Execution is the run's request allowance, journal and checkpoint.
 	Execution *ExecutionController
 	// Marker is this run's closing marker for retrieved data (agent#12), drawn once, never written
@@ -392,7 +395,7 @@ func (c *SessionContext) indexWithin(allowance, room int) string {
 	if room < share {
 		share = room
 	}
-	index := c.turn.Index(c.Policy.TurnIndexEntries, c.Policy.TurnIndexBytes, c.Marker, share)
+	index := c.turn.IndexNaming(c.Policy.TurnIndexEntries, c.Policy.TurnIndexBytes, c.Marker, share, c.IndexNamesReader)
 	if index != "" {
 		c.turn.Sent()
 	}
@@ -714,8 +717,14 @@ func (c *SessionContext) Result(name string, result ToolResult) (ToolResult, err
 		return value, nil
 	}
 	isError := result.Err()
-	e, err := c.Ledger.Retain(Document{ID: "result-" + name + "-" + ContextDigest(string(result.JSON())),
-		Kind: "tool", Label: name, Value: result.Value()}, false)
+	document := Document{ID: "result-" + name + "-" + ContextDigest(string(result.JSON())),
+		Kind: "tool", Label: name, Value: result.Value()}
+	// agent#448: a result of a tool that declares ChatRetain false is retained for this run only.
+	retain := func() (*Entry, error) { return c.Ledger.Retain(document, false) }
+	if c.chatUnkept[name] {
+		retain = func() (*Entry, error) { return c.Ledger.RetainPrivate(document) }
+	}
+	e, err := retain()
 	if err != nil {
 		if _, budget := err.(*ContextBudgetError); !budget {
 			return ToolResult{}, err
@@ -734,6 +743,25 @@ func (c *SessionContext) Result(name string, result ToolResult) (ToolResult, err
 	reference.Set("note", String("The tool returned. Full output is retained; read sections instead of repeating the operation. This reference does not grant approval."))
 	reference.Set("preview", String(Prefix(strings.Join(texts, "\n"), 1000)))
 	return Answer(reference).WithIsError(isError), nil
+}
+
+// holdsUnkept says whether the messages carry a result of a host tool that declares ChatRetain false
+// (agent#448), whatever its size: an over-limit result is a reference with a preview of its text.
+func (c *SessionContext) holdsUnkept(messages []Message) bool {
+	if len(c.chatUnkept) == 0 {
+		return false
+	}
+	for _, message := range messages {
+		if message.IsText() {
+			continue
+		}
+		for _, part := range message.Parts {
+			if part.Type == "tool-result" && c.chatUnkept[part.ToolName] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // without is the step with the members named left out, as the TypeScript's rest spread leaves them.
@@ -1020,8 +1048,18 @@ func (c *SessionContext) MessagesContext(ctx context.Context, messages []Message
 			return nil, err
 		}
 	}
-	e, err := c.Ledger.Retain(Document{ID: "completed-steps", Kind: "history",
-		Label: "Earlier completed model steps", Value: MessagesValue(chosen.block)}, false)
+	// agent#448: the consumed span is the model's own transcript, which holds a result whole while it is under
+	// the result limit. Where the span holds a result of a tool that declares ChatRetain false, its entry is the
+	// run's own, as the result is; with none, the entry is the one it has always been.
+	steps := Document{ID: "completed-steps", Kind: "history",
+		Label: "Earlier completed model steps", Value: MessagesValue(chosen.block)}
+	var e *Entry
+	var err error
+	if c.holdsUnkept(chosen.block) {
+		e, err = c.Ledger.RetainPrivate(steps)
+	} else {
+		e, err = c.Ledger.Retain(steps, false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1897,6 +1935,15 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 		if ReadingTool(&session.HostTools[at]) {
 			own[session.HostTools[at].Name] = true
 		}
+		if !session.HostTools[at].ContextPolicy.KeptInChat() {
+			if held.chatUnkept == nil {
+				held.chatUnkept = map[string]bool{}
+			}
+			held.chatUnkept[session.HostTools[at].Name] = true
+		}
+	}
+	if held.Execution != nil {
+		held.Execution.unkeptInChat = held.chatUnkept
 	}
 	// ADR-0029: a host's tool with no source is not matched against the scope, which names sources, and
 	// is still refused under a delegation that no longer stands. A question or a delegation is the
