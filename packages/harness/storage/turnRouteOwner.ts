@@ -47,7 +47,7 @@ export class TurnRouteOwner {
   return scopedRouteSkills(this.policy,this.#route,this.context.skills?.routingSkills()??[],this.#askUser())
  }
  /** A load_skill of this skill is outside the narrowed catalogue; the critic and the reformat run keep the whole one. */
- skillOutside(skill:{id:string}){if(this.context.criticRunning)return false;const scope=this.skillScope();return scope.scoped&&!scope.ids.includes(skill.id)}
+ skillOutside(skill:{id:string}){if(this.context.criticRunning||this.context.storageRole==='reformat')return false;const scope=this.skillScope();return scope.scoped&&!scope.ids.includes(skill.id)}
  require(name:string,args:Record<string,unknown>={}){
   if(this.context.criticRunning)return
   if(this.#pending)throw new RouteCapabilityNeeded()
@@ -143,10 +143,12 @@ export class TurnRouteOwner {
   const instructions=context.system(routeClassifierGuidance(c.labels))
   const tools=[{name:'choose_turn_route',description:'Choose one declared route label.',schema:{type:'object',properties:{label:{type:'string',enum:labels}},required:['label'],additionalProperties:false}}]
   const opening=await context.opening(this.session.prompt,instructions,tools,this.session.context?.currentRequest)
-  const slot=openThinking({...values,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})
-  const encoded=encodeRequest({family:values.model.family,model:values.model.model,system:{head:instructions},messages:[humanText(opening)],tools,oneCallPerTurn:true,placement:'trailing-user',tier:slot.members(),maxOutputTokens:c.maxOutputTokens,reasoningField:values.capabilities.streamingQuirks.reasoningField,wholeAnswer:true,images:{count:0,bytes:0}})
-  const record:RouteClassifierRecord={binding:identity,promptDigest:routeDigest(encoded.body),status:'refused'}
+  const record:RouteClassifierRecord={binding:identity,promptDigest:routeDigest('not-dispatched'),status:'refused'}
   try{
+   // #452: the setup is inside the try, as Go's Generate holds it: a family that throws on the classifier's reasoning value leaves the turn on its default route and does not fail the run.
+   const slot=openThinking({...values,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})
+   const encoded=encodeRequest({family:values.model.family,model:values.model.model,system:{head:instructions},messages:[humanText(opening)],tools,oneCallPerTurn:true,placement:'trailing-user',tier:slot.members(),maxOutputTokens:c.maxOutputTokens,reasoningField:values.capabilities.streamingQuirks.reasoningField,wholeAnswer:true,images:{count:0,bytes:0}})
+   record.promptDigest=routeDigest(encoded.body)
    const response=await withAbort(()=>values.model.call(encoded.suffix,{method:'POST',body:encoded.body,headers:encoded.headers,signal}),signal)
    const last=context.execution.state.prompts?.at(-1);if(last)record.promptDigest=`sha256:${last.sha256}`
    if(!response.ok){context.execution.recordCompletion(modelCompletion('error',{}),'work');return record}

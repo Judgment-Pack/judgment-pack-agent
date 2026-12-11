@@ -305,4 +305,21 @@ func TestRouteSkillScopeSession(t *testing.T) {
 			t.Fatal("the reformat run's catalogue was narrowed")
 		}
 	})
+	// #452: an off-route load is refused to the author alone; the critic and the reformat run are not refused it (TypeScript: turnRouteSkillScope.test.ts).
+	t.Run("an off-route load is refused to the author alone", func(t *testing.T) {
+		_, other := scopedSkills(t)
+		c := mustScoped(t, "outside", &route, []string{listed.ID})
+		off := AdmittedSkill{Skill: other}
+		if !c.skillOutsideRoute(off) {
+			t.Fatal("the author's off-route load was not outside")
+		}
+		c.CriticReading = true
+		if c.skillOutsideRoute(off) {
+			t.Fatal("the critic's load was refused")
+		}
+		c.CriticReading, c.Reformatting = false, true
+		if c.skillOutsideRoute(off) {
+			t.Fatal("the reformat run's load was refused")
+		}
+	})
 }
