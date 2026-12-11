@@ -150,6 +150,7 @@ $pkg/framing.ts
 $pkg/framing.test.ts
 $pkg/testCases.test.ts
 $pkg/engines/failurePaths.test.ts
+$pkg/engines/errorStatusBody.test.ts
 $pkg/testing/scripted.ts
 $pkg/context/chat.ts
 $pkg/context/chat.test.ts

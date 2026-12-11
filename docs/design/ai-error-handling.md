@@ -40,6 +40,15 @@ engine (ADR-0003), a model engine that reads the wire through its own chat model
 | The runtime's socket drops during a tool call | the model reads a failed result, `tool-failed`, outcome `unknown`; the run goes on | the same | review (of the result) | no failed run |
 | The endpoint answers whole JSON where a stream was asked for | read whole and re-framed (`relay.ts`); nothing fails | (no counterpart) | none | none |
 | The same, cut short so it is not JSON | `invalid-response` | (no counterpart) | retry | offered; resumes |
+| The provider answers an error status (400 or more) with an empty or non-JSON body (an HTML page from a proxy, a status line alone) | the class its status says, as a JSON error body of that status gets: `rate-limited` for 429, `unavailable` for 5xx, `permission` for 403, and so on, with `status`, and `retryAt` where `Retry-After` is seconds or an HTTP date | (no counterpart) | the class's | the class's |
+
+A model answer with an error status is never `invalid-response`, whatever its body: that code is for
+an answer with a success status that cannot be read (agent#455). Where the run is durable, the
+answer's body is also what verifies a refusal: a body that is no complete JSON object proves nothing
+about what the provider did with the request, so the failure keeps the class, the status and the
+retry time the status and `Retry-After` give, its outcome stays `unknown`, and dispatch closes, as it
+does for a 5xx. A JSON error object is a verified refusal and keeps its outcome (`refused` for a 4xx).
+The cases are `contract/fixtures/storage/model-refusals.json`, read by the Go and TypeScript tests.
 
 No path is retried automatically: only a `refused` outcome of a class or code `failures.ts` names
 is (`RETRYABLE_REFUSAL_CLASSES`, `RETRYABLE_OVERLOAD_CODES`; the wire contract's retry rule), and

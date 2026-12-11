@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
@@ -18,12 +19,32 @@ func incompleteModel() error {
 	return failure.Authored("invalid-response", "The durable model response has no verified complete terminal outcome.", "model")
 }
 
+// unverifiedAnswer is what a response that cannot be verified is. An answer whose status is an error (400
+// or more) is classed by that status whatever its body holds, with its status and the provider's retry time
+// (Retry-After, seconds or a date): an empty, non-JSON, non-UTF-8 or oversized body is no reason to lose
+// them (#455). Its outcome stays unknown, as that of a refusal whose body is no complete JSON object always
+// was (#407): nothing shows the provider answered it, so it is no verified refusal, and dispatch closes.
+// Any other response that cannot be verified has no verified complete terminal outcome (invalid-response).
+func unverifiedAnswer(response *http.Response, now time.Time) error {
+	if response == nil || response.StatusCode < 400 || response.StatusCode > 599 {
+		return incompleteModel()
+	}
+	// The body is left out on purpose: only the status and the headers are read.
+	f := failure.Normalize(&RelayRefusal{Status: response.StatusCode, Headers: response.Header}, "model", now)
+	f.Outcome = "unknown"
+	return failure.NewError(f)
+}
+
 // QuarantineDurableResponse reads the actual response to a bounded, cancellable end,
 // validates the source family's explicit terminal protocol, and restores exactly those
 // bytes. HTTP headers, ordinary EOF, local Close and SDK advancement are not proof.
 func QuarantineDurableResponse(ctx context.Context, family EndpointKind, response *http.Response) error {
+	return quarantineDurableResponse(ctx, family, response, time.Now())
+}
+
+func quarantineDurableResponse(ctx context.Context, family EndpointKind, response *http.Response, now time.Time) error {
 	if response == nil || response.Body == nil {
-		return incompleteModel()
+		return unverifiedAnswer(response, now)
 	}
 	original := response.Body
 	stop := context.AfterFunc(ctx, func() { original.Close() })
@@ -37,13 +58,13 @@ func QuarantineDurableResponse(ctx context.Context, family EndpointKind, respons
 		return failure.Err("connection-lost", "model", "unknown")
 	}
 	if len(raw) > DurableModelBytes || !utf8.Valid(raw) {
-		return incompleteModel()
+		return unverifiedAnswer(response, now)
 	}
 	response.Body = io.NopCloser(bytes.NewReader(raw))
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		value, parseErr := Parse(raw)
 		if !utf8.Valid(raw) || parseErr != nil || !value.IsObject() {
-			return incompleteModel()
+			return unverifiedAnswer(response, now)
 		}
 		return &RelayRefusal{Status: response.StatusCode, Body: string(raw), Headers: response.Header}
 	}

@@ -1,5 +1,6 @@
 import {describe,it,expect,vi} from 'vitest'
 import fixtures from '../../../contract/fixtures/storage/model-terminals.json'
+import refusals from '../../../contract/fixtures/storage/model-refusals.json'
 import type {EndpointKind} from '../host'
 import {quarantineModelResponse,verifyModelTerminal,DURABLE_MODEL_BYTES} from './model'
 import {MemoryRunStore,type RunStore} from './run'
@@ -12,6 +13,35 @@ for(const row of fixtures.cases)it(`terminal evidence: ${row.name}`,async()=>{
  const verify=()=>verifyModelTerminal(row.family as EndpointKind,row.streamed,row.body)
  if(!row.accepted){expect(verify).toThrow();await expect(quarantineModelResponse(row.family as EndpointKind,response(row.body,row.streamed),new AbortController().signal)).rejects.toThrow()}
  else{expect(verify).not.toThrow();const value=await quarantineModelResponse(row.family as EndpointKind,response(row.body,row.streamed),new AbortController().signal);expect(await value.response.text()).toBe(row.body)}
+})
+// #455: an answer with an error status is classed by its status whatever its body holds, with its status and the provider's retry time;
+// its outcome stays unknown, because an empty or unreadable body proves no refusal. A JSON error object stays the verified refusal it was,
+// and an unreadable 2xx answer stays invalid-response with neither. Handwritten cases, read by the Go tests as well.
+for(const row of refusals.cases)it(`error status keeps its status and Retry-After: ${row.name}`,async()=>{
+ const now=Date.parse(refusals.now),headers=new Headers((row as {headers?:Record<string,string>}).headers),type=(row as {contentType?:string}).contentType
+ if(type)headers.set('content-type',type)
+ // An empty body is a response with none (null), and again an empty one the answer sent (a stream with no bytes).
+ for(const body of row.body===''?[null,'']:[row.body]){
+  const answered=new Response(body,{status:row.status,headers}),read=quarantineModelResponse(row.family as EndpointKind,answered,new AbortController().signal,now)
+  const want={version:1,source:'model',...row.failure}
+  if(row.kind==='refusal'){
+   const held=await read
+   expect(held.refusal).toBeInstanceOf(AIFailureError);expect((held.refusal as AIFailureError).failure).toEqual(want)
+   expect(await held.response.text()).toBe(row.body);expect(held.response.status).toBe(row.status)
+  }else{
+   const error=await read.then(()=>undefined,(cause:unknown)=>cause)
+   expect(error).toBeInstanceOf(AIFailureError);expect((error as AIFailureError).failure.code).toBe(row.failure.code)
+   expect({...(error as AIFailureError).failure,detail:undefined}).toEqual({...want,detail:undefined})
+  }
+ }
+})
+it('keeps the status of an error answer with no readable body: oversized, not UTF-8, cut short',async()=>{
+ const now=Date.parse(refusals.now),headers={'retry-after':'60'}
+ const failureOf=async(response:Response)=>quarantineModelResponse('openai-compatible',response,new AbortController().signal,now).then(()=>undefined,(cause:unknown)=>(cause as AIFailureError).failure)
+ expect(await failureOf(new Response('x'.repeat(DURABLE_MODEL_BYTES+1),{status:503,headers}))).toEqual({version:1,code:'unavailable',source:'model',outcome:'unknown',status:503,retryAt:'2030-01-01T00:01:00.000Z'})
+ expect(await failureOf(new Response(new Uint8Array([0xff,0xfe]),{status:404,headers}))).toEqual({version:1,code:'invalid-request',source:'model',outcome:'unknown',status:404,retryAt:'2030-01-01T00:01:00.000Z'})
+ const oversized2xx=await failureOf(new Response('x'.repeat(DURABLE_MODEL_BYTES+1),{status:200,headers}))
+ expect(oversized2xx).toMatchObject({code:'invalid-response',outcome:'unknown'});expect(oversized2xx).not.toHaveProperty('status');expect(oversized2xx).not.toHaveProperty('retryAt')
 })
 it('bounds oversized bodies and cancels never-ending bodies without completion proof',async()=>{
  await expect(quarantineModelResponse('openai-compatible',response('x'.repeat(DURABLE_MODEL_BYTES+1),true),new AbortController().signal)).rejects.toThrow()
