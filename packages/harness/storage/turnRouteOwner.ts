@@ -7,9 +7,10 @@ import type {SessionContext} from '../context/session'
 import {normalize,openThinking} from '../thinking'
 import {encodeRequest,readAnswer,humanText,type WireAnswer} from '../engines/deepagents/wire'
 import {modelCompletion} from '../completion'
-import {authoredFailure} from '../failures'
+import {authoredFailure,toolInputFailure} from '../failures'
+import {skillOutsideRouteText} from '../skills'
 import {durableOwner} from './writer'
-import {validRoutingPolicy,decideTurnRoute,restoreTurnRoute,routeOffers,routeDigest,widenedTurnRoute,matchesRouteRule,routeClassifierGuidance,ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS,type RoutingPolicy,type TurnRoute,type RouteCatalogue,type RouteClassifierRecord} from '../turnRoute'
+import {validRoutingPolicy,decideTurnRoute,restoreTurnRoute,routeOffers,routeDigest,widenedTurnRoute,matchesRouteRule,routeClassifierGuidance,scopedRouteSkills,ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS,type RoutingPolicy,type TurnRoute,type RouteCatalogue,type RouteClassifierRecord} from '../turnRoute'
 
 const needs=new WeakSet<object>()
 class RouteCapabilityNeeded extends Error {constructor(){super('TurnRouteCapabilityNeeded');needs.add(this)}}
@@ -35,7 +36,18 @@ export class TurnRouteOwner {
  get pending(){return this.#pending!==undefined}
  get route(){return this.#route?structuredClone(this.#route):undefined}
  tier(role:string){return role==='author'?(this.#classifying?this.policy.tiers[0]:this.#route?.tier):undefined}
- offers(name:string,role='author'){return role!=='author'||!this.#route||this.#classifying||routeOffers(this.#route,this.catalogue,name)}
+ offers(name:string,role='author'){
+  if(role==='author'&&this.#route&&!this.#classifying&&(name==='load_skill'||name==='unload_skill')){const scope=this.skillScope();if(scope.scoped&&!scope.ids.length)return false}
+  return role!=='author'||!this.#route||this.#classifying||routeOffers(this.#route,this.catalogue,name)
+ }
+ #askUser(){return this.catalogue.tools.some(t=>t.name==='ask_user'&&t.operation==='ask'&&t.effect==='pure'&&t.interaction==='question')}
+ /** #447: the skill ids the turn's catalogue lists and whether the route narrows them (skillScope `route`, a route not decided by default and not widened). A classifying or undecided turn is not narrowed. */
+ skillScope():{ids:string[];scoped:boolean}{
+  if(!this.#route||this.#classifying)return {ids:[],scoped:false}
+  return scopedRouteSkills(this.policy,this.#route,this.context.skills?.routingSkills()??[],this.#askUser())
+ }
+ /** A load_skill of this skill is outside the narrowed catalogue; the critic and the reformat run keep the whole one. */
+ skillOutside(skill:{id:string}){if(this.context.criticRunning)return false;const scope=this.skillScope();return scope.scoped&&!scope.ids.includes(skill.id)}
  require(name:string,args:Record<string,unknown>={}){
   if(this.context.criticRunning)return
   if(this.#pending)throw new RouteCapabilityNeeded()
@@ -43,6 +55,8 @@ export class TurnRouteOwner {
   let capability=name
   if(name==='load_skill'&&typeof args.name==='string'){
    const skill=this.context.skills?.routingSkills().find(s=>s.name===args.name)
+   // #447: under skillScope `route` a skill the route does not list is refused by the gate as a tool error (skill_outside_route); it never sets pending and the route is never widened.
+   if(skill&&this.skillOutside(skill))return
    if(skill&&!(skill.askingWell&&this.catalogue.tools.some(t=>t.name==='ask_user'&&t.operation==='ask'&&t.effect==='pure'&&t.interaction==='question'))&&this.#route.decidedBy!=='default'&&!this.#route.widened&&!this.#route.skills.includes(skill.id))capability=skill.id
   }
   const knownSkill=this.catalogue.skills.includes(capability)
@@ -111,7 +125,11 @@ export class TurnRouteOwner {
   const current=()=>{if(!live||callbacks.signal.aborted||canonicalJSON(request)!==identity||this.#route?.bindingDigest!==route)throw Error('TurnRouteCapabilityIdentityChanged')}
   const needed=async(need:{kind:'tool'|'skill'|'planning';name:string})=>{
    current();if(!need||Object.keys(need).some(k=>!['kind','name'].includes(k))||!['tool','skill','planning'].includes(need.kind)||typeof need.name!=='string'||need.kind==='planning'&&need.name!=='update_plan'||need.kind==='skill'&&!this.catalogue.skills.includes(need.name)||need.kind!=='skill'&&!this.catalogue.tools.some(t=>t.name===need.name))throw Error('TurnRouteCapabilityIdentityChanged')
-   observeNativeWitness(witness);this.require(need.name);throw Error('TurnRouteCapabilityAlreadyOffered')
+   observeNativeWitness(witness)
+   // #447: a skill outside a route-scoped catalogue is refused, never widened to.
+   const outside=need.kind==='skill'?this.context.skills?.routingSkills().find(s=>s.id===need.name&&this.skillOutside(s)):undefined
+   if(outside)throw toolInputFailure(skillOutsideRouteText(outside.name))
+   this.require(need.name);throw Error('TurnRouteCapabilityAlreadyOffered')
   }
   try{await run(request,{...callbacks,providerRelease:composeProviderRelease(callbacks.providerRelease,release.capability),capabilityNeeded:needed,tool:async(call,signal)=>{current();observeNativeWitness(witness);this.require(call.name,call.arguments);return callbacks.tool(call,signal)}})}catch(error){problem=error}finally{live=false}
   const acknowledged=release.finish()
@@ -148,7 +166,7 @@ export class TurnRouteOwner {
 }
 export function routingPolicyFromMembers(m:import('../policy').PolicyMembers):RoutingPolicy|undefined{
  const mode=m['routing.mode']?.value;if(mode===undefined||mode==='off')return
- const policy=Object.fromEntries(['mode','tiers','rules','classifier'].filter(k=>m[`routing.${k}`]!==undefined).map(k=>[k,m[`routing.${k}`]!.value]));if(!validRoutingPolicy(policy))throw authoredFailure('configuration','TurnRoutePolicyInvalid: routing requires an exact bounded declaration.','context');return policy
+ const policy=Object.fromEntries(['mode','tiers','rules','classifier','skillScope'].filter(k=>m[`routing.${k}`]!==undefined).map(k=>[k,m[`routing.${k}`]!.value]));if(!validRoutingPolicy(policy))throw authoredFailure('configuration','TurnRoutePolicyInvalid: routing requires an exact bounded declaration.','context');return policy
 }
 /** Ceiling is rechecked after every canonical request rewrite, before physical claim. */
 export function enforceRouteClassifierCeiling(family:string,raw:string,ceiling:number):string{

@@ -15901,9 +15901,10 @@ type PolicyRouting struct {
 	Tiers      []string                 `json:"tiers,omitzero"`
 	Rules      []PolicyRoutingRulesItem `json:"rules,omitzero"`
 	Classifier *PolicyRoutingClassifier `json:"classifier,omitzero"`
+	SkillScope *string                  `json:"skillScope,omitzero"`
 }
 
-var policyRoutingMembers = []string{"mode", "tiers", "rules", "classifier"}
+var policyRoutingMembers = []string{"mode", "tiers", "rules", "classifier", "skillScope"}
 
 // UnmarshalJSON decodes a PolicyRouting object and refuses a member the closed schema does not name.
 func (v *PolicyRouting) UnmarshalJSON(data []byte) error {
@@ -28465,9 +28466,10 @@ type TurnRoutePolicy struct {
 	Tiers      []string                   `json:"tiers"`
 	Rules      []TurnRoutePolicyRulesItem `json:"rules,omitzero"`
 	Classifier *TurnRoutePolicyClassifier `json:"classifier,omitzero"`
+	SkillScope *string                    `json:"skillScope,omitzero"`
 }
 
-var turnRoutePolicyMembers = []string{"mode", "tiers", "rules", "classifier"}
+var turnRoutePolicyMembers = []string{"mode", "tiers", "rules", "classifier", "skillScope"}
 
 // UnmarshalJSON decodes a TurnRoutePolicy object and refuses a member the closed schema does not name.
 func (v *TurnRoutePolicy) UnmarshalJSON(data []byte) error {

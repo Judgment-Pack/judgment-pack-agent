@@ -3628,8 +3628,8 @@
   {
    "name": "the loaded skills' block is placed in the system text, so the stable prefix moves with a load",
    "file": "context/session.ts",
-   "find": " system(guidance:string,tools=''){return systemText(guidance,this.hostParts,tools)+this.skillCatalogue}",
-   "replace": " system(guidance:string,tools=''){return systemText(guidance,this.hostParts,tools)+this.skillCatalogue+(this.skills?.section()??'')}",
+   "find": " system(guidance:string,tools=''){return systemText(guidance,this.hostParts,tools)+this.skillCatalogueSection()}",
+   "replace": " system(guidance:string,tools=''){return systemText(guidance,this.hostParts,tools)+this.skillCatalogueSection()+(this.skills?.section()??'')}",
    "tests": [
     "skills.test.ts",
     "certification/scenarios.test.ts"
@@ -4176,8 +4176,8 @@
   {
    "name": "proposal edits draft in system text",
    "file": "context/session.ts",
-   "find": "return systemText(guidance,this.hostParts,tools)+this.skillCatalogue",
-   "replace": "return systemText(guidance,this.hostParts,tools)+this.skillCatalogue+(this.drafts?.section()??'')",
+   "find": "return systemText(guidance,this.hostParts,tools)+this.skillCatalogueSection()",
+   "replace": "return systemText(guidance,this.hostParts,tools)+this.skillCatalogueSection()+(this.drafts?.section()??'')",
    "tests": [
     "certification/proposal-edits.test.ts"
    ],
@@ -18877,6 +18877,66 @@
    "status": "caught",
    "origin": "agent#425",
    "note": "The request rewrite refuses a cap the policy admits, so a policy with maxOutputTokens 65 to 256 never sends its classifier and every turn takes the default route. Caught at turnRouteConsumer.test.ts > sends the classifier request with the policy's cap of 65 and of 256 output tokens, on vercel and deepagents. Go twin: none; Go has no second bound."
+  },
+  {
+   "name": "#447 an off-route load_skill reaches the loader instead of the skill_outside_route refusal",
+   "file": "skills.ts",
+   "find": "if (this.run.outsideRoute?.(skill) === true) throw toolInputFailure(skillOutsideRouteText(name))",
+   "replace": "void 0",
+   "tests": [
+    "turnRouteSkillScope.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#447",
+   "note": "SkillGate.load. Without it a skill the route does not list is loaded under skillScope route, so the narrowing is only a catalogue and not a boundary. Caught at turnRouteSkillScope.test.ts > lists the route's skills, answers an off-route load as a tool error and keeps the route (the load succeeds where the tool error is required). Go twin: the outsideRoute check in SkillGate.load (go/context/skills.go), caught by hand at TestRouteSkillScopeSession."
+  },
+  {
+   "name": "#447 an off-route load_skill asks to widen the route under skillScope route",
+   "file": "storage/turnRouteOwner.ts",
+   "find": "if(skill&&this.skillOutside(skill))return",
+   "replace": "void 0",
+   "tests": [
+    "turnRouteSkillScope.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#447",
+   "note": "TurnRouteOwner.require. Without the early return an off-route load falls through to the capability path, sets pending and widens the turn, which skillScope route exists to refuse. Caught at turnRouteSkillScope.test.ts > lists the route's skills, answers an off-route load as a tool error and keeps the route (require throws RouteCapabilityNeeded and pending is true). Go twin: the skillOutsideLocked return in RequireRouteCapability (go/context/turn_route_owner.go), caught by hand at TestRouteSkillScopeSession."
+  },
+  {
+   "name": "#447 a route-scoped turn that lists no skill still offers load_skill and unload_skill",
+   "file": "storage/turnRouteOwner.ts",
+   "find": "if(scope.scoped&&!scope.ids.length)return false",
+   "replace": "void scope",
+   "tests": [
+    "turnRouteSkillScope.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#447",
+   "note": "TurnRouteOwner.offers. Without it a route with no skills is offered loaders that can only be refused. Caught at turnRouteSkillScope.test.ts > offers no loaders and no catalogue to a route with no skills. Go twin: the skillScopeLocked branch of RouteOffers (go/context/turn_route_owner.go), caught by hand at TestRouteSkillScopeSession."
+  },
+  {
+   "name": "#447 skillScope route narrows a turn decided by default",
+   "file": "turnRoute.ts",
+   "find": "policy.skillScope==='route'&&route.decidedBy!=='default'&&!route.widened",
+   "replace": "policy.skillScope==='route'&&!route.widened",
+   "tests": [
+    "turnRouteSkillScope.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#447",
+   "note": "routeSkillScoped. A default-decided turn is the full eligible offer; narrowing it would take skills away with no route having chosen to. Caught at turnRouteSkillScope.test.ts > the shared rows (the default-decided row) and keeps today's behaviour for a default-decided turn. Go twin: RouteSkillScoped (go/context/turn_route.go), caught by hand at TestRouteSkillScopeFixtureRows."
+  },
+  {
+   "name": "#447 the system text lists every skill under skillScope route",
+   "file": "context/session.ts",
+   "find": "return scope.scoped?catalogueSkills(this.cataloguedSkills.filter(s=>scope.ids.includes(s.id)),this.policy,this.marker).section:this.skillCatalogue",
+   "replace": "return this.skillCatalogue",
+   "tests": [
+    "turnRouteSkillScope.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#447",
+   "note": "SessionContext.skillCatalogueSection. Without it the model is shown skills it can no longer load. Caught at turnRouteSkillScope.test.ts > lists the route's skills, answers an off-route load as a tool error and keeps the route (the system text names other_style). Go twin: SessionContext.skillCatalogueSection (go/context/turn_route_owner.go), caught by hand at TestRouteSkillScopeSession."
   }
  ]
 }

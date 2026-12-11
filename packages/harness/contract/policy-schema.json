@@ -643,6 +643,10 @@
             "maxOutputTokens",
             "timeoutMilliseconds"
           ]
+        },
+        "skillScope": {
+          "description": "Which skills a turn's catalogue lists. \"run\" (the default, and the same as leaving the member out) lists every skill the run declares, as before. \"route\" lists only the skills of a route decided by the host, a rule or the classifier, offers load_skill and unload_skill only when that list is not empty, and answers a load of a skill outside it with the tool error skill_outside_route, the route kept; a turn decided by default, and a turn after a widening, list every skill. A v0.18.0 reader refuses a policy that holds the member.",
+          "enum": ["run", "route"]
         }
       }
     },
