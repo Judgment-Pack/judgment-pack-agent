@@ -298,6 +298,12 @@
           "maximum": 4194304,
           "default": 65536,
           "description": "UTF-8 bytes of the current draft pack, bounded as the existing test pack."
+        },
+        "toolCallsPerResponse": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "The most tool calls one response may make, the parent's and its delegated children's together (the coordinator's MAX_TOOLS, 20; the context tools are not counted). A host may lower it for a narrow route or an unattended job; the call past it is not made and the model reads the refusal it reads at 20, with the lowered number in it, and the execution state's toolCalls states the lowered limit. Absent is 20, today's behaviour: the member has no table default, so a run that does not state it resolves, checkpoints and reports exactly as before. Refused at configuration below 1 and above 20. A policy layer that sets it is a version 2 layer (the published version 1 graph is frozen); a v0.18.0 reader refuses a layer that holds it, its budget member list being closed."
         }
       },
       "additionalProperties": false
@@ -615,6 +621,21 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 30000
+            },
+            "reasoning": {
+              "description": "routing.classifier.reasoning: the reasoning setting the route classifier's request alone is sent with, the same values as a model binding's reasoning (off and none are the provider's own off forms, where it has one). Absent is today's behaviour: the classifier is sent at the first explicit tier. It is part of the routing policy the route's bindingDigest binds, so a policy that states it routes under another binding than one that does not; the author's request never carries it. Where the provider cannot send the setting the classifier records unsupported and the turn takes the default route; no other setting is sent in its place.",
+              "enum": [
+                "off",
+                "on",
+                "ultra",
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
             }
           },
           "required": [

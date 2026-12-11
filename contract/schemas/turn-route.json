@@ -515,6 +515,21 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 30000
+            },
+            "reasoning": {
+              "description": "routing.classifier.reasoning: the reasoning setting the route classifier's request alone is sent with, the same values as a model binding's reasoning (off and none are the provider's own off forms, where it has one). Absent is today's behaviour: the classifier is sent at the first explicit tier. It is part of the routing policy the route's bindingDigest binds, so a policy that states it routes under another binding than one that does not; the author's request never carries it. Where the provider cannot send the setting the classifier records unsupported and the turn takes the default route; no other setting is sent in its place.",
+              "enum": [
+                "off",
+                "on",
+                "ultra",
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
             }
           },
           "required": [

@@ -18,6 +18,10 @@ import (
 // The private classifier stage selects a single physical attempt below retry/failover.
 func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config runcontext.RouteClassifier) (runcontext.RouteClassifierRecord, error) {
 	record := runcontext.RouteClassifierRecord{Binding: runcontext.RouteDigest(map[string]any{"provider": r.sc.Provider("author"), "model": r.run.ModelID()}), PromptDigest: runcontext.RouteDigest("not-dispatched"), Status: "refused"}
+	if config.Reasoning != "" {
+		// routing.classifier.reasoning is this request's setting, never the author's; absent keeps the route's tier.
+		tier = config.Reasoning
+	}
 	labels := []string{}
 	for label := range config.Labels {
 		labels = append(labels, label)

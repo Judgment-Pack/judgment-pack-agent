@@ -862,6 +862,15 @@ describe('the rest of agent#13',()=>{
   // A child is told its own budget.
   expect(stated(sent.find(isChild)!)).toMatchObject({unit:'tool-calls',used:0,limit:6,remaining:6,scope:'task'})
  })
+
+ // agent#445: a host lowers the response's limit with policy.budget.toolCallsPerResponse; the state states the limit in force.
+ it('states the tool-call limit the host lowered in the execution state',async()=>{
+  const {sent,call}=scripted(one=>isChild(one)?sse('Finding.'):toolMessages(one).length===0?sse(undefined,{name:DELEGATE_TOOL,args:{tasks:[task('Check','analyze')]}}):sse('Done.'))
+  await collect(withDelegation(vercel),apiSession({model:{family:'openai-compatible',model:'fixture',call},policy:{version:2,budget:{toolCallsPerResponse:2}}}))
+  const stated=(one:Sent)=>JSON.parse(texts(one).join('\n').match(/"toolCalls":(\{[^}]*\})/)![1]!) as Record<string,unknown>
+  expect(stated(parentRequests(sent)[0]!)).toMatchObject({unit:'tool-calls',used:0,limit:2,remaining:2,scope:'response'})
+  expect(stated(sent.find(isChild)!)).toMatchObject({limit:6,scope:'task'})
+ })
 })
 
 describe('limits after the review of agent#35',()=>{

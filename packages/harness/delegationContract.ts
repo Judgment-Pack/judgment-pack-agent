@@ -11,6 +11,17 @@ export const DELEGATE_TOOL = 'delegate_tasks'
  * execution state's `toolCalls` (agent#13).
  */
 export const MAX_TOOLS = 20
+/**
+ * The tool calls one response may make where the host set budget.toolCallsPerResponse to `lowered` (1 to 20, which
+ * policy admission holds; absent is MAX_TOOLS), else MAX_TOOLS. A value outside that range is never read as a limit:
+ * the member can lower the limit and never raise it. DELEGATION_INSTRUCTIONS states MAX_TOOLS as the most; the
+ * execution state's `toolCalls` states the limit in force.
+ */
+export const toolLimit = (lowered?: unknown): number => typeof lowered === 'number' && Number.isInteger(lowered) && lowered >= 1 && lowered < MAX_TOOLS ? lowered : MAX_TOOLS
+/** What a call past the response's tool-call limit is answered with: a child's, then the parent's. */
+export const toolCallsRefusal = (limit: number, child: boolean): string => child
+  ? `This response has made its ${limit} tool calls, the parent’s and its children’s together; this call was not made. Return the findings you have to the parent.`
+  : `This response has made its ${limit} tool calls, yours and your delegated children’s together (toolCalls in the execution state); this call was not made. Answer from the results you have.`
 /** The batches one response may run (agent#14): more than one, each within the shared limits. */
 export const MAX_BATCHES = 4
 /**

@@ -78,7 +78,14 @@ type RouteClassifier struct {
 	Labels              map[string]RouteLabel `json:"labels"`
 	MaxOutputTokens     int                   `json:"maxOutputTokens"`
 	TimeoutMilliseconds int                   `json:"timeoutMilliseconds"`
+	// Reasoning is routing.classifier.reasoning: the setting the classifier request alone is sent with ("" is absent, the
+	// first explicit tier). It is in the routing policy, so in the route's bindingDigest.
+	Reasoning string `json:"reasoning,omitempty"`
 }
+
+// routeReasoning are the values of a model binding's reasoning (policy.json, models.<role>.reasoning).
+var routeReasoning = []string{"off", "on", "ultra", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
 type RoutingPolicy struct {
 	Mode       string           `json:"mode"`
 	Tiers      []string         `json:"tiers"`
@@ -290,7 +297,7 @@ func ValidRoutingPolicy(p RoutingPolicy) bool {
 		return false
 	}
 	if c := p.Classifier; c != nil {
-		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 {
+		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 || c.Reasoning != "" && !slices.Contains(routeReasoning, c.Reasoning) {
 			return false
 		}
 		for label, r := range c.Labels {

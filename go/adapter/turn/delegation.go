@@ -26,6 +26,17 @@ const DelegateTool = "delegate_tasks"
 // DelegationInstructions and in the execution state's toolCalls (agent#13).
 const MaxTools = 20
 
+// ToolLimit is toolLimit: the tool calls one response may make where the host set budget.toolCallsPerResponse to
+// lowered (a member of 1 to 20 that policy admission holds; 0 is absent), else MaxTools. A value outside that range
+// is never read as a limit: it gives MaxTools, so the member can lower the limit and never raise it. The
+// DelegationInstructions text states MaxTools as the most; the execution state's toolCalls states the limit in force.
+func ToolLimit(lowered int) int {
+	if lowered >= 1 && lowered < MaxTools {
+		return lowered
+	}
+	return MaxTools
+}
+
 // MaxBatches is MAX_BATCHES: the batches one response may run (agent#14), each within the shared
 // limits.
 const MaxBatches = 4

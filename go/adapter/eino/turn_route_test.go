@@ -307,3 +307,63 @@ func TestTurnRouteEinoClassifierRequestIsTheContractsVector(t *testing.T) {
 		})
 	}
 }
+
+// #446: routing.classifier.reasoning is the classifier request's own setting. The classifier request carries it, the
+// author's request never does, the route record keeps it, and the route's bindingDigest differs from the same policy
+// without it. Absent, the classifier request is what the contract's vector holds (the test above).
+func TestTurnRouteEinoClassifierReasoningIsTheClassifiersOwn(t *testing.T) {
+	ran := func(t *testing.T, id string, reasoning string) ([]string, *contract.TurnRoute) {
+		store := runcontext.NewMemoryRunStore(runcontext.MemoryRunStoreOptions{})
+		run := observationRun(store)
+		run.Context.RunStore.ID = id
+		run.Prompt, run.ModelName, run.Wire = "Answer this request.", "fixture", "openai-compatible"
+		choice := map[string]any{"route": "agent", "tier": "off", "skills": []string{}, "tools": []string{}, "operations": "all", "planning": "withheld"}
+		classifier := map[string]any{"labels": map[string]any{"cheap": choice, "general": choice}, "maxOutputTokens": 32, "timeoutMilliseconds": 1000}
+		if reasoning != "" {
+			classifier["reasoning"] = reasoning
+		}
+		run.Policy = runcontext.PolicyLayer{"version": 2, "routing": map[string]any{"mode": "auto", "tiers": []string{"off", "on"}, "classifier": classifier}}
+		bodies := []string{}
+		run.Model = func(_ context.Context, _ string, request relay.Request) (*http.Response, error) {
+			bodies = append(bodies, string(request.Body))
+			if len(bodies) == 1 {
+				return observationReply(`{"label":"cheap"}`, nil), nil
+			}
+			return observationReply("Done.", nil), nil
+		}
+		if err := eino.New().Run(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+		head, err := store.Load(context.Background(), id)
+		if err != nil || head == nil || len(bodies) != 2 {
+			t.Fatalf("%s: head %v, %d calls: %v %v", id, head != nil, len(bodies), err, bodies)
+		}
+		value, _ := runcontext.ParseJSON(head.Checkpoint)
+		saved, err := runcontext.ReadExecution(value)
+		if err != nil || saved == nil || saved.TurnRoute == nil || saved.TurnRoute.Classifier == nil {
+			t.Fatalf("classifier route not recorded: %v", err)
+		}
+		return bodies, saved.TurnRoute
+	}
+	without, routeWithout := ran(t, "route-reasoning-none", "")
+	with, routeWith := ran(t, "route-reasoning-on", "on")
+	effort := func(body string) string {
+		var sent struct {
+			Effort string `json:"reasoning_effort"`
+		}
+		_ = json.Unmarshal([]byte(body), &sent)
+		return sent.Effort
+	}
+	if effort(with[0]) == "" || effort(with[0]) == effort(without[0]) {
+		t.Fatalf("the classifier request lacks the setting:\n%s\n%s", with[0], without[0])
+	}
+	if with[1] != without[1] {
+		t.Fatalf("the author's request changed with the classifier's setting:\n%s\n%s", with[1], without[1])
+	}
+	if routeWith.BindingDigest == routeWithout.BindingDigest {
+		t.Fatal("the setting is not bound into the route's bindingDigest")
+	}
+	if _, err := runcontext.ReadRoutingPolicy(map[string]any{"mode": "auto", "tiers": []string{"off"}, "classifier": map[string]any{"labels": map[string]any{"cheap": map[string]any{"route": "agent", "skills": []string{}, "tools": "all", "operations": "all", "planning": "withheld"}}, "maxOutputTokens": 32, "timeoutMilliseconds": 1000, "reasoning": "deep"}}); err == nil {
+		t.Fatal("a reasoning value outside a binding's values is admitted")
+	}
+}

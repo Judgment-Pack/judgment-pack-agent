@@ -141,7 +141,7 @@ export class TurnRouteOwner {
   const instructions=context.system(routeClassifierGuidance(c.labels))
   const tools=[{name:'choose_turn_route',description:'Choose one declared route label.',schema:{type:'object',properties:{label:{type:'string',enum:labels}},required:['label'],additionalProperties:false}}]
   const opening=await context.opening(this.session.prompt,instructions,tools,this.session.context?.currentRequest)
-  const slot=openThinking({...values,reasoning:normalize(this.policy.tiers[0] as import('../host').ThinkingTier,values.model.family)})
+  const slot=openThinking({...values,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})
   const encoded=encodeRequest({family:values.model.family,model:values.model.model,system:{head:instructions},messages:[humanText(opening)],tools,oneCallPerTurn:true,placement:'trailing-user',tier:slot.members(),maxOutputTokens:c.maxOutputTokens,reasoningField:values.capabilities.streamingQuirks.reasoningField,wholeAnswer:true,images:{count:0,bytes:0}})
   const record:RouteClassifierRecord={binding:identity,promptDigest:routeDigest(encoded.body),status:'refused'}
   try{
