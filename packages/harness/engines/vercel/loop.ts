@@ -1,4 +1,4 @@
-import {registeredTaskDelegationTool} from '../../storage/writer'
+import {registeredTaskDelegationTool,DurableRequestUnrecordable} from '../../storage/writer'
 import {RECOVER_REPEATED_WORK_INSTRUCTIONS,REPEATED_WORK_INSTRUCTIONS} from '../../execution/progress'
 import {canFinishResponse,completionFailureCode,FINISH_RESPONSE_INSTRUCTIONS,modelCompletion,type ModelCompletion} from '../../completion'
 import {failureEvent,authoredFailure,toolFailureResult,normalizeFailure,AIFailureError} from '../../failures'
@@ -57,7 +57,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { readModelQuestion } from '../../questions'
 import { questionFailureResult } from '../../questionFailure'
-import { dynamicTool, jsonSchema, stepCountIs, streamText } from 'ai'
+import { dynamicTool, jsonSchema, stepCountIs, streamText, wrapLanguageModel } from 'ai'
 import {
   SYSTEM,
   conversationSystem,
@@ -116,6 +116,7 @@ import {
 import { refusedSchemaKeyword, refusedSchemaSentence } from '../../geminiSchema'
 import { eventChannel } from './channel'
 import { placeholderBase, relayFetch, signatureLedger, signatureOf } from './relay'
+import { lostNumberMiddleware, lostNumbers, type LostNumbers } from './lostNumbers'
 import { retryingCall } from './retry'
 import type { LanguageModel, ToolSet, ModelMessage, SystemModelMessage, Tool } from 'ai'
 import type { AssistantEngine, EndpointCapabilities, EndpointKind, StatePlacement, ThinkingTier } from '../../host'
@@ -400,7 +401,8 @@ function modelFor(
   ledger: SignatureLedger,
   onTruncated: (reason: string) => void,
   slot: ThinkingSlot,
-  quirks: StreamingQuirks
+  quirks: StreamingQuirks,
+  lost: LostNumbers
 ): LanguageModel {
   const fetch = relayFetch({
     family: session.values.model.family,
@@ -414,11 +416,14 @@ function modelFor(
     // The record's streaming quirks (agent#4): the member reasoning streams
     // in, and whether the endpoint is asked for a whole answer.
     reasoningField: quirks.reasoningField,
-    wholeAnswer: quirks.wholeJsonAnswer
+    wholeAnswer: quirks.wholeJsonAnswer,
+    marks: lost
   })
   const baseURL = placeholderBase(session.values.model.family)
   if (session.values.model.family === 'gemini') {
-    return createGoogleGenerativeAI({
+    // **Wrapped, so each call the provider makes is counted as it leaves it** (#286): the id the dispatch
+    // is handed is only known there, and the mark the relay made is by ordinal. See `lostNumbers.ts`.
+    return wrapLanguageModel({ model: createGoogleGenerativeAI({
       baseURL,
       // `createGoogleGenerativeAI` reaches `loadApiKey` the way
       // `createAnthropic` does and **throws** in a browser with no key rather
@@ -428,7 +433,7 @@ function modelFor(
       // before injecting the configured key.
       apiKey: 'placeholder-the-desk-relay-injects-the-key',
       fetch
-    })(session.values.model.model)
+    })(session.values.model.model), middleware: lostNumberMiddleware(lost) })
   }
   if (session.values.model.family === 'anthropic') {
     return createAnthropic({
@@ -670,6 +675,8 @@ export function runVercelLoop(
   // Where the state goes after the first request, once per run.
   let placement = statePlacement(session.values.model.family, session.values.reasoning?.tier, capabilities)
   const ledger = signatureLedger()
+  // The calls of a Gemini answer whose numbers the provider lost (#286), shared by the author's model and the critic's.
+  const lost = lostNumbers()
   /**
    * The truncation notice, **delivered at the transition rather than owed**.
    *
@@ -1020,14 +1027,32 @@ export function runVercelLoop(
       return answerIsData(tool, tool.name, projected) && tool.name !== PROPOSE_PACK_TOOL ? asData(tool.name, projected, separated.images) : { result: projected, images: separated.images }
     }
     /**
+     * A call the Gemini provider could not hand on as the model wrote it (#286): a number past a double
+     * reads as an infinity, which the provider writes as `null`, so the call's arguments are not the
+     * model's. It is refused with the refusal a host write the record cannot hold gets
+     * (`DurableRequestUnrecordable`), before an approval is asked, a row is claimed or the tool is reached,
+     * whether or not the run has a store and whether the tool reads or writes: the tool is never run with a
+     * `null` the model did not write. The model can write the number another way and ask again.
+     */
+    const refuseLostNumber = async (name: string, args: unknown): Promise<Ran> => {
+      if (awaitingInput) throw new DOMException('Waiting for input', 'AbortError')
+      executionSignal.throwIfAborted()
+      const result = toolFailureResult(new DurableRequestUnrecordable())
+      const callId = crypto.randomUUID()
+      await deliver({ type: 'tool_call', callId, name, args })
+      await deliver({ type: 'tool_result', callId, name, isError: true, text: result.content[0]!.text, structured: result.structuredContent })
+      return bare(result)
+    }
+    /**
      * A call the SDK made: its images are shown after the tool message that
      * carries its result, and a reading tool's answer is shown as its data block,
      * through `toModelOutput` (agent#12). The call id's earlier entry is cleared
      * before the call is dispatched.
      */
-    const sdkCall = async (dispatch: () => Promise<Ran>, name: string, toolCallId: string): Promise<McpToolResult> => {
+    const sdkCall = async (dispatch: () => Promise<Ran>, name: string, toolCallId: string, input: unknown): Promise<McpToolResult> => {
       framed.delete(toolCallId)
-      const { result, images, framed: data } = await dispatch()
+      // A Gemini call whose number the provider lost is refused before anything else is asked of it (#286).
+      const { result, images, framed: data } = await (lost.refused(toolCallId) ? refuseLostNumber(name, input) : dispatch())
       if (data !== undefined) framed.set(toolCallId, data)
       if (images.length > 0) imagesByCall.set(toolCallId, imageMessage(name, images))
       return result
@@ -1036,10 +1061,10 @@ export function runVercelLoop(
       session.values.model.family,
       schemaOf,
       session.values.tools,
-      (name, input, toolCallId) => sdkCall(() => runRuntime(name, input), name, toolCallId),
+      (name, input, toolCallId) => sdkCall(() => runRuntime(name, input), name, toolCallId, input),
       // agent#430: every host tool the run holds, so the critic's readers stay when the author's offer goes without them.
       session.values.servedHostTools,
-      (tool, input, toolCallId) => sdkCall(() => runHost(tool, input), tool.name, toolCallId),
+      (tool, input, toolCallId) => sdkCall(() => runHost(tool, input), tool.name, toolCallId, input),
       (callId, output) => {
         const data = framed.get(callId)
         return data === undefined ? shownAsAnswered(callId, output) : { type: 'text', value: data }
@@ -1101,7 +1126,7 @@ export function runVercelLoop(
       fallback:(reason)=>context.fallback(recording!==null?'critic':'author',reason),
       onSwitch:async({from,to,reason})=>{await channel.push({type:'connection_switched',role:recording!==null?'critic':'author',from,to,reason})}
     })
-    const model = modelFor(session, call, executionSignal, ledger, onTruncated, slot, capabilities.streamingQuirks)
+    const model = modelFor(session, call, executionSignal, ledger, onTruncated, slot, capabilities.streamingQuirks, lost)
     // See REHEARSAL_HOOK. The key is the constant, never a literal.
     const refine = {
       [REHEARSAL_TOOL]: (input: unknown) => {
@@ -1550,7 +1575,7 @@ export function runVercelLoop(
        criticModelId = context.models(id).critic
        if (criticModelId !== session.values.model.model || retiered || criticBinding) {
          // The same connection, relay and capability record: only the model id differs.
-         criticModel = modelFor({ ...session, values:session.values.withModel(criticModelId) }, call, executionSignal, ledger, onTruncated, slot, capabilities.streamingQuirks)
+         criticModel = modelFor({ ...session, values:session.values.withModel(criticModelId) }, call, executionSignal, ledger, onTruncated, slot, capabilities.streamingQuirks, lost)
        }
        for (;;) {
         const critic = streamText({

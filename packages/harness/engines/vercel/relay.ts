@@ -31,6 +31,7 @@ import { TIER_MEMBERS, isTruncatedSignature } from '../../thinking'
 import type { EndpointKind } from '../../host'
 import type { ModelCall } from '../../engine'
 import type { ReasoningField } from '../../capabilities'
+import type { LostNumbers } from './lostNumbers'
 
 /**
  * The origin the SDK composes against, and which nothing ever resolves.
@@ -630,9 +631,15 @@ export function relayFetch(options: {
    * whole answer, and the answer is re-framed into the stream the SDK reads.
    */
   wholeAnswer?: boolean
+  /**
+   * Where a Gemini answer is read for the calls whose numbers the provider will lose (#286). Read on the
+   * Gemini wire only: another family's answer passes as it always has.
+   */
+  marks?: LostNumbers
 }): typeof fetch {
   const base = placeholderBase(options.family)
   const run = options.signal
+  const marks = options.family === 'gemini' ? options.marks : undefined
   const send = async (input: unknown, init?: RequestInit): Promise<Response> => {
     const suffix = typeof input === 'string' ? suffixOf(input, base, options.family) : undefined
     if (suffix === undefined) throw new Error(ADDRESS_REFUSED)
@@ -668,6 +675,8 @@ export function relayFetch(options: {
     }
     // What the SDK asked for, before the record's quirks change what is sent.
     const sdkStreams = asksToStream(options.family, suffix, composed)
+    // A new answer is read from its first frame: what the last one marked is no longer anyone's.
+    marks?.begin()
     const pinned = options.family === 'openai-compatible' ? (options.reasoningField ?? null) : null
     if (pinned === 'reasoning') body = carriedAs(body, pinned)
     let address = suffix
@@ -686,9 +695,12 @@ export function relayFetch(options: {
       run
     )
     if (!answered.ok) return answered
-    if (isEventStream(answered)) return pinned === null ? answered : pinnedStream(answered, pinned)
+    if (isEventStream(answered)) {
+      const streamed = pinned === null ? answered : pinnedStream(answered, pinned)
+      return marks === undefined ? streamed : readCalls(streamed, marks)
+    }
     // The SDK asked to stream and the endpoint answered whole. See `reframe`.
-    if (!sdkStreams) return answered
+    if (!sdkStreams) return marks === undefined ? answered : await readWholeCalls(answered, marks, run)
     // Reading a body is an await on the world like any other: a stalled body
     // must not outlive the run it belongs to.
     //
@@ -708,6 +720,8 @@ export function relayFetch(options: {
       throw authoredFailure('invalid-response', 'the endpoint answered whole where a stream was asked for, and its answer is not complete JSON', 'model')
     }
     if (pinned !== null) unpin(payload, 'message', pinned)
+    // Before `reframe` writes it out: an infinity is `null` in what the SDK is handed.
+    marks?.answer(payload, true)
     return new Response(reframe(options.family, payload), {
       status: answered.status,
       statusText: answered.statusText,
@@ -715,6 +729,56 @@ export function relayFetch(options: {
     })
   }
   return send as unknown as typeof fetch
+}
+
+/**
+ * A Gemini stream, its `data:` lines read for the calls whose numbers the provider will lose (#286), and
+ * passed on as they came.
+ *
+ * **A line is read before the bytes that end its event go on**, so the mark for a call is made before the
+ * provider can read the event that holds it. A line is whole where its line ending has arrived; the last
+ * one, with none, is read when the stream ends. The bytes are never changed.
+ */
+function readCalls(answered: Response, marks: LostNumbers): Response {
+  if (answered.body === null) return answered
+  const decoder = new TextDecoder()
+  let held = ''
+  const read = (line: string) => {
+    if (line.startsWith('data:')) marks.frame(line.slice(5).trim())
+  }
+  const body = answered.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        held += decoder.decode(chunk, { stream: true })
+        const lines = held.split(/\r\n|\n|\r/)
+        held = lines.pop()!
+        for (const line of lines) read(line)
+        controller.enqueue(chunk)
+      },
+      flush() {
+        held += decoder.decode()
+        read(held)
+      }
+    })
+  )
+  return new Response(body, { status: answered.status, statusText: answered.statusText, headers: answered.headers })
+}
+
+/**
+ * A whole Gemini answer to a request that did not stream (`generateContent`), read from a copy and passed on
+ * as it came (#286). An answer that cannot be read leaves no mark, and a call with no mark is refused.
+ */
+async function readWholeCalls(answered: Response, marks: LostNumbers, run: AbortSignal): Promise<Response> {
+  const text = await withAbort(() => answered.clone().text(), run).catch((cause: unknown) => {
+    if (isCancelled(cause)) throw cause
+    return ''
+  })
+  try {
+    marks.answer(JSON.parse(text), false)
+  } catch {
+    // Not JSON: the SDK reads it as it is, and makes no call from it.
+  }
+  return answered
 }
 
 /** The reasoning member that is not the pinned one. */
