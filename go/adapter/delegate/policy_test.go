@@ -193,6 +193,48 @@ func TestOmittedChildAndSubagentReasoningStayOutOfChildPolicy(t *testing.T) {
 	}
 }
 
+// ADR-0031: a delegated child's resolved policy holds the parent's guardrail.callId (every member that is not a model
+// role is inherited), for a profile's child and a declared sub-agent's alike; a parent that leaves it unset gives its
+// child no such member, and a child cannot turn it on for itself.
+func TestChildPolicyInheritsGuardrailCallID(t *testing.T) {
+	yes, no := true, false
+	for _, profile := range []string{"review", "audit"} {
+		for label, setting := range map[string]*bool{"on": &yes, "false": &no, "unset": nil} {
+			t.Run(profile+"/"+label, func(t *testing.T) {
+				role := "child." + profile
+				if profile == "audit" {
+					role = "subagent.audit"
+				}
+				layer := runcontext.PolicyLayer{"version": 2, "models": map[string]any{role: map[string]any{"model": "reviewer", "provider": "reviewer"}}}
+				if setting != nil {
+					layer["guardrail"] = map[string]any{"callId": *setting}
+				}
+				parent, err := runcontext.NewSessionContext(runcontext.Session{Policy: layer, PolicyConnections: []string{"parent", "reviewer"}, Model: &runcontext.ModelSession{Family: "openai-compatible", Model: "parent"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer parent.Close()
+				run := &adapter.Run{Policy: layer, ModelName: "parent", Wire: "openai-compatible", Context: &runcontext.Input{Connection: "parent"}, PolicyConnections: map[string]adapter.PolicyConnection{"reviewer": {ModelName: "reviewer", Wire: "openai-compatible", Model: func(context.Context, string, relay.Request) (*http.Response, error) { return nil, nil }}}}
+				if profile == "audit" {
+					run.Subagents = []runcontext.Subagent{{ID: "audit"}}
+				}
+				c := &coordinator{run: run, shared: allowance{parent: parent}}
+				_, _, childPolicy, err := c.childBinding(turn.TaskProfile{ID: profile})
+				if err != nil {
+					t.Fatal(err)
+				}
+				guardrail, held := childPolicy["guardrail"].(map[string]any)
+				switch {
+				case setting == nil && held:
+					t.Fatalf("a parent with the option unset gave its child %#v", guardrail)
+				case setting != nil && (!held || guardrail["callId"] != *setting):
+					t.Fatalf("a parent with the option %s gave its child %#v", label, childPolicy["guardrail"])
+				}
+			})
+		}
+	}
+}
+
 // The request boundary, rather than childPolicy alone, must retain role admission.
 func TestDelegatedRequestReasoning(t *testing.T) {
 	discovered := func(tier string) map[string]any {

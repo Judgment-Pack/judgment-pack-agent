@@ -1053,3 +1053,27 @@ it('carries a child redaction into the closed Codex parent continuation and save
  expect(events.filter(e=>e.type==='execution_checkpoint').at(-1)).toMatchObject({checkpoint:{outputGuard:{'aws-access-key':1}}})
  expect(checkpoints.at(-1)?.outputGuard).toEqual({'aws-access-key':1})
 })
+
+// ADR-0031: a delegated child's resolved policy holds the parent's guardrail.callId, for a profile's child and a declared
+// sub-agent's alike (as the Go coordinator inherits every member that is not a model role): a child cannot turn it on for itself.
+describe.each([['review',false],['auditor',true]] as const)('guardrail.callId in a %s child',(profile,declaredChild)=>{
+ it.each([[true,true],[false,false],[undefined,false]] as const)('a parent that sets %s gives its child %s',async(setting,expected)=>{
+  const declared:SubagentDeclaration={id:'auditor',name:'Auditor',purpose:'Check supplied evidence.',instructions:'Use only supplied evidence.',source:{kind:'custom',id:'project',version:'1',trust:'person'},tools:[],skills:[],model:'fixture',reasoning:'low',bounds:{modelRequests:2,agentRuns:1,toolCalls:1,bytes:12000,milliseconds:30000,resultBytes:3000},pinnedDigest:'sha256:'+'0'.repeat(64)}
+  declared.pinnedDigest=await subagentDigest(declared)
+  const seen:{child:boolean;callIds:boolean;member:unknown}[]=[]
+  const engine:Engine={id:'vercel',async *start(input){
+   const opened=await contextualSession(input)
+   try{
+    seen.push({child:!!input.context?.objective,callIds:opened.context.guardrailCallIds,member:opened.context.resolvedPolicy['guardrail.callId']?.value})
+    if(input.context?.objective){yield {type:'message',text:'Child finding.'};yield {type:'end'};return}
+    await answered(await opened.session.values.hostTools.find(t=>t.name===DELEGATE_TOOL)!.execute({tasks:[task('Check',profile)]},input.signal))
+    yield {type:'message',text:'Parent answer.'};yield {type:'end'}
+   }finally{opened.context.close()}
+  }}
+  const events=await collect(withDelegation(engine),apiSession({policy:{version:2,models:{author:{},...(declaredChild?{'subagent.auditor':{model:'fixture'}}:{'child.review':{model:'fixture'}})},...(setting===undefined?{}:{guardrail:{callId:setting}})},thinking:normalize('low','openai-compatible'),...(declaredChild?{subagents:[declared]}:{})}))
+  expect(events.filter(e=>e.type==='error')).toEqual([])
+  expect(seen.map(s=>s.child)).toEqual([false,true])
+  expect(seen.map(s=>s.callIds)).toEqual([expected,expected])
+  expect(seen.map(s=>s.member)).toEqual(setting===undefined?[undefined,undefined]:[setting,setting])
+ })
+})

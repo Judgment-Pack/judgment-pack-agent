@@ -11294,7 +11294,7 @@
   {
    "name": "principal P42 an acting Runtime call reaches its physical call with no final admission",
    "file": "context/runtimeActions.ts",
-   "find": ",()=>delegated(name,true,signal))",
+   "find": ",()=>delegated(name,true,signal,callId))",
    "replace": ")",
    "tests": [
     "principalPaths.test.ts"
@@ -11306,7 +11306,7 @@
   {
    "name": "principal P43 an acting Runtime call is asked with no admission",
    "file": "context/runtimeActions.ts",
-   "find": "   await delegated(name,false,session.signal)\n",
+   "find": "   await delegated(name,false,session.signal,callId)\n",
    "replace": "",
    "tests": [
     "principalPaths.test.ts"
@@ -11318,7 +11318,7 @@
   {
    "name": "principal P44 an approved Runtime call prepares with no admission",
    "file": "context/runtimeActions.ts",
-   "find": "   await delegated(record.name,false,signal)\n",
+   "find": "   await delegated(record.name,false,signal,record.callId)\n",
    "replace": "",
    "tests": [
     "principalPaths.test.ts"
@@ -11343,7 +11343,7 @@
   {
    "name": "principal P46 a host tool with no source runs past a revocation",
    "file": "context/session.ts",
-   "find": "await session.context?.authorize?.(signal);await stands(tool,signal);const run=",
+   "find": "await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=",
    "replace": "await session.context?.authorize?.(signal);void stands;const run=",
    "tests": [
     "principalPaths.test.ts"

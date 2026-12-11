@@ -2216,7 +2216,7 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 	}
 	out.CallTool = func(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
 		if held.RuntimeNeedsApproval(name) {
-			return ToolResult{}, held.runtimeRefuse(name, "Runtime action requires an exact approved attempt. Nothing was sent.")
+			return ToolResult{}, held.runtimeRefuse("", name, "Runtime action requires an exact approved attempt. Nothing was sent.")
 		}
 		if err := held.PlanApprovalRefusal(name); err != nil {
 			return ToolResult{}, err

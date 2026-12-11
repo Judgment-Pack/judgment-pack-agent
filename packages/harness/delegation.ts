@@ -748,7 +748,7 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
         tools,callTool:childCall,
         hostTools,signal:childSignal,
         ...(model.model?{model:model.model}:{})} as EngineSession
-      if(shared.context){const members=shared.context.resolvedPolicy;base.policy={...base.policy,failover:{classes:members['failover.classes']!.value as import('./policy').FailoverClass[]},outputGuard:members.outputGuard!.value as 'off'|'redact'|'refuse',outputPatterns:members.outputPatterns!.value as import('./outputGuard').OutputPattern[],outputAllow:members.outputAllow!.value as string[]}}
+      if(shared.context){const members=shared.context.resolvedPolicy;base.policy={...base.policy,failover:{classes:members['failover.classes']!.value as import('./policy').FailoverClass[]},outputGuard:members.outputGuard!.value as 'off'|'redact'|'refuse',outputPatterns:members.outputPatterns!.value as import('./outputGuard').OutputPattern[],outputAllow:members.outputAllow!.value as string[],...(members['guardrail.callId']===undefined?{}:{version:2 as const,guardrail:{callId:members['guardrail.callId'].value as boolean}})}}
       const child=shared.context?delegatedRoleSession(base,shared.context,shared.context.delegatedRole(profile.id)):base
       for await(const event of engine.start(bind(childDurability(child,session,task.id),task,planned.budget,runtime,meter))) {
         if(event.type==='usage'){const child=meter.contexts.at(-1);if(child)shared.context?.execution.mergeChildUsage(child.execution.state.id,event.usage,shared.context.delegatedRole(profile.id))}

@@ -127,3 +127,136 @@ func TestSkillBudgetGuardrailNamesTheCallItRefuses(t *testing.T) {
 		}
 	}
 }
+
+// turnCall is one call of a turn: its id, the tool's name and its arguments.
+type turnCall struct{ id, name, args string }
+
+// turnRunEvents runs calls in one turn through the boundary: every call is announced, then run, then every result is told.
+func turnRunEvents(t *testing.T, run *Run, calls []turnCall) []contract.RunEvent {
+	t.Helper()
+	boundary := NewBoundary(run)
+	defer boundary.Close()
+	out := boundary.Open()
+	for _, call := range calls {
+		id := call.id
+		events, _ := boundary.Event(contract.RunEvent{ToolCall: &contract.ToolCall{Type: "tool_call", CallID: &id, Name: call.name, Args: json.RawMessage(call.args)}})
+		out = append(out, events...)
+	}
+	results := make([]contract.RunEvent, len(calls))
+	for at, call := range calls {
+		id, text, isError := call.id, "done", false
+		if _, err := hostTool(t, run, call.name).Execute(WithCallID(context.Background(), id), json.RawMessage(call.args)); err != nil {
+			text, isError = err.Error(), true
+		}
+		results[at] = contract.RunEvent{ToolResult: &contract.ToolResult{Type: "tool_result", CallID: &id, Name: call.name, IsError: isError, Text: text}}
+	}
+	for _, result := range results {
+		events, _ := boundary.Event(result)
+		out = append(out, events...)
+	}
+	events, _ := boundary.Event(contract.RunEvent{End: &contract.RunEventEnd{Type: "end"}})
+	return append(out, events...)
+}
+
+func guardrailsOf(events []contract.RunEvent, tool string) []*contract.RunEventGuardrail {
+	out := []*contract.RunEventGuardrail{}
+	for _, event := range events {
+		if g := event.Guardrail; g != nil && g.Tool == tool {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func callIDsOf(events []contract.RunEvent, tool string) []string {
+	out := []string{}
+	for _, g := range guardrailsOf(events, tool) {
+		if g.CallID == nil {
+			out = append(out, "")
+		} else {
+			out = append(out, *g.CallID)
+		}
+	}
+	return out
+}
+
+const (
+	planUnknownField = `{"explanation":"Start","plan":[{"step":"Inspect","status":"pending","bogus":1}]}`
+	planTwoActive    = `{"explanation":"Start","plan":[{"step":"Inspect","status":"in_progress"},{"step":"Review","status":"in_progress"}]}`
+)
+
+func plainCallIDSession(t *testing.T, on *bool) Session {
+	t.Helper()
+	session := principalSession(t, &principalRan{}, -1, nil)
+	if on != nil {
+		session.Policy = PolicyLayer{"version": 2, "guardrail": map[string]any{"callId": *on}}
+	}
+	return session
+}
+
+func TestUpdatePlanRefusalNamesTheCallItRefuses(t *testing.T) {
+	yes, no := true, false
+	longExplanation := `{"explanation":"` + strings.Repeat("x", 2001) + `","plan":[{"step":"Inspect","status":"pending"}]}`
+	want := vectorItems(t, "guardrail-call-id/plan-update-refused.json")[0]
+	earlier := vectorItems(t, "plan/update-refused.json")[0]
+	for name, args := range map[string]string{"an unknown step field": planUnknownField, "an explanation over 2000 characters": longExplanation, "a plan the rules refuse": planTwoActive} {
+		call := []turnCall{{"c3", "update_plan", args}}
+		on := guardrailsOf(turnRunEvents(t, openRun(t, plainCallIDSession(t, &yes)), call), "update_plan")
+		if len(on) != 1 {
+			t.Fatalf("%s: %d refusals", name, len(on))
+		}
+		raw, err := json.Marshal(contract.RunEvent{Guardrail: on[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := contract.CheckRecord("event", raw); err != nil {
+			t.Fatalf("%s: event %s: %v", name, raw, err)
+		}
+		if got := asValue(t, contract.RunEvent{Guardrail: on[0]}); !sameSkillJSON(got, want) {
+			t.Fatalf("%s, option on: %s, want %s", name, got.Text(), want.Text())
+		}
+		for _, setting := range []*bool{nil, &no} {
+			off := guardrailsOf(turnRunEvents(t, openRun(t, plainCallIDSession(t, setting)), call), "update_plan")
+			if len(off) != 1 || off[0].CallID != nil || !sameSkillJSON(asValue(t, contract.RunEvent{Guardrail: off[0]}), earlier) {
+				t.Fatalf("%s, option off: %v", name, off)
+			}
+		}
+	}
+}
+
+func TestCallsRefusedInOneTurnEachCarryTheirOwnID(t *testing.T) {
+	yes := true
+	calls := []turnCall{{"p1", "notes__delete_note", `{}`}, {"p2", "update_plan", planUnknownField}, {"p3", "update_plan", planTwoActive}, {"p4", "notes__read_note", `{}`}}
+	session := principalSession(t, &principalRan{}, 0, nil)
+	session.Policy = PolicyLayer{"version": 2, "guardrail": map[string]any{"callId": yes}}
+	events := turnRunEvents(t, openRun(t, session), calls)
+	if got := callIDsOf(events, "notes__delete_note"); !sameStrings(got, []string{"p1"}) {
+		t.Fatalf("delete_note: %v", got)
+	}
+	if got := callIDsOf(events, "update_plan"); !sameStrings(got, []string{"p2", "p3"}) {
+		t.Fatalf("update_plan: %v", got)
+	}
+	if got := guardrailsOf(events, "notes__read_note"); len(got) != 0 {
+		t.Fatalf("read_note: %v", got)
+	}
+	session = principalSession(t, &principalRan{}, 0, nil)
+	off := turnRunEvents(t, openRun(t, session), calls)
+	for _, tool := range []string{"notes__delete_note", "update_plan"} {
+		for _, id := range callIDsOf(off, tool) {
+			if id != "" {
+				t.Fatalf("option off: %s carries %q", tool, id)
+			}
+		}
+	}
+}
+
+func TestMemoryRefusalNamesTheCallItRefuses(t *testing.T) {
+	yes := true
+	call := []turnCall{{"m1", "remember", `{"kind":"bad","text":""}`}}
+	if got := callIDsOf(turnRunEvents(t, openRun(t, plainCallIDSession(t, &yes)), call), "remember"); !sameStrings(got, []string{"m1"}) {
+		t.Fatalf("option on: %v", got)
+	}
+	if got := callIDsOf(turnRunEvents(t, openRun(t, plainCallIDSession(t, nil)), call), "remember"); !sameStrings(got, []string{""}) {
+		t.Fatalf("option off: %v", got)
+	}
+}

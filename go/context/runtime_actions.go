@@ -56,7 +56,7 @@ func (c *SessionContext) rehearsalDelegated(ctx context.Context, name string) er
 		return err
 	}
 	if refusal != nil {
-		return c.delegationRefused(name, *refusal)
+		return c.delegationRefused("", name, *refusal)
 	}
 	return nil
 }
@@ -93,30 +93,35 @@ func (c *SessionContext) runtimeAdmission() json.RawMessage {
 	raw, _ := json.Marshal(map[string]any{"execution": state.ID, "turn": turn, "role": role, "task": task, "phase": state.Phase, "effectivePermissions": map[string]any{"policy": c.ResolvedPolicy, "child": c.objective != "" || c.admittedChild}, "finalRuntimeOffer": offer})
 	return raw
 }
-func (c *SessionContext) runtimeCheck(name string) error {
+func (c *SessionContext) runtimeCheck(callID, name string) error {
 	if !c.RuntimeNeedsApproval(name) || c.CriticReading || c.Reformatting || c.objective != "" || c.admittedChild || c.Execution.State().Phase == "plan" {
-		return c.runtimeRefuse(name, "This phase admits no Runtime action. Nothing was sent.")
+		return c.runtimeRefuse(callID, name, "This phase admits no Runtime action. Nothing was sent.")
 	}
 	if c.Execution.State().PlanState.Has("pending") {
-		return c.runtimeRefuse(name, "PlanApprovalRequired: this run waits for its plan decision.")
+		return c.runtimeRefuse(callID, name, "PlanApprovalRequired: this run waits for its plan decision.")
 	}
 	if c.Persistence("author") == nil {
-		return c.runtimeRefuse(name, "Runtime actions require the original durable run store. Nothing was sent.")
+		return c.runtimeRefuse(callID, name, "Runtime actions require the original durable run store. Nothing was sent.")
 	}
 	return c.RequireRouteCapability(name, nil)
 }
-func (c *SessionContext) runtimeRefuse(name, detail string) error {
+func (c *SessionContext) runtimeRefuse(callID, name, detail string) error {
 	reason := "approval stale"
-	c.notices = append(c.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Reason: &reason, Detail: detail}})
+	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Reason: &reason, Detail: detail}
+	c.GuardrailCallIDs().stamp(notice, callID)
+	c.notices = append(c.notices, contract.RunEvent{Guardrail: notice})
 	return failure.Authored("permission", detail, "tool")
 }
 
 // delegationRefused is a call the run's delegation does not admit (ADR-0029): its guardrail names the
-// refusal and the run's actor and subject, and the model is told nothing was run.
-func (c *SessionContext) delegationRefused(name string, refusal PrincipalRefusal) error {
+// refusal and the run's actor and subject, and the model is told nothing was run. callID is the refused call's
+// id where it has one (ADR-0031); a rehearsal reaches the Runtime with none.
+func (c *SessionContext) delegationRefused(callID, name string, refusal PrincipalRefusal) error {
 	detail := PrincipalRefusalDetail(name, refusal)
 	reason := "delegation refused"
-	c.notices = append(c.notices, contract.RunEvent{Guardrail: &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Detail: detail, Reason: &reason, Refusal: refusal.Contract(), Principal: c.Principal.Record.Contract()}})
+	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Detail: detail, Reason: &reason, Refusal: refusal.Contract(), Principal: c.Principal.Record.Contract()}
+	c.GuardrailCallIDs().stamp(notice, callID)
+	c.notices = append(c.notices, contract.RunEvent{Guardrail: notice})
 	return failure.NewError(contract.Failure{Version: 1, Code: "permission", Source: "tool", Outcome: "not-started", Detail: &detail})
 }
 
@@ -131,7 +136,7 @@ func (c *SessionContext) refuseUnlessStanding(ctx context.Context, tool HostTool
 		return err
 	}
 	if refusal != nil {
-		return c.delegationRefused(tool.Name, *refusal)
+		return c.delegationRefused(CallIDOf(ctx), tool.Name, *refusal)
 	}
 	return nil
 }
@@ -139,7 +144,7 @@ func (c *SessionContext) refuseUnlessStanding(ctx context.Context, tool HostTool
 // runtimeDelegated admits an acting Runtime call as any act is (ADR-0029): refused outside the scope,
 // past expiry and after revocation, before it is asked and again before it runs, and counted only
 // immediately before the physical call.
-func (c *SessionContext) runtimeDelegated(ctx context.Context, name string, count bool) error {
+func (c *SessionContext) runtimeDelegated(ctx context.Context, callID, name string, count bool) error {
 	if c.Principal == nil {
 		return nil
 	}
@@ -148,7 +153,7 @@ func (c *SessionContext) runtimeDelegated(ctx context.Context, name string, coun
 		return err
 	}
 	if refusal != nil {
-		return &runtimeDelegationRefused{c.delegationRefused(name, *refusal)}
+		return &runtimeDelegationRefused{c.delegationRefused(callID, name, *refusal)}
 	}
 	return nil
 }
@@ -165,18 +170,18 @@ func (c *SessionContext) PrepareRuntimeCall(ctx context.Context, name string, ar
 	c.runtimeApprovalMu.Lock()
 	if c.runtimePreparing || c.Execution.State().Approval != nil && c.Execution.State().Approval.State == "asked" {
 		c.runtimeApprovalMu.Unlock()
-		return nil, c.runtimeRefuse(name, "One act call already waits for approval. Nothing was sent.")
+		return nil, c.runtimeRefuse(callID, name, "One act call already waits for approval. Nothing was sent.")
 	}
 	c.runtimePreparing = true
 	c.runtimeApprovalMu.Unlock()
 	defer func() { c.runtimeApprovalMu.Lock(); c.runtimePreparing = false; c.runtimeApprovalMu.Unlock() }()
-	if err := c.runtimeCheck(name); err != nil {
+	if err := c.runtimeCheck(callID, name); err != nil {
 		return nil, err
 	}
 	if callID == "" {
 		callID = DataMarker()
 	}
-	if err := c.runtimeDelegated(ctx, name, false); err != nil {
+	if err := c.runtimeDelegated(ctx, callID, name, false); err != nil {
 		return nil, err
 	}
 	clean, err := c.Output.JSON(args, "tool argument", true)
@@ -188,17 +193,17 @@ func (c *SessionContext) PrepareRuntimeCall(ctx context.Context, name string, ar
 	}
 	attempt, err := runtimeactions.Prepare(ctx, c.runtimeOwner, name, clean, c.runtimeAdmission(), nil)
 	if err != nil {
-		return nil, c.runtimeRefuse(name, err.Error())
+		return nil, c.runtimeRefuse(callID, name, err.Error())
 	}
 	answer := runtimeactions.Policy(attempt)
 	if answer == "refuse" {
-		return nil, c.runtimeRefuse(name, "The host refused this Runtime action. Nothing was sent.")
+		return nil, c.runtimeRefuse(callID, name, "The host refused this Runtime action. Nothing was sent.")
 	}
 	request := attempt.Request()
 	call := &RuntimeCall{context: c, attempt: attempt, callID: callID, Args: append(json.RawMessage(nil), request.Args...)}
 	if answer == "ask" {
 		if c.PauseClaim != nil && !c.PauseClaim() {
-			return nil, c.runtimeRefuse(name, "The invocation did not claim this approval pause. Nothing was sent.")
+			return nil, c.runtimeRefuse(callID, name, "The invocation did not claim this approval pause. Nothing was sent.")
 		}
 		var args map[string]json.RawMessage
 		if json.Unmarshal(request.Args, &args) != nil {
@@ -235,7 +240,7 @@ func (r *RuntimeCall) Execute(ctx context.Context) (ToolResult, error) {
 	}
 	c := r.context
 	request := r.attempt.Request()
-	if err := c.runtimeCheck(request.Name); err != nil {
+	if err := c.runtimeCheck(r.callID, request.Name); err != nil {
 		return ToolResult{}, err
 	}
 	descriptor, err := r.attempt.Descriptor(r.callID)
@@ -249,15 +254,15 @@ func (r *RuntimeCall) Execute(ctx context.Context) (ToolResult, error) {
 			if string(raw) != descriptor {
 				return ToolResult{}, runtimeactions.ErrStale
 			}
-			if err := c.runtimeCheck(request.Name); err != nil {
+			if err := c.runtimeCheck(r.callID, request.Name); err != nil {
 				return ToolResult{}, err
 			}
 			result, err := runtimeactions.Execute(ctx, r.attempt, c.runtimeAdmission, func() error {
-				if err := c.runtimeCheck(request.Name); err != nil {
+				if err := c.runtimeCheck(r.callID, request.Name); err != nil {
 					return err
 				}
 				return c.Authorize(ctx)
-			}, func() error { return c.runtimeDelegated(ctx, request.Name, true) })
+			}, func() error { return c.runtimeDelegated(ctx, r.callID, request.Name, true) })
 			if err != nil {
 				return ToolResult{}, err
 			}
@@ -279,9 +284,9 @@ func (r *RuntimeCall) Execute(ctx context.Context) (ToolResult, error) {
 }
 func (c *SessionContext) resumeRuntimeCall(ctx context.Context, record contract.CheckpointApproval) (ToolResult, error) {
 	if record.Runtime == nil {
-		return ToolResult{}, c.runtimeRefuse(record.Name, "The saved Runtime action has no current execution binding. Nothing was sent.")
+		return ToolResult{}, c.runtimeRefuse(record.CallID, record.Name, "The saved Runtime action has no current execution binding. Nothing was sent.")
 	}
-	if err := c.runtimeCheck(record.Name); err != nil {
+	if err := c.runtimeCheck(record.CallID, record.Name); err != nil {
 		return ToolResult{}, err
 	}
 	// As an approved call of a source: a refusal is the call's result, and the run continues with it.
@@ -309,13 +314,13 @@ func delegationRefusalAnswer(err error) (ToolResult, bool) {
 	return ResultOf([]Content{TextContent(text)}, value).WithIsError(true), true
 }
 func (c *SessionContext) resumeAdmittedRuntimeCall(ctx context.Context, record contract.CheckpointApproval) (ToolResult, error) {
-	if err := c.runtimeDelegated(ctx, record.Name, false); err != nil {
+	if err := c.runtimeDelegated(ctx, record.CallID, record.Name, false); err != nil {
 		return ToolResult{}, err
 	}
 	args, _ := json.Marshal(record.Args)
 	attempt, err := runtimeactions.Prepare(ctx, c.runtimeOwner, record.Name, args, c.runtimeAdmission(), record.Runtime)
 	if err != nil {
-		return ToolResult{}, c.runtimeRefuse(record.Name, err.Error())
+		return ToolResult{}, c.runtimeRefuse(record.CallID, record.Name, err.Error())
 	}
 	requested := attempt.Request()
 	left, _ := canonicalRaw(record.Source)

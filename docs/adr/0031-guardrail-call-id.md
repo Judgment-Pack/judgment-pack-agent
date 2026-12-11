@@ -27,9 +27,12 @@ A guardrail about the run, not a call, never carries `callId`: the proposal and 
 steering, the output guard, pace, compaction, failover, expired records, and the notices that
 withhold a skill or a declaration. The set of sites that carry it is derived from the code: delegation
 refused, approval refused, pending, stale, downgraded and identity changed, skill budget, skill
-delegation refused, review refused, edit refused, plan update refused, memory refused (the Go engine, which holds the memory tool) and a
+delegation refused, review refused, edit refused, plan update refused, memory refused (both engines) and a
 runtime action's refusals. A refusal whose site holds no call id (the sub-agent task link a delegation
-batch refuses, and a refusal of a restored run's saved call) carries none.
+batch refuses, a rehearsal's Runtime call, which is not announced as a call, and the other refusals of a restored run's saved call) carries none.
+
+A delegated child, a profile's and a declared sub-agent's alike, runs under the parent's setting: every
+resolved member that is not a model role is inherited, and a child cannot set the option for itself.
 
 ## Resume
 A run continues under the setting it began with. A resume under another is refused as a

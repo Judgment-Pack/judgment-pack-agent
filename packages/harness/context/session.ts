@@ -550,8 +550,8 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
  private claimApproval(){if(this.approvalPreparing)return false;this.approvalPreparing=true;return true}
  private releaseApproval(){this.approvalPreparing=false}
  claimApprovalPause?:(callId?:string)=>boolean
- beginApproval(name:string):()=>void {
-  if(this.execution.state.approval?.state==='asked'||!this.claimApproval())throw this.refuse(name,'One act call already waits for approval. Nothing was sent.','approval pending')
+ beginApproval(name:string,callId?:string):()=>void {
+  if(this.execution.state.approval?.state==='asked'||!this.claimApproval())throw this.refuse(name,'One act call already waits for approval. Nothing was sent.','approval pending',undefined,callId)
   return ()=>this.releaseApproval()
  }
  async approval(name:string,args:Record<string,unknown>,callId?:string):Promise<Extract<AssistantEvent,{type:'approval_requested'}>|undefined>{
@@ -617,11 +617,11 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * engine calls it before its own handling of a host tool (a question, a
   * delegation, `propose_pack`), so no engine path reaches past it.
   */
- admit(name:string,kind:'runtime'|'host',args:Record<string,unknown>={}){
-  if(this.execution.state.planState?.pending)throw this.refuse(name,'PlanApprovalRequired: this run waits for its plan decision.','approval pending')
+ admit(name:string,kind:'runtime'|'host',args:Record<string,unknown>={},callId?:string){
+  if(this.execution.state.planState?.pending)throw this.refuse(name,'PlanApprovalRequired: this run waits for its plan decision.','approval pending',undefined,callId)
   if(!this.execution.approvalAsked)this.turnRoute?.require(name,args)
   if(isEdit(name)&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuseUnoffered(name,args)
-  if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'Only the author may propose memory.','memory refused')
+  if(name===REMEMBER&&(this.memoryChild||this.narrowed!==null||kind==='runtime'))throw this.refuse(name,this.leftOut.has('remember')?leftOutRefusal(name):'Only the author may propose memory.','memory refused',undefined,callId)
   // agent#430: a history reader the host left out of the author's offer is refused with that reason, and never runs: as a host
   // call, and as the unoffered call an engine puts through the runtime's boundary.
   if(this.historyLeftOut(name))throw this.refuse(name,leftOutRefusal(name))
@@ -1100,10 +1100,10 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  const own=new Set(session.hostTools.filter(tool=>readingTool(tool)).map(tool=>tool.name))
  // ADR-0029: a host's tool with no source is not matched against the scope, which names sources, and is still refused under a delegation that no longer stands. A question or a delegation is the package's own interaction, not the host's dispatch.
  const sourceless=new Set(session.hostTools.filter(tool=>tool.source===undefined&&tool.interaction===undefined).map(tool=>tool.name))
- const stands=async(tool:HostTool,signal:AbortSignal)=>{
+ const stands=async(tool:HostTool,signal:AbortSignal,callId?:string)=>{
   if(!context.principal||!sourceless.has(tool.name))return
   const refusal=await admitStanding(context.principal,tool.name,tool.taxonomy?.effect,signal,async()=>await context.sources?.principalSkills()??[])
-  if(refusal)throw context.refuse(tool.name,refusalDetail(tool.name,refusal),'delegation refused',refusal)
+  if(refusal)throw context.refuse(tool.name,refusalDetail(tool.name,refusal),'delegation refused',refusal,callId)
  }
  // ADR-0006: load_tool beside the ledger's tools where the tools with a source are a catalogue; each call
  // of a tool with a source is held by the source gate before the host's execute (SourceGate.call).
@@ -1179,7 +1179,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  context.execution.planLeftOut=context.leftOut.has('plan')
  context.execution.budgetLeftOut=context.leftOut.has('budget')
  context.review.leftOut=context.leftOut.has('review')
- const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,detail=>context.refuse(REMEMBER,detail,'memory refused'),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));await session.context?.authorize?.(signal);await stands(tool,signal);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>executeHost(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
+ const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,(detail,callId)=>context.refuse(REMEMBER,detail,'memory refused',undefined,callId),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args,callId);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>executeHost(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
  const routePolicy=routingPolicyFromMembers(context.resolvedPolicy)
  if(routePolicy&&!session.childDefinition&&!session.context?.objective)context.turnRoute=new TurnRouteOwner(context,session,routePolicy,hostTools)
  // ADR-0008: the act call the person approved runs through the host's own execute, as every call of it would.

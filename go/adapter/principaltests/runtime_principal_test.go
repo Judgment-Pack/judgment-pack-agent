@@ -178,3 +178,67 @@ func TestRuntimeActionUnderADelegation(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0031 on both Go engines, the twin of principalPaths.test.ts: the guardrail that refuses an acting Runtime call to a
+// delegation that does not name the Runtime source holds the id of that call where the host turned the option on, and
+// is guardrail-call-id/runtime-delegation-refused.json's event; off, it holds none.
+func TestRuntimeActionRefusalNamesTheCallItRefuses(t *testing.T) {
+	raw, err := os.ReadFile("../../../contract/vectors/guardrail-call-id/runtime-delegation-refused.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vector struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &vector); err != nil {
+		t.Fatal(err)
+	}
+	normalized := func(raw []byte, withID bool) map[string]any {
+		var event map[string]any
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		// The engine mints the call's id; the vector's stands for it where the event holds one.
+		if id, held := event["callId"].(string); held && id != "" && withID {
+			event["callId"] = "call_1"
+		}
+		return event
+	}
+	yes, no := true, false
+	for _, engine := range []string{"eino", "native"} {
+		for label, setting := range map[string]*bool{"on": &yes, "false": &no, "unset": nil} {
+			t.Run(engine+"/"+label, func(t *testing.T) {
+				f := newRuntimeActionFixture(t)
+				f.callIDs = setting
+				f.principal = runtimePrincipal(t, 0, runtimeNow, &runtimePrincipalPort{}, func(runcontext.PrincipalAdmissionRead) string { return runtimeAdmit })
+				events, err := f.run(t, runcontext.NewMemoryRunStore(runcontext.MemoryRunStoreOptions{}), engine, false, nil, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refused := []contract.RunEvent{}
+				for _, event := range events {
+					if g := event.Guardrail; g != nil && g.Reason != nil && *g.Reason == "delegation refused" {
+						refused = append(refused, event)
+					}
+				}
+				if len(refused) != 1 {
+					t.Fatalf("%d refusals", len(refused))
+				}
+				held, err := json.Marshal(refused[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := normalized(vector.Items[0], false)
+				if setting == nil || !*setting {
+					delete(want, "callId")
+					if _, has := normalized(held, false)["callId"]; has {
+						t.Fatalf("a refusal with the option %s holds a call id: %s", label, held)
+					}
+				}
+				if got := normalized(held, true); !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s: %v, want %v", label, got, want)
+				}
+			})
+		}
+	}
+}
