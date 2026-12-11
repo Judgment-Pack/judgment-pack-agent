@@ -380,7 +380,9 @@ func executionOf(saved *contract.Checkpoint) (*Execution, error) {
 // ExecutionController is ExecutionController: one response's request allowance, journal, read
 // cache and plan tools.
 type ExecutionController struct {
-	taskSteps    bool
+	taskSteps bool
+	// unkeptInChat are the admitted host tools that declare ContextPolicy.ChatRetain false (agent#448).
+	unkeptInChat map[string]bool
 	TaskProfiles func() []*contract.SubagentRecord
 	// Progress is the repeated-work tracker.
 	Progress       *ProgressTracker
@@ -1060,13 +1062,9 @@ func (c *ExecutionController) RequestState() string {
 }
 
 // chatUnkept says whether the session's host tool of this name declares ChatRetain false (agent#448).
+// The set is the session context's own, given once its host tools are admitted (SessionContext.chatUnkept).
 func (c *ExecutionController) chatUnkept(name string) bool {
-	for at := range c.session.HostTools {
-		if c.session.HostTools[at].Name == name && !c.session.HostTools[at].ContextPolicy.KeptInChat() {
-			return true
-		}
-	}
-	return false
+	return c.unkeptInChat[name]
 }
 
 // RetainProgress is retainProgress: each completed operation retained once, and the index of them

@@ -1942,6 +1942,9 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 			held.chatUnkept[session.HostTools[at].Name] = true
 		}
 	}
+	if held.Execution != nil {
+		held.Execution.unkeptInChat = held.chatUnkept
+	}
 	// ADR-0029: a host's tool with no source is not matched against the scope, which names sources, and
 	// is still refused under a delegation that no longer stands. A question or a delegation is the
 	// package's own interaction, not the host's dispatch.
