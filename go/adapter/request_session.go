@@ -201,6 +201,7 @@ type RequestSession struct {
 	model                          relay.Call
 	agent                          *RequestAgent
 	capabilities                   *contract.CapabilityEndpointCapabilities
+	modelCapabilities              map[string]map[string]*contract.CapabilityEndpointCapabilities
 	tools                          []contract.ToolOfferRuntimeTool
 	hostTools                      []runcontext.HostTool
 	context                        *RequestContext
@@ -281,6 +282,44 @@ func (s *RequestSession) ResolvedCapabilities() (wire.ModelCapabilities, error) 
 	return (RequestPolicyConnection{modelName: s.modelName, wire: s.wire, capabilities: s.capabilities}).ResolvedCapabilities()
 }
 
+// ClassifierCapabilities is the capability record routing.classifier.model's model runs with (agent#456), resolved on the
+// admitted author connection's binding as admission resolves it (PolicyClassifierModel): that connection's wire, its own
+// model, and the host's record for the model on that connection (the same lookup by connection and model). own says the
+// model is the connection's own, which keeps the connection's record. False where the host holds no record: admission
+// refuses that before any request, so a false here is a refusal to dispatch, never a fallback to another record.
+func (s *RequestSession) ClassifierCapabilities(model string) (capabilities wire.ModelCapabilities, own, ok bool) {
+	if s.agent != nil {
+		return wire.ModelCapabilities{}, false, false
+	}
+	binding, err := s.PolicyBinding("author")
+	if err != nil || binding.agent != nil {
+		return wire.ModelCapabilities{}, false, false
+	}
+	connection, _ := s.Member("models.author.provider").Value.(string)
+	return classifierCapabilities(binding.wire, binding.modelName, binding.capabilities, s.modelCapabilities[connection], model)
+}
+
+// classifierCapabilities is the capability record routing.classifier.model's model runs with, resolved as a run's
+// model's is (wire.CapabilitiesFor): the family's default, then the host's members for that model, read closed. The
+// connection's own model keeps the connection's record (own). Admission and dispatch both resolve through it, from the
+// author connection's wire, its own model and capabilities, and the host's records for that connection. False where the
+// host holds none for another model, or its record is refused.
+func classifierCapabilities(wireName, ownModel string, ownRecord *contract.CapabilityEndpointCapabilities, records map[string]*contract.CapabilityEndpointCapabilities, model string) (capabilities wire.ModelCapabilities, own, ok bool) {
+	held := ownRecord
+	own = model == ownModel
+	if !own {
+		held = records[model]
+		if held == nil {
+			return wire.ModelCapabilities{}, false, false
+		}
+		if raw, err := json.Marshal(held); err != nil || string(raw) == "{}" {
+			return wire.ModelCapabilities{}, false, false
+		}
+	}
+	capabilities, err := (RequestPolicyConnection{modelName: model, wire: wireName, capabilities: held}).ResolvedCapabilities()
+	return capabilities, own, err == nil
+}
+
 func (s *RequestSession) Prepared() *PreparedRequest { return s.prepared }
 
 // NewRequestOperations carries only operational callbacks before policy admission.
@@ -310,6 +349,16 @@ func NewRequestSession(run *Run, members runcontext.PolicyMembers, opened ...*ru
 	}
 	for id, binding := range run.PolicyConnections {
 		connections[id] = RequestPolicyConnection{physicalModel: binding.physicalModel, modelName: binding.ModelName, wire: binding.Wire, capabilities: copyCapabilities(binding.Capabilities), model: binding.Model, agent: requestAgent(binding.Agent)}
+	}
+	var copiedModelCapabilities map[string]map[string]*contract.CapabilityEndpointCapabilities
+	if run.ModelCapabilities != nil {
+		copiedModelCapabilities = map[string]map[string]*contract.CapabilityEndpointCapabilities{}
+		for connection, records := range run.ModelCapabilities {
+			copiedModelCapabilities[connection] = map[string]*contract.CapabilityEndpointCapabilities{}
+			for model, record := range records {
+				copiedModelCapabilities[connection][model] = copyCapabilities(record)
+			}
+		}
 	}
 	prepared := &PreparedRequest{Prompt: run.Prompt, TestPrompt: run.TestPrompt, AllowConversation: run.AllowConversation, hosts: copyHostTools(run.HostTools)}
 	if len(opened) > 0 {
@@ -359,7 +408,7 @@ func NewRequestSession(run *Run, members runcontext.PolicyMembers, opened ...*ru
 		historyLeftOut = opened[0].Context.HistoryLeftOut
 	}
 	prepared.offered = offered
-	return &RequestSession{offered: offered, historyLeftOut: historyLeftOut, physicalModel: run.physicalModel, outputCeiling: run.RequestOutputCeiling, openingProjection: projection, identityConnection: identityConnection, connections: connections, failover: run.Failover, connection: run.Connection, wire: run.Wire, modelName: run.ModelName, model: run.Model, agent: requestAgent(run.Agent), capabilities: copyCapabilities(run.Capabilities), tools: tools, hostTools: copyHostTools(run.HostTools), context: input, named: run.Models, child: run.ChildDefinition != nil, values: values, prepared: prepared, Gate: run.Gate, Prompt: run.Prompt, TestPrompt: run.TestPrompt, Purpose: run.Purpose, Persona: run.Persona, AllowConversation: run.AllowConversation, Interactive: run.Interactive, Cases: run.Cases, LanguageInstructions: run.LanguageInstructions, BeforeRuntimeCall: run.BeforeRuntimeCall, Emit: run.Emit}
+	return &RequestSession{offered: offered, historyLeftOut: historyLeftOut, physicalModel: run.physicalModel, outputCeiling: run.RequestOutputCeiling, openingProjection: projection, identityConnection: identityConnection, connections: connections, failover: run.Failover, connection: run.Connection, wire: run.Wire, modelName: run.ModelName, model: run.Model, agent: requestAgent(run.Agent), capabilities: copyCapabilities(run.Capabilities), modelCapabilities: copiedModelCapabilities, tools: tools, hostTools: copyHostTools(run.HostTools), context: input, named: run.Models, child: run.ChildDefinition != nil, values: values, prepared: prepared, Gate: run.Gate, Prompt: run.Prompt, TestPrompt: run.TestPrompt, Purpose: run.Purpose, Persona: run.Persona, AllowConversation: run.AllowConversation, Interactive: run.Interactive, Cases: run.Cases, LanguageInstructions: run.LanguageInstructions, BeforeRuntimeCall: run.BeforeRuntimeCall, Emit: run.Emit}
 }
 
 // Reasoning is an admitted role's reasoning value; empty preserves omission.

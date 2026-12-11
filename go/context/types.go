@@ -453,6 +453,9 @@ type Session struct {
 	PolicyFamilies     map[string]string
 	PolicyLegacyModels *RunModels
 	PolicyRequests     int
+	// PolicyClassifierModel answers routing.classifier.model at admission (the host's capability record for a model on a
+	// connection: its family, and whether the host holds one). Nil holds none.
+	PolicyClassifierModel func(connection, model string) (family string, ok bool)
 
 	Prompt       string
 	TestPrompt   string

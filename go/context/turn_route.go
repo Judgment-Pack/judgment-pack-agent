@@ -125,6 +125,9 @@ type RouteClassifier struct {
 	// Reasoning is routing.classifier.reasoning: the setting the classifier request alone is sent with ("" is absent, the
 	// first explicit tier). It is in the routing policy, so in the route's bindingDigest.
 	Reasoning string `json:"reasoning,omitempty"`
+	// Model is routing.classifier.model: the model the classifier's request names on the author's connection ("" is
+	// absent, the run's own model). It is in the routing policy, so in the route's bindingDigest.
+	Model string `json:"model,omitempty"`
 }
 
 // routeReasoning are the values of a model binding's reasoning (policy.json, models.<role>.reasoning).
@@ -185,6 +188,18 @@ var ErrTurnRouteInvalid = errors.New("TurnRouteInvalid")
 var ErrTurnRouteIdentityChanged = errors.New("TurnRouteIdentityChanged")
 var ErrTurnRouteWidenRefused = errors.New("TurnRouteWidenRefused")
 
+// validRouteModel is a classifier model name: 1 to 128 characters of valid text, no control character.
+func validRouteModel(s string) bool {
+	if s == "" || U16Length(s) > 128 || !utf8.ValidString(s) {
+		return false
+	}
+	for _, c := range s {
+		if c < 32 || c == 127 {
+			return false
+		}
+	}
+	return true
+}
 func routeName(s string) bool {
 	if s == "" || U16Length(s) > 100 || !utf8.ValidString(s) {
 		return false
@@ -341,7 +356,7 @@ func ValidRoutingPolicy(p RoutingPolicy) bool {
 		return false
 	}
 	if c := p.Classifier; c != nil {
-		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 || c.Reasoning != "" && !slices.Contains(routeReasoning, c.Reasoning) {
+		if len(c.Labels) < 1 || len(c.Labels) > 32 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 256 || c.TimeoutMilliseconds < 1 || c.TimeoutMilliseconds > 30000 || c.Reasoning != "" && !slices.Contains(routeReasoning, c.Reasoning) || c.Model != "" && !validRouteModel(c.Model) {
 			return false
 		}
 		for label, r := range c.Labels {
@@ -371,6 +386,16 @@ func routeJSON[T any](value any) (T, error) {
 	return out, nil
 }
 func ReadRoutingPolicy(value any) (RoutingPolicy, error) {
+	// An explicit empty model is refused, not read as absent (the schema's minLength 1).
+	if m, ok := value.(map[string]any); ok {
+		if c, ok := m["classifier"].(map[string]any); ok {
+			if held, has := c["model"]; has {
+				if name, ok := held.(string); !ok || !validRouteModel(name) {
+					return RoutingPolicy{}, ErrTurnRouteInvalid
+				}
+			}
+		}
+	}
 	p, e := routeJSON[RoutingPolicy](value)
 	if e != nil || !ValidRoutingPolicy(p) {
 		return p, ErrTurnRouteInvalid

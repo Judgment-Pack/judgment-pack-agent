@@ -64,6 +64,13 @@ type Run struct {
 	// Capabilities are the members of the endpoint's capability record the host knows (agent#4),
 	// over the family's default record; nil where it knows none.
 	Capabilities *contract.CapabilityEndpointCapabilities
+	// ModelCapabilities are the members of the capability record the host holds for the models a connection serves
+	// besides its own, by connection id and then model name (agent#456), as the host answers per connection and model:
+	// the record routing.classifier.model's model runs with, over the family's default. The connection is the one the
+	// author role is bound to (models.author.provider), the run's own or another in PolicyConnections, and admission
+	// and dispatch both read the record there, on that connection's wire and with its own model as "own". A model with
+	// no record there (absent, or empty) is refused when the policy is admitted.
+	ModelCapabilities map[string]map[string]*contract.CapabilityEndpointCapabilities
 	// Thinking is the tier the host's file asked for: off, on or ultra.
 	Thinking string
 	Gate     *gate.Calls

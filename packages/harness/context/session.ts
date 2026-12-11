@@ -41,7 +41,7 @@ import type {AssistantEvent,EngineSession,McpToolResult,RequestSessionFor} from 
 import {ContextLedger,answer,contextDigest,type ContextDocument} from './ledger'
 import {READ_TOOL} from './reader'
 import {SEARCH_TOOL} from './search'
-import {capabilitiesFor,type ModelCapabilities} from '../capabilities'
+import {capabilitiesFor,recordForModel,type ModelCapabilities} from '../capabilities'
 import {contextPolicy,inputBytes,utf8Bytes,prefix,ContextBudgetError,type ContextConfiguration} from './policy'
 import {INDEX_SHARE,RUNTIME_IDENTITY_REFUSED,partBytes,scalarText,type ChatScope,type ChatTurn,type RuntimeIdentity} from './chat'
 import {readHostParts,systemText,type HostParts} from '../prompt'
@@ -137,12 +137,23 @@ export function resolveSessionPolicy(session:EngineSession,engine?:AssistantEngi
  const binding:PolicyConnection='model'in session?{model:session.model}:{agent:session.agent}
  const withName=(name:string):PolicyConnection=>'model'in binding?{model:{...binding.model,model:name}}:{agent:{...binding.agent,model:name}}
  const bindings:Record<string,PolicyConnection>={[current]:binding,[named.critic]:withName(named.critic),[named.child]:withName(named.child),...session.policyConnections}
+ // agent#456: routing.classifier.model resolves to the capability record of that model on a model connection, as a run's model's does (capabilitiesFor), by the host's own answer for the connection's wire and that model; the connection's own model keeps the connection's record. Held once, so admission and the classifier read the same record.
+ const classifierRecords=new Map<string,ModelCapabilities|undefined>()
+ const classifierRecord=(connection:string,model:string)=>{
+  const key=JSON.stringify([connection,model]),held=bindings[connection]
+  if(!classifierRecords.has(key))classifierRecords.set(key,!held||!('model'in held)?undefined:model===held.model.model?capabilitiesFor(held.model):recordForModel({family:held.model.family,model}))
+  return classifierRecords.get(key)
+ }
+ const classifierModel=(connection:string,model:string)=>{
+  const record=classifierRecord(connection,model),held=bindings[connection]
+  return record===undefined||!held||!('model'in held)?undefined:record.family??(held.model.family==='openai-compatible'?'openai':held.model.family)
+ }
 
  const resolved=resolvePolicy(
   {...session.policy, ...(session.taskClass?{taskClass:session.taskClass}:{}),critic:{...(session.critic!==undefined?{default:session.critic}:{}),...session.policy?.critic},models:{...session.policy?.models,...(session.criticReasoning?{critic:{reasoning:session.criticReasoning,...session.policy?.models?.critic}}:{})}},
   {...session.policyProject,critic:{...(session.criticProject?{default:session.criticProject}:{}),...session.policyProject?.critic}},
   {budget:Object.fromEntries(Object.entries(policy).filter(([key])=>key!=='criticDefault'&&key!=='criticReasoningFloor')),critic:{default:policy.criticDefault as 'off'|'auto'|'on',reasoningFloor:policy.criticReasoningFloor as 'author'},concurrency:{children:'agent'in session?1:named.concurrentRequests??2,requests:named.concurrentRequests??2},models:{author:{model:current,...(authorTier===undefined?{}:{reasoning:authorTier}),...delegatedAuthor(projection)},critic:{model:named.critic},compactor:{model:current,reasoning:'low'},...Object.fromEntries((session.subagents??[]).filter(s=>s&&typeof s.id==='string').map(s=>[`subagent.${s.id}`,{model:s.model,...(s.reasoning===undefined?{}:{reasoning:s.reasoning})}]))}},
-  {connections:Object.keys(bindings),authorConnection:current,families:Object.fromEntries(Object.entries(bindings).map(([id,b])=>[id,'model'in b?capabilitiesFor(b.model).family??(b.model.family==='openai-compatible'?'openai':b.model.family):b.agent.family??'codex'])),agent:'agent'in session,requests:session.policyRequests??named.concurrentRequests??2,paceUsed:session.paceUsed})
+  {connections:Object.keys(bindings),authorConnection:current,classifierModel,families:Object.fromEntries(Object.entries(bindings).map(([id,b])=>[id,'model'in b?capabilitiesFor(b.model).family??(b.model.family==='openai-compatible'?'openai':b.model.family):b.agent.family??'codex'])),agent:'agent'in session,requests:session.policyRequests??named.concurrentRequests??2,paceUsed:session.paceUsed})
  for(const [name,member] of Object.entries(resolved.members))if(name.startsWith('models.')&&name.endsWith('.provider')){
   const selected=bindings[String(member.value)]!
   if(('model'in session)!==('model'in selected))throw new PolicyRefusal(name,member.layer,'connection requires a different capability or wire family')
@@ -157,7 +168,10 @@ export function resolveSessionPolicy(session:EngineSession,engine?:AssistantEngi
    resolved.members[key]=structuredClone(member)
   }
  }
- return {identity,capabilities,policy,bindings,named,resolved}
+ const routed=resolved.members['routing.classifier']?.value as {model?:unknown}|undefined
+ const classifierName=typeof routed?.model==='string'?routed.model:undefined
+ const classifier=classifierName===undefined?undefined:{model:classifierName,capabilities:classifierRecord(String(resolved.members['models.author.provider']!.value),classifierName)!}
+ return {identity,capabilities,policy,bindings,named,resolved,classifier}
 }
 
 /** Copy data while retaining callable capabilities; never retain writable host aliases. */
@@ -209,6 +223,8 @@ export class SessionContext {
  private readonly chatUnkept:ReadonlySet<string>
  /** The model's capability record (agent#4), resolved once for the run; none for an agent session. */
  readonly capabilities?:ModelCapabilities
+ /** agent#456: routing.classifier.model and the capability record it was admitted with; none where the policy states no classifier model. */
+ readonly classifierRecord?:{model:string;capabilities:ModelCapabilities}
  /**
   * agent#12: this run's closing marker for retrieved data, drawn once, never written into the instructions.
   * A run restored from an approval pause takes the marker the paused run drew (`carryMarker`, ADR-0008), so the tool list
@@ -446,7 +462,7 @@ export class SessionContext {
   const admission=resolveSessionPolicy(session,engine)
   this.identity=admission.identity
   this.existingPack=session.existingPack===true
-  this.capabilities=admission.capabilities;this.policy=admission.policy
+  this.capabilities=admission.capabilities;this.classifierRecord=admission.classifier;this.policy=admission.policy
   const {bindings,named,resolved}=admission
   this.bindings=requestCopy(bindings)
   this.suppliedConnections=new Set(Object.keys(session.policyConnections??{}))
@@ -1204,21 +1220,23 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   await session.context?.authorize?.(session.signal)
   const role=context.criticRunning?'critic':'author',binding=context.connection(role)
   const selected=binding&&'model'in binding?binding.model:session.model
+  // agent#456: the classifier's request names routing.classifier.model on the same connection, and the durable record and the usage budget say so.
+  const modelName=context.turnRoute?.classifying?context.turnRoute.policy.classifier?.model??selected.model:selected.model
   if(context.provider(role).connection!==context.resolvedPolicy[`models.${role}.provider`]!.value&&request.method!=='GET'){
    const rebuilt=fallbackRequest(requestViews.get(context)!(role) as import('../engine').RequestModelValues,suffix,request)
    suffix=rebuilt.suffix;request=rebuilt.request
   }
   if(context.turnRoute?.classifying)request={...request,body:enforceRouteClassifierCeiling(selected.family,request.body,context.turnRoute.policy.classifier!.maxOutputTokens)}
   const physicalRole=context.turnRoute?.classifying?'classifier':context.storageRole
-  context.execution.useConnection(context.provider(role).connection,context.turnRoute?.classifying?'classifier':role,selected.model)
+  context.execution.useConnection(context.provider(role).connection,context.turnRoute?.classifying?'classifier':role,modelName)
   const persistence=session.context?.[durableOwner]
-  if(persistence){const source=providerSource(role);const prepared=JSON.parse(persistence.writer.prepared(scopeFor(persistence,physicalRole),'model',source,selected.model,canonicalJSON({suffix,method:request.method,body:request.body})));suffix=prepared.suffix;request={...request,method:prepared.method,body:prepared.body}}
+  if(persistence){const source=providerSource(role);const prepared=JSON.parse(persistence.writer.prepared(scopeFor(persistence,physicalRole),'model',source,modelName,canonicalJSON({suffix,method:request.method,body:request.body})));suffix=prepared.suffix;request={...request,method:prepared.method,body:prepared.body}}
   const dispatchSignal=request.signal?AbortSignal.any([session.signal,request.signal]):session.signal
   const descriptor=canonicalJSON({suffix,method:request.method,body:request.body})
   const attempt=async(send:import('../engine').ModelCall):Promise<Response>=>{
   dispatchSignal.throwIfAborted()
   let usageTicket:object|undefined
-  if(persistence?.writer.hasUsageBudget){held();const scoped=scopeFor(persistence,physicalRole);usageTicket=await persistence.writer.prepareUsage(scoped,usageFacts(scoped,role,'model',providerSource(role),selected.model,selected.family,descriptor,request.body),dispatchSignal)}
+  if(persistence?.writer.hasUsageBudget){held();const scoped=scopeFor(persistence,physicalRole);usageTicket=await persistence.writer.prepareUsage(scoped,usageFacts(scoped,role,'model',providerSource(role),modelName,selected.family,descriptor,request.body),dispatchSignal)}
   if(request.method!=='GET'){
    if(persistence?.writer.hasTaskSteps){held()}
    else{
@@ -1229,7 +1247,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   }
   const durable=session.context?.[durableOwner]
   if(!durable)return send(suffix,request)
-  const response=await durable.writer.invokeModel(scopeFor(durable,physicalRole),providerSource(role),selected.model,descriptor,async raw=>{await session.context?.authorize?.(dispatchSignal);dispatchSignal.throwIfAborted();const prepared=JSON.parse(raw);return send(prepared.suffix,{...request,method:prepared.method,body:prepared.body,signal:dispatchSignal})},async response=>{const held=await quarantineModelResponse(selected.family,response,dispatchSignal);return durable.writer.hasUsageBudget?{...held,usage:await usageFromVerifiedResponse(selected.family,held.response)}:held},dispatchSignal,usageTicket)
+  const response=await durable.writer.invokeModel(scopeFor(durable,physicalRole),providerSource(role),modelName,descriptor,async raw=>{await session.context?.authorize?.(dispatchSignal);dispatchSignal.throwIfAborted();const prepared=JSON.parse(raw);return send(prepared.suffix,{...request,method:prepared.method,body:prepared.body,signal:dispatchSignal})},async response=>{const held=await quarantineModelResponse(selected.family,response,dispatchSignal);return durable.writer.hasUsageBudget?{...held,usage:await usageFromVerifiedResponse(selected.family,held.response)}:held},dispatchSignal,usageTicket)
   await context.turnRoute?.observeResponse(selected.family,response,dispatchSignal)
   return response
   }
