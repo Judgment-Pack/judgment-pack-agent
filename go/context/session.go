@@ -395,7 +395,7 @@ func (c *SessionContext) indexWithin(allowance, room int) string {
 	if room < share {
 		share = room
 	}
-	index := c.turn.Index(c.Policy.TurnIndexEntries, c.Policy.TurnIndexBytes, c.Marker, share)
+	index := c.turn.IndexNaming(c.Policy.TurnIndexEntries, c.Policy.TurnIndexBytes, c.Marker, share, c.IndexNamesReader)
 	if index != "" {
 		c.turn.Sent()
 	}

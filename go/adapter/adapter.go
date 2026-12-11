@@ -101,7 +101,10 @@ type Run struct {
 	// today's offer. history (agent#430) leaves list_context, read_context, read_window and search out
 	// of the author's offer only, refused with the left-out reason: a delegated child and the critic keep
 	// their readers, and previews, overflow and compaction notices and the chat index still point at a
-	// reader, so it suits a host whose whole chat fits in the prompt.
+	// reader, so it suits a host whose whole chat fits in the prompt. Since agent#449 the four readers may
+	// also be named one by one (list_context, read_context, read_window, search): a reader named is left out
+	// as the family leaves it, and the chat index names only the readers the author is offered; naming the
+	// family with a reader is the family.
 	LeaveOutTools []string
 	// Critic is the run's word on the critic (ADR-0010): off, auto or on, the person's per-run
 	// control, over CriticProject and the policy table's criticDefault (auto). "" states none.

@@ -479,7 +479,8 @@ type Session struct {
 	// call to a tool left out is refused as an unoffered one. Leaving out plan also leaves out the TASK
 	// EXECUTION paragraph. Nothing named is today's offer, byte for byte. history (agent#430) leaves
 	// list_context, read_context, read_window and search out of the author's offer only (HistoryLeftOut):
-	// the session still holds them, for the critic's two readers and a delegated child's references.
+	// the session still holds them, for the critic's two readers and a delegated child's references. Since
+	// agent#449 a reader may be named by itself, and is then left out as the family leaves it out.
 	LeaveOutTools []string
 	// Critic is the run's word on the critic (ADR-0010): off, auto or on, the person's per-run
 	// control; it wins over CriticProject and the table's CriticDefault. "" states none.

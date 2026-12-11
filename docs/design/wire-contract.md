@@ -1463,6 +1463,17 @@ set ends the run with a `configuration` failure and nothing is sent.
   route; the check that a call repeats completed work, or that the request is reserved for a final answer, comes
   first, so such a call is turned away for that reason without the guardrail.
 
+A reader may be named by itself (agent#449): `leaveOutTools` also carries `list_context`, `read_context`, `read_window`
+and `search`, each closed as the families are (an unknown name is refused when the run opens, never ignored). A reader
+named is left out as the family leaves it out: not in the author's offer, a call to it refused with the same left-out
+reason and `guardrail` `refused` event, the same exemptions (a delegated child, the critic, an objective run, a
+reformatting run), and the others of the four unchanged. Naming the family with a reader is the family. The chat
+index names only the readers the author is offered: with `read_window` left out by name the notice says so instead of
+inviting a read by id, with `search` or `list_context` left out it drops that reader's clause, and the
+`olderResults` sentence says `list_context` is left out. With nothing left out by name, and with the family alone, the
+index is byte for byte what v0.18.0 wrote. A reader named once the family is not: `read_context` is never named in the
+index, so leaving it out changes no byte. A v0.18.0 reader refuses a `leaveOutTools` that carries a reader name.
+
 `persona` and `leaveOutTools` are run options, not run state: neither is stored in a checkpoint. A host that
 resumes a run must send them again; a host that does not gets the default persona and the full offer back.
 

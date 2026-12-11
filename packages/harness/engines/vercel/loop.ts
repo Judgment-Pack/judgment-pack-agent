@@ -1058,7 +1058,7 @@ export function runVercelLoop(
       return { content: [{ type: 'text', text }], isError: true }
     }
     /** The author's tools: every one but a history reader its host left out (agent#430). */
-    const authorTools = context.leftOut.has('history') ? Object.fromEntries(Object.entries(tools).filter(([name]) => !context.historyLeftOut(name))) as typeof tools : tools
+    const authorTools = context.leftOut.size ? Object.fromEntries(Object.entries(tools).filter(([name]) => !context.historyLeftOut(name))) as typeof tools : tools
     /**
      * One tool call made in text, for an endpoint that takes no native tool calls
      * (agent#4): run through the same dispatch, and so the same gate, as a native

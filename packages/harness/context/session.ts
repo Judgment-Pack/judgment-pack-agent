@@ -28,7 +28,7 @@ import {failureError,AIFailureError,authoredFailure,normalizeFailure} from '../f
 import {PRINCIPAL_CHANGED,admitStanding,openRunPrincipal,principalsChanged,refusalDetail,type OpenedPrincipal,type PrincipalRefusal,type RunPrincipal} from '../principal'
 import {holdLeasePrincipal} from '../storage/lease'
 import {criticMayCall,criticMayRead,criticRefusalDetail,readCriticCases,type CriticCase} from '../refutation'
-import {readPersona,readLeaveOutTools,leftOutRefusal,HISTORY_READERS,type ToolFamily} from '../engines/contract'
+import {readPersona,readLeaveOutTools,leftOutRefusal,HISTORY_READERS,type LeaveOutName} from '../engines/contract'
 import {CriticSwitch,readCriticSettings,REQUEST_REVIEW,REQUEST_REVIEW_DESCRIPTION,REQUEST_REVIEW_SCHEMA,REVIEW_TAKEN,type CriticDecision,type CriticTier} from '../criticSwitch'
 import {GateViolation} from '../toolGate'
 import {TEST_TOOL} from '../toolGate'
@@ -202,7 +202,7 @@ export class SessionContext {
 
  readonly resolvedPolicy:PolicyMembers;readonly paceWarning?:string
  requestValues:RequestValues
- readonly policy;readonly ledger;readonly execution:ExecutionController;readonly leftOut:ReadonlySet<ToolFamily>;private compactions=0
+ readonly policy;readonly ledger;readonly execution:ExecutionController;readonly leftOut:ReadonlySet<LeaveOutName>;private compactions=0
  /** The host tools that declare `contextPolicy.chatRetain` false (agent#448): a result of one that the run retains is retained in the run's own entries, never in a chat's ledger. */
  private readonly chatUnkept:ReadonlySet<string>
  /** The model's capability record (agent#4), resolved once for the run; none for an agent session. */
@@ -482,7 +482,7 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   */
  private indexWithin(allowance:number,room:number):string{
   if(this.turn===undefined||this.ledger.chat!==this.turn)return ''
-  const index=this.turn.index(this.policy,this.marker,Math.min(Math.floor(allowance*INDEX_SHARE),room))
+  const index=this.turn.index(this.policy,this.marker,Math.min(Math.floor(allowance*INDEX_SHARE),room),name=>this.indexNamesReader(name))
   if(index)this.turn.sent()
   return index
  }
@@ -626,7 +626,11 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   * them: a delegated child keeps the readers it reads its references with, and the critic keeps `read_window` and
   * `search`. The data rule, which names two of them, stays word for word.
   */
- historyLeftOut(name:string):boolean{return this.leftOut.has('history')&&!this.memoryChild&&this.narrowed===null&&(HISTORY_READERS as readonly string[]).includes(name)}
+ historyLeftOut(name:string):boolean{return this.authorReads(name)&&(this.leftOut.has('history')||this.leftOut.has(name as LeaveOutName))}
+ /** agent#449: whether `name` is a history reader in the author's own run, the only run that loses one. */
+ private authorReads(name:string):boolean{return !this.memoryChild&&this.narrowed===null&&(HISTORY_READERS as readonly string[]).includes(name)}
+ /** agent#449: whether the chat index may name the reader: not once the host left it out by its own name. The family alone leaves the index as v0.18.0 wrote it, and naming the family with a reader is the family. */
+ indexNamesReader(name:string):boolean{return !(this.authorReads(name)&&this.leftOut.has(name as LeaveOutName)&&!this.leftOut.has('history'))}
  /** The guardrail events the critic's refusals earned since the last read. */
  memoryNotice(event:AssistantEvent){this.notices.push(event)}
  takeNotices():AssistantEvent[]{const taken=this.notices;this.notices=[];return taken}
