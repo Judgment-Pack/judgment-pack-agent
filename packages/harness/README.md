@@ -365,7 +365,9 @@ The chat's ledger keeps what each run retained, and every answer of a session to
 later run's `read_window`, `read_context` and `search` find it. A read the tool declares immutable is
 served again from the chat's read cache without a call, keyed by the tool, its arguments and, for a
 Runtime-served read (every runtime tool, and a host tool that declares `contextPolicy.runtime`), the
-`context.runtime` the host names; without that, such a read is cached for the run only. The identity
+`context.runtime` the host names; without that, such a read is cached for the run only. A host tool that
+declares `contextPolicy.chatRetain: false` (agent#448) has its results kept in its own run's entries and in no chat's
+ledger, index or read cache: a later run of the chat neither lists nor reads them, and calls the tool again. The identity
 and version are Unicode scalar text: a `context.runtime` with a lone UTF-16 surrogate is refused
 before anything is sent (`RUNTIME_IDENTITY_REFUSED`), and a read whose arguments hold one is not
 cached (#246). A mutable read never is, and the cache serves only a name the run's session offers: a delegated child is never

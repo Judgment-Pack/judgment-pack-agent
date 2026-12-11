@@ -12,6 +12,17 @@ type ToolContextPolicy struct {
 	// Runtime: the result depends on the Runtime that serves it, so a chat's read cache keys it by
 	// the Runtime's identity and version (agent#8). Every runtime tool is.
 	Runtime bool `json:"runtime,omitempty"`
+	// ChatRetain: false keeps this host tool's results out of the chat's ledger (agent#448). The result is
+	// retained in its own run's ledger and read there as before, but a later run of the chat has no
+	// index row for it, no read_window or search that reaches it and no read-cache entry that serves it.
+	// Nil is kept, as before. A runtime tool's policy never sets it (RuntimeToolContextPolicy).
+	ChatRetain *bool `json:"chatRetain,omitempty"`
+}
+
+// KeptInChat reports whether a host tool's results are kept in a chat's ledger: all but a tool that
+// declares ChatRetain false (agent#448).
+func (p *ToolContextPolicy) KeptInChat() bool {
+	return p == nil || p.ChatRetain == nil || *p.ChatRetain
 }
 
 // RuntimeToolContextPolicy is runtimeToolContextPolicy: the runtime protocol contracts with known

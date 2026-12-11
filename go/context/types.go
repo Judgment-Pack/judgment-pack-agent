@@ -245,6 +245,10 @@ func (t HostTool) Declaration() contract.ToolOfferHostTool {
 			held := true
 			policy.Runtime = &held
 		}
+		if t.ContextPolicy.ChatRetain != nil {
+			held := *t.ContextPolicy.ChatRetain
+			policy.ChatRetain = &held
+		}
 		out.ContextPolicy = policy
 	}
 	out.Presentation = t.Presentation

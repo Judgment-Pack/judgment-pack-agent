@@ -25930,16 +25930,22 @@ func (v ToolOfferHostToolAnnotations) MarshalJSON() ([]byte, error) {
 // declare it only for a value that does not change for the same arguments while the chat lasts.
 // reference: prefer this material in the bounded working summary. runtime: the result depends on
 // the Runtime that serves it (its identity and version), so a chat's read cache keys it by the
-// Runtime the host names for the run; every runtime tool is.
+// Runtime the host names for the run; every runtime tool is. chatRetain: false keeps this tool's
+// results out of a chat-scoped context's ledger (agent#448): the result is retained in its own
+// run's ledger and read there as before, but a later run of the chat has no index row for it, no
+// read_window, read_context, list_context or search that reaches it, and no read-cache entry that
+// serves it; absent or true, kept. A runtime tool's policy never carries it. A reader that does
+// not know the member keeps the result.
 type ToolOfferHostToolContextPolicy struct {
-	Immutable *bool `json:"immutable,omitzero"`
-	Reference *bool `json:"reference,omitzero"`
-	Runtime   *bool `json:"runtime,omitzero"`
+	Immutable  *bool `json:"immutable,omitzero"`
+	Reference  *bool `json:"reference,omitzero"`
+	Runtime    *bool `json:"runtime,omitzero"`
+	ChatRetain *bool `json:"chatRetain,omitzero"`
 	// AdditionalMembers holds the members the schema does not name; the object is open.
 	AdditionalMembers map[string]json.RawMessage `json:"-"`
 }
 
-var toolOfferHostToolContextPolicyMembers = []string{"immutable", "reference", "runtime"}
+var toolOfferHostToolContextPolicyMembers = []string{"immutable", "reference", "runtime", "chatRetain"}
 
 // UnmarshalJSON decodes a ToolOfferHostToolContextPolicy object and keeps the members the schema does not name.
 func (v *ToolOfferHostToolContextPolicy) UnmarshalJSON(data []byte) error {

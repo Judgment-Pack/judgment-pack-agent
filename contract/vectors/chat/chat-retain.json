@@ -1,0 +1,178 @@
+{
+  "description": "A host tool that declares contextPolicy.chatRetain false keeps its results out of a chat's ledger (agent#448). Written by hand from the schema (tool-offer.json#/$defs/hostTool/properties/contextPolicy); its items are the three tools as the offer declares them for one chat whose ledger scope is fixed at 7d3e1b52-4c8a-4f06-9b2d-5a1e8c3f6a90 and three host tools, each a read declared immutable: get_notes (no chatRetain), get_account (chatRetain false) and get_balance (chatRetain true, which is the same as absent). One run of the chat calls each once with the arguments given. The first run holds all three results in its own ledger, lists them (the chat's two first, then the one only it keeps), reads each by its id, and reads the over-limit answer of get_account and of get_notes by the reference it is given. A second run of the same chat is shown an index with a row for get_notes and get_balance only, lists the entries of those two only, is told an entry id of the first run's get_account result is unavailable, and calls get_account again where it is served get_notes and get_balance from the chat's read cache without a call. A reader that does not know the member (v0.18.0) keeps all three results.",
+  "schema": "tool-offer.json#/$defs/hostTool",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/execution/controller.ts (ExecutionController.wrapRead)",
+      "packages/harness/context/chat.ts (ChatTurn.keepPrivate, ChatTurn.addPrivate)",
+      "packages/harness/context/chatRetain.test.ts (the chat each item is checked against)"
+    ]
+  },
+  "items": [
+    {
+      "name": "get_notes",
+      "description": "A read of one record by its id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "effect": "read",
+      "taxonomy": {
+        "operation": "read",
+        "effect": "read"
+      },
+      "contextPolicy": {
+        "immutable": true
+      }
+    },
+    {
+      "name": "get_account",
+      "description": "A read of one record by its id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "effect": "read",
+      "taxonomy": {
+        "operation": "read",
+        "effect": "read"
+      },
+      "contextPolicy": {
+        "immutable": true,
+        "chatRetain": false
+      }
+    },
+    {
+      "name": "get_balance",
+      "description": "A read of one record by its id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "effect": "read",
+      "taxonomy": {
+        "operation": "read",
+        "effect": "read"
+      },
+      "contextPolicy": {
+        "immutable": true,
+        "chatRetain": true
+      }
+    }
+  ],
+  "fixture": {
+    "scope": "7d3e1b52-4c8a-4f06-9b2d-5a1e8c3f6a90",
+    "tools": [
+      {
+        "name": "get_notes",
+        "contextPolicy": {
+          "immutable": true
+        }
+      },
+      {
+        "name": "get_account",
+        "contextPolicy": {
+          "immutable": true,
+          "chatRetain": false
+        }
+      },
+      {
+        "name": "get_balance",
+        "contextPolicy": {
+          "immutable": true,
+          "chatRetain": true
+        }
+      }
+    ],
+    "calls": [
+      {
+        "tool": "get_notes",
+        "arguments": {
+          "id": "n-1"
+        },
+        "text": "Note n-1: the renewal is due in March."
+      },
+      {
+        "tool": "get_account",
+        "arguments": {
+          "id": "a-7"
+        },
+        "text": "Account a-7: the owner is on the second tier."
+      },
+      {
+        "tool": "get_balance",
+        "arguments": {
+          "id": "a-7"
+        },
+        "text": "Balance a-7: 120 units."
+      }
+    ]
+  },
+  "expect": {
+    "firstRun": {
+      "entryLabels": [
+        "get_notes",
+        "get_balance",
+        "get_account"
+      ],
+      "readable": [
+        "get_notes",
+        "get_account",
+        "get_balance"
+      ],
+      "overLimitReadable": [
+        "get_notes",
+        "get_account"
+      ]
+    },
+    "secondRun": {
+      "indexTools": [
+        "get_notes",
+        "get_balance"
+      ],
+      "entryLabels": [
+        "get_notes",
+        "get_balance"
+      ],
+      "refused": [
+        "get_account"
+      ],
+      "overLimitRefused": [
+        "get_account"
+      ],
+      "overLimitReadable": [
+        "get_notes"
+      ],
+      "executions": {
+        "get_notes": 0,
+        "get_account": 1,
+        "get_balance": 0
+      }
+    }
+  }
+}

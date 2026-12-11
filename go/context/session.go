@@ -151,6 +151,9 @@ type SessionContext struct {
 	Policy *Policy
 	// Ledger is what the run retains and reads.
 	Ledger *ContextLedger
+	// chatUnkept are the host tools that declare ContextPolicy.ChatRetain false (agent#448): a result of one
+	// that the run retains is retained in the run's own entries, never in a chat's ledger.
+	chatUnkept map[string]bool
 	// Execution is the run's request allowance, journal and checkpoint.
 	Execution *ExecutionController
 	// Marker is this run's closing marker for retrieved data (agent#12), drawn once, never written
@@ -714,8 +717,14 @@ func (c *SessionContext) Result(name string, result ToolResult) (ToolResult, err
 		return value, nil
 	}
 	isError := result.Err()
-	e, err := c.Ledger.Retain(Document{ID: "result-" + name + "-" + ContextDigest(string(result.JSON())),
-		Kind: "tool", Label: name, Value: result.Value()}, false)
+	document := Document{ID: "result-" + name + "-" + ContextDigest(string(result.JSON())),
+		Kind: "tool", Label: name, Value: result.Value()}
+	// agent#448: a result of a tool that declares ChatRetain false is retained for this run only.
+	retain := func() (*Entry, error) { return c.Ledger.Retain(document, false) }
+	if c.chatUnkept[name] {
+		retain = func() (*Entry, error) { return c.Ledger.RetainPrivate(document) }
+	}
+	e, err := retain()
 	if err != nil {
 		if _, budget := err.(*ContextBudgetError); !budget {
 			return ToolResult{}, err
@@ -1894,6 +1903,12 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 	for at := range session.HostTools {
 		if ReadingTool(&session.HostTools[at]) {
 			own[session.HostTools[at].Name] = true
+		}
+		if !session.HostTools[at].ContextPolicy.KeptInChat() {
+			if held.chatUnkept == nil {
+				held.chatUnkept = map[string]bool{}
+			}
+			held.chatUnkept[session.HostTools[at].Name] = true
 		}
 	}
 	// ADR-0029: a host's tool with no source is not matched against the scope, which names sources, and

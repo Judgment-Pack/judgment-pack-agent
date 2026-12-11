@@ -1297,6 +1297,9 @@ func (c *ExecutionController) WrapRead(name string, execute func(ctx context.Con
 	policy *ToolContextPolicy, readOnly bool, kept *KeptRead) func(ctx context.Context, args json.RawMessage) (ToolResult, error) {
 	// A mistaken hint on a write can never suppress or replay that operation.
 	immutable := policy != nil && policy.Immutable && readOnly
+	// agent#448: a host tool that declares ChatRetain false has its results kept in the run's own ledger and in
+	// no chat's. A runtime tool's policy is fixed and never says so (RuntimeToolContextPolicy), and is kept.
+	chatKept := kept != nil && kept.Runtime || policy.KeptInChat()
 	return func(ctx context.Context, raw json.RawMessage) (ToolResult, error) {
 		// No arguments at all are {}: what runs is what the caches key (#271).
 		if len(raw) == 0 {
@@ -1320,7 +1323,7 @@ func (c *ExecutionController) WrapRead(name string, execute func(ctx context.Con
 		// member name. Two different arguments would share one key.
 		cacheable := immutable && cacheableArguments(raw)
 		chatKey, hasChatKey := "", false
-		if chat != nil && cacheable {
+		if chat != nil && cacheable && chatKept {
 			runtimeBound := kept.Runtime || (policy != nil && policy.Runtime)
 			var runtime *RuntimeIdentity
 			if c.session.Context != nil {
@@ -1376,7 +1379,11 @@ func (c *ExecutionController) WrapRead(name string, execute func(ctx context.Con
 			}
 		}
 		if !result.Err() && chat != nil {
-			if err := chat.Keep(c.ledger, name, args, result, chatKey, hasChatKey); err != nil {
+			if chatKept {
+				if err := chat.Keep(c.ledger, name, args, result, chatKey, hasChatKey); err != nil {
+					return result, err
+				}
+			} else if err := chat.KeepPrivate(c.ledger, name, result); err != nil {
 				return result, err
 			}
 		}

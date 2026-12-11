@@ -37,6 +37,8 @@ export interface LedgerStore {
  /** Room for `bytes` more within `bound`, or a ContextBudgetError. */
  room(bytes:number,bound:number):void
  add(entry:Entry):void
+ /** Room for `entry` and its keeping, among this run's own only (agent#448): a chat's turn holds it in the run and not in the chat's ledger, so no later run of the chat reaches it; a run's own store holds all its entries so, and this is `room` then `add`. */
+ addPrivate(entry:Entry,bound:number):void
  /** One entry by id, as this run reads it. */
  use(id:string):Entry|undefined
  /** An entry held under the id of content this run is retaining itself, where `use` does not show it (a delegated child's turn, agent#15). */
@@ -57,6 +59,7 @@ export class EntryStore implements LedgerStore {
  constructor(public scope:string=crypto.randomUUID()){}
  room(bytes:number,bound:number){if(this.size+bytes>bound)throw new ContextBudgetError()}
  add(entry:Entry){this.entries.set(entry.id,entry);this.size+=entry.bytes}
+ addPrivate(entry:Entry,bound:number){this.room(entry.bytes,bound);this.add(entry)}
  use(id:string){return this.entries.get(id)}
  held(){return [...this.entries.values()]}
  missing():string|undefined{return undefined}
@@ -74,6 +77,8 @@ export function retainedRepresentation(entry:{value:unknown;valueJSON?:string}):
   return {value,text:entry.valueJSON}
  }catch{throw toolInputFailure('Saved context no longer matches its recorded digest. Start with current objects.')}
 }
+/** The start of the document id of an entry only its own run keeps (agent#448); a checkpoint's restore reads it to put the entry back the same way. */
+export const PRIVATE_ID_PREFIX='private-'
 const UNAVAILABLE='This context reference is unavailable in the current execution. Read the current object or history again.'
 /** A retained value's image, where the value is an image part with its bytes. */
 const heldImage=(value:unknown):HeldImage|null=>{const read=readImagePart(value);return read&&'image' in read&&read.image.bytes!==undefined?read.image as HeldImage:null}
@@ -126,13 +131,20 @@ export class ContextLedger {
   if(!e)throw toolInputFailure((typeof id==='string'?this.store.missing(id):undefined)??UNAVAILABLE)
   return e
  }
- async retain(document:ContextDocument,attachment=false):Promise<Entry>{
+ /**
+  * `retainPrivate` is `retain` for a document a chat must not keep (agent#448): it is retained under an id that says so (`PRIVATE_ID_PREFIX`), read by this run
+  * through its ledger as any entry is, carried by its checkpoint, and gone when the run ends. In a run with no chat, where every entry is the run's own, it is `retain`.
+  */
+ retainPrivate(document:ContextDocument):Promise<Entry>{return this.retain({...document,id:PRIVATE_ID_PREFIX+document.id},false,true)}
+ async retain(document:ContextDocument,attachment=false,chatPrivate=false):Promise<Entry>{
   const value=snapshot(document.value),text=JSON.stringify(value),bytes=utf8Bytes(text)
   const digest=await contextDigest(text),id=this.scope+':'+document.id+':'+digest.slice(0,16)
   if(attachment)this.attached.add(id)
   const existing=this.store.use(id)??this.store.adopt?.(id);if(existing)return existing
-  this.store.room(bytes,this.policy.retainedBytes)
-  const entry={...document,id,value,bytes,digest};this.store.add(entry);return entry
+  const entry={...document,id,value,bytes,digest}
+  if(chatPrivate)this.store.addPrivate(entry,this.policy.retainedBytes)
+  else{this.store.room(bytes,this.policy.retainedBytes);this.store.add(entry)}
+  return entry
  }
  private sections(value:unknown,path='',depth=0):{path:string;type:string}[]{
   if(!value||typeof value!=='object'||depth>2)return []
@@ -272,7 +284,7 @@ export class ContextLedger {
   if(!this.store.chat&&this.store.entries.size)throw toolInputFailure('Cannot restore over active retained context.')
   const checked:Entry[]=[];let size=0
   for(const e of saved.entries){const restored=retainedRepresentation(e);if(await contextDigest(restored.text)!==e.digest||utf8Bytes(restored.text)!==e.bytes||!e.id.startsWith(saved.scope+':'))throw toolInputFailure('Saved context no longer matches its recorded digest. Start with current objects.');size+=e.bytes;const {valueJSON:_,...entry}=e as Entry&{valueJSON?:string};checked.push(structuredClone({...entry,value:restored.value}))}
-  if(chat){for(const e of checked)if(!this.use(e.id)){this.store.room(e.bytes,this.policy.retainedBytes);this.store.add(e)}return}
+  if(chat){for(const e of checked)if(!this.use(e.id)){if(e.id.startsWith(saved.scope+':'+PRIVATE_ID_PREFIX))this.store.addPrivate(e,this.policy.retainedBytes);else{this.store.room(e.bytes,this.policy.retainedBytes);this.store.add(e)}}return}
   if(size>this.policy.retainedBytes)throw new ContextBudgetError()
   this.store.release()
   const own=new EntryStore(saved.scope);for(const e of checked)own.add(e)

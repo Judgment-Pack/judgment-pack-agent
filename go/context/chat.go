@@ -773,6 +773,12 @@ type ChatTurn struct {
 	// recorded is, in a durable run, the record guard's form of each entry this run referenced that the
 	// guard changes (#352): this run reads it and its checkpoint carries it; the chat's entry is unchanged.
 	recorded map[string]*Entry
+	// private are the entries this run keeps that its chat does not (agent#448): the results of a tool that
+	// declares ChatRetain false. Only this turn reads them; the chat's ledger, its index, its read cache and its
+	// snapshot never hold them, and the run's end drops them. privateSize is their bytes, held to the run's
+	// retained-context bound on their own.
+	private     *entryMap
+	privateSize int
 }
 
 // Number is the turn's number on its chat, counted from 1.
@@ -788,16 +794,14 @@ func (t *ChatTurn) entryList() *entryMap {
 	t.context.mu.Lock()
 	defer t.context.mu.Unlock()
 	all := t.context.entries
-	if t.visible == nil {
-		out := newEntryMap()
-		for _, entry := range all.values() {
-			out.set(entry)
-		}
-		return out
-	}
 	out := newEntryMap()
 	for _, entry := range all.values() {
-		if t.visible[entry.ID] {
+		if t.visible == nil || t.visible[entry.ID] {
+			out.set(entry)
+		}
+	}
+	if t.private != nil {
+		for _, entry := range t.private.values() {
 			out.set(entry)
 		}
 	}
@@ -837,6 +841,28 @@ func (t *ChatTurn) Add(entry *Entry) {
 	t.add(entry)
 }
 
+// PutPrivate makes room for an entry within bound among this run's own and keeps it there, visible to this
+// turn only (agent#448): the chat's ledger, its eviction, its index and its read cache never see it.
+func (t *ChatTurn) PutPrivate(entry *Entry, bound int) error {
+	t.context.mu.Lock()
+	defer t.context.mu.Unlock()
+	if err := t.context.live(); err != nil {
+		return err
+	}
+	if t.private == nil {
+		t.private = newEntryMap()
+	}
+	if t.private.has(entry.ID) {
+		return nil
+	}
+	if t.privateSize+entry.Bytes > bound {
+		return ErrContextBudget
+	}
+	t.private.set(entry)
+	t.privateSize += entry.Bytes
+	return nil
+}
+
 func (t *ChatTurn) add(entry *Entry) {
 	// A chat that was disposed while a run held a turn refuses the write; the ledger's caller sees
 	// the error through Room, which every retain asks first.
@@ -854,6 +880,12 @@ func (t *ChatTurn) Use(id string) *Entry {
 }
 
 func (t *ChatTurn) use(id string) *Entry {
+	if entry := t.private.get(id); entry != nil {
+		if held := t.recorded[id]; held != nil {
+			return held
+		}
+		return entry
+	}
 	if t.visible != nil && !t.visible[id] {
 		return nil
 	}
@@ -872,6 +904,9 @@ func (t *ChatTurn) use(id string) *Entry {
 func (t *ChatTurn) Look(id string) (*Entry, bool) {
 	t.context.mu.Lock()
 	defer t.context.mu.Unlock()
+	if entry := t.private.get(id); entry != nil {
+		return entry, t.recorded[id] != nil
+	}
 	if t.visible != nil && !t.visible[id] {
 		return nil, false
 	}
@@ -938,6 +973,14 @@ func (t *ChatTurn) Held() []*Entry {
 			out = append(out, entry)
 		}
 	}
+	if t.private != nil {
+		for _, entry := range t.private.values() {
+			if held := t.recorded[entry.ID]; held != nil {
+				entry = held
+			}
+			out = append(out, entry)
+		}
+	}
 	return out
 }
 
@@ -962,6 +1005,13 @@ func (t *ChatTurn) Clear() {
 	if t.visible == nil {
 		t.context.clear()
 	}
+	t.dropPrivate()
+}
+
+// dropPrivate ends what this run kept that its chat does not (agent#448).
+func (t *ChatTurn) dropPrivate() {
+	t.private = nil
+	t.privateSize = 0
 }
 
 // Release says the run ended: its turn closes and what it referenced may be evicted. The chat
@@ -970,6 +1020,7 @@ func (t *ChatTurn) Release() {
 	t.context.mu.Lock()
 	defer t.context.mu.Unlock()
 	t.context.close(t)
+	t.dropPrivate()
 }
 
 // Cached is an immutable read's result, served from the chat's read cache, or false. A child's
@@ -1037,6 +1088,25 @@ func (t *ChatTurn) Keep(ledger *ContextLedger, tool string, args *Value, result 
 	defer t.context.mu.Unlock()
 	t.context.record(&keptResult{tool: tool, arguments: ContextDigest(CanonicalJSON(orObject(args))),
 		entry: entry.ID, bytes: entry.Bytes, firstLine: FirstLine(result), turn: t.number}, key, hasKey)
+	return nil
+}
+
+// KeepPrivate is Keep for a result the chat must not keep (agent#448, ChatRetain false): retained in this
+// run's own entries through its ledger, so the run reads it by its id, lists it and searches it as before, and
+// recorded nowhere else: no index row, no read-cache entry, no entry in the chat's ledger. A result the run's
+// bound leaves no room for is not kept; the run has it in its own history all the same.
+func (t *ChatTurn) KeepPrivate(ledger *ContextLedger, tool string, result ToolResult) error {
+	if _, err := ledger.RetainPrivate(Document{
+		ID:    "result-" + tool + "-" + ContextDigest(string(result.JSON())),
+		Kind:  "tool",
+		Label: tool,
+		Value: result.Value(),
+	}); err != nil {
+		if _, budget := err.(*ContextBudgetError); budget {
+			return nil
+		}
+		return err
+	}
 	return nil
 }
 

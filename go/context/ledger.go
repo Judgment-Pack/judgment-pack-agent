@@ -109,8 +109,13 @@ type entryMap struct {
 
 func newEntryMap() *entryMap { return &entryMap{held: map[string]*Entry{}} }
 
-func (m *entryMap) get(id string) *Entry { return m.held[id] }
-func (m *entryMap) has(id string) bool   { _, ok := m.held[id]; return ok }
+func (m *entryMap) get(id string) *Entry {
+	if m == nil {
+		return nil
+	}
+	return m.held[id]
+}
+func (m *entryMap) has(id string) bool { return m.get(id) != nil }
 func (m *entryMap) set(entry *Entry) {
 	if _, ok := m.held[entry.ID]; !ok {
 		m.order = append(m.order, entry.ID)
@@ -195,6 +200,10 @@ type LedgerStore interface {
 	Add(entry *Entry)
 	// Put makes room for an entry within bound and adds it, as one step.
 	Put(entry *Entry, bound int) error
+	// PutPrivate is Put for an entry only this run keeps (agent#448): a chat's turn holds it in the run and
+	// not in the chat's ledger, so no later run of the chat reaches it; a run's own store holds all its
+	// entries so, and Put is the same.
+	PutPrivate(entry *Entry, bound int) error
 	// Use is one entry by id, as this run reads it.
 	Use(id string) *Entry
 	// Adopt is an entry held under the id of content this run is retaining itself, where Use does
@@ -244,6 +253,7 @@ func (s *EntryStore) Put(entry *Entry, bound int) error {
 	s.Add(entry)
 	return nil
 }
+func (s *EntryStore) PutPrivate(entry *Entry, bound int) error { return s.Put(entry, bound) }
 func (s *EntryStore) Use(id string) *Entry {
 	return s.entries.get(id)
 }
@@ -435,10 +445,25 @@ func (l *ContextLedger) entry(id *Value) (*Entry, error) {
 func (l *ContextLedger) Retain(document Document, attachment bool) (*Entry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.retainHeld(document, attachment)
+	return l.retainHeld(document, attachment, false)
 }
 
-func (l *ContextLedger) retainHeld(document Document, attachment bool) (*Entry, error) {
+// PrivateIDPrefix starts the document id of an entry only its own run keeps (agent#448): a chat's turn holds
+// such an entry in the run and not in the chat's ledger, and a checkpoint's restore reads the id to put it
+// back the same way.
+const PrivateIDPrefix = "private-"
+
+// RetainPrivate is Retain for a document a chat must not keep (agent#448): it is retained under an id that
+// says so (PrivateIDPrefix), read by this run through its ledger as any entry is, carried by its checkpoint,
+// and gone when the run ends. In a run with no chat, where every entry is the run's own, it is Retain.
+func (l *ContextLedger) RetainPrivate(document Document) (*Entry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	document.ID = PrivateIDPrefix + document.ID
+	return l.retainHeld(document, false, true)
+}
+
+func (l *ContextLedger) retainHeld(document Document, attachment, private bool) (*Entry, error) {
 	value := document.Value.Clone()
 	text := string(value.JSON())
 	bytes := UTF8Bytes(text)
@@ -455,7 +480,11 @@ func (l *ContextLedger) retainHeld(document Document, attachment bool) (*Entry, 
 		return existing, nil
 	}
 	entry := &Entry{ID: id, Kind: document.Kind, Label: document.Label, Value: value, Revision: document.Revision, Bytes: bytes, Digest: digest}
-	if err := l.store.Put(entry, l.Policy.RetainedBytes); err != nil {
+	put := l.store.Put
+	if private {
+		put = l.store.PutPrivate
+	}
+	if err := put(entry, l.Policy.RetainedBytes); err != nil {
 		return nil, err
 	}
 	return entry, nil
@@ -1100,7 +1129,11 @@ func (l *ContextLedger) restoreHeld(saved contract.CheckpointContext) error {
 				return err
 			}
 			if held == nil {
-				if err := l.store.Put(e, l.Policy.RetainedBytes); err != nil {
+				put := l.store.Put
+				if strings.HasPrefix(e.ID, saved.Scope+":"+PrivateIDPrefix) {
+					put = l.store.PutPrivate
+				}
+				if err := put(e, l.Policy.RetainedBytes); err != nil {
 					return err
 				}
 			}

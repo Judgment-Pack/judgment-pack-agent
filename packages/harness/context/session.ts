@@ -23,7 +23,7 @@ import {nativePlanAttempt,runNativePlanAttempt} from '../storage/nativePlanPause
 import {canonicalJSON} from './chat'
 import {normalize,wireFor,dialectFor,TIER_MEMBERS,RESPONSE_TOKENS} from '../thinking'
 import {resolvePolicy,PolicyRefusal,failoverRefusal,type PolicyConnection,type PolicyMembers,type ProviderRecord,type CrossProvider,type FailoverClass} from '../policy'
-import {runtimeToolContextPolicy} from './toolPolicy'
+import {runtimeToolContextPolicy,keptInChat} from './toolPolicy'
 import {failureError,AIFailureError,authoredFailure,normalizeFailure} from '../failures'
 import {PRINCIPAL_CHANGED,admitStanding,openRunPrincipal,principalsChanged,refusalDetail,type OpenedPrincipal,type PrincipalRefusal,type RunPrincipal} from '../principal'
 import {holdLeasePrincipal} from '../storage/lease'
@@ -203,6 +203,8 @@ export class SessionContext {
  readonly resolvedPolicy:PolicyMembers;readonly paceWarning?:string
  requestValues:RequestValues
  readonly policy;readonly ledger;readonly execution:ExecutionController;readonly leftOut:ReadonlySet<ToolFamily>;private compactions=0
+ /** The host tools that declare `contextPolicy.chatRetain` false (agent#448): a result of one that the run retains is retained in the run's own entries, never in a chat's ledger. */
+ private readonly chatUnkept:ReadonlySet<string>
  /** The model's capability record (agent#4), resolved once for the run; none for an agent session. */
  readonly capabilities?:ModelCapabilities
  /**
@@ -429,6 +431,7 @@ export class SessionContext {
   try{readCriticSettings(session,'agent'in session)}catch(cause){if(cause instanceof PolicyRefusal)throw cause;throw authoredFailure('configuration',(cause as Error).message,'context')}
   // agent#412, agent#413: the persona and the tool families left out, read closed before any request.
   try{readPersona(session.persona);this.leftOut=readLeaveOutTools(session.leaveOutTools)}catch(cause){throw authoredFailure('configuration',(cause as Error).message,'context')}
+  this.chatUnkept=new Set(session.hostTools.filter(tool=>!keptInChat(tool.contextPolicy)).map(tool=>tool.name))
   const admission=resolveSessionPolicy(session,engine)
   this.identity=admission.identity
   this.existingPack=session.existingPack===true
@@ -719,7 +722,8 @@ this.storedBinding=session.context?.[durableOwner];this.storedChat=session.conte
   // ADR-0006: a tool with a source is shown whole only up to its source's bound.
   if(utf8Bytes(encoded(value))<=(this.sources?.resultLimit(name)??this.policy.toolResultBytes))return value
   let e
-  try{e=await this.ledger.retain({id:'result-'+name+'-'+await contextDigest(encoded(result)),kind:'tool',label:name,value:result})}
+  // agent#448: a result of a tool that declares `chatRetain` false is retained for this run only.
+  try{const document={id:'result-'+name+'-'+await contextDigest(encoded(result)),kind:'tool' as const,label:name,value:result};e=await(this.chatUnkept.has(name)?this.ledger.retainPrivate(document):this.ledger.retain(document))}
   catch(error){
    if(!(error instanceof ContextBudgetError))throw error
    return {...answer({operationReturned:true,isError:result.isError===true,contextUnavailable:true,note:'The tool returned, but its full output exceeds the retained-context budget. Do not repeat the operation. Inspect the saved object with a smaller read or ask the user to narrow the request.'}),isError:result.isError===true}
