@@ -8,8 +8,7 @@
     },
     "files": [
       "packages/harness/context/session.ts (refuse)",
-      "packages/harness/toolSources.ts (SourceGate.refuseCall)",
-      "go/context/sources.go (SourceGate.refuseDelegation)"
+      "packages/harness/toolSources.ts (SourceGate.refuseCall)"
     ]
   },
   "items": [

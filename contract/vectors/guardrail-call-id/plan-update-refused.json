@@ -8,9 +8,7 @@
     },
     "files": [
       "packages/harness/execution/controller.ts (update_plan)",
-      "packages/harness/context/session.ts (planRefused)",
-      "go/context/controller.go (update_plan)",
-      "go/context/session.go (PlanRefused)"
+      "packages/harness/context/session.ts (planRefused)"
     ]
   },
   "items": [

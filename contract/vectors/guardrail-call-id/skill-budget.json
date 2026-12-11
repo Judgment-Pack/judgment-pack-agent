@@ -7,8 +7,7 @@
       "package": "packages/harness"
     },
     "files": [
-      "packages/harness/skills.ts (SkillGate.loadTool)",
-      "go/context/skills.go (SkillGate)"
+      "packages/harness/skills.ts (SkillGate.loadTool)"
     ]
   },
   "items": [

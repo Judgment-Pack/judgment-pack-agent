@@ -7,8 +7,7 @@
       "package": "packages/harness"
     },
     "files": [
-      "packages/harness/context/runtimeActions.ts (delegated)",
-      "go/context/runtime_actions.go (runtimeDelegated, delegationRefused)"
+      "packages/harness/context/runtimeActions.ts (delegated)"
     ]
   },
   "items": [
