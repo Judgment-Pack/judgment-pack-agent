@@ -1,0 +1,32 @@
+{
+  "description": "routing.classifier.model on a policy whose author connection is not the run's own (agent#456): the model is admitted on the author connection's binding and the classifier request is dispatched on it, to that connection's wire with that connection's model as the author's, using the capability record the host holds for the classifier's model on that connection. The run's own connection sees no request. `records` are the host's records for the author connection (a model name and its low, medium and high reasoning tiers); `expect` is what the classifier's request carries (its model and its reasoning_effort, from the record's medium tier for the setting `on`), and the author's request names `authorModel`. Not a schema instance, so it sits beside the vectors rather than among them. Written by hand from the issue.",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/context/session.ts (resolveSessionPolicy)",
+      "packages/harness/storage/turnRouteOwner.ts"
+    ]
+  },
+  "items": [
+    {
+      "note": "the author connection serves the classifier's model; the run's own connection sees nothing",
+      "classifier": "small",
+      "authorConnection": "alt",
+      "authorModel": "alt-model",
+      "records": {
+        "small": {
+          "low": "small-low",
+          "medium": "small-medium",
+          "high": "small-high"
+        }
+      },
+      "expect": {
+        "classifierModel": "small",
+        "classifierEffort": "small-medium"
+      }
+    }
+  ]
+}

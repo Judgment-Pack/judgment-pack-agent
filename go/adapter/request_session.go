@@ -201,7 +201,7 @@ type RequestSession struct {
 	model                          relay.Call
 	agent                          *RequestAgent
 	capabilities                   *contract.CapabilityEndpointCapabilities
-	modelCapabilities              map[string]*contract.CapabilityEndpointCapabilities
+	modelCapabilities              map[string]map[string]*contract.CapabilityEndpointCapabilities
 	tools                          []contract.ToolOfferRuntimeTool
 	hostTools                      []runcontext.HostTool
 	context                        *RequestContext
@@ -282,33 +282,42 @@ func (s *RequestSession) ResolvedCapabilities() (wire.ModelCapabilities, error) 
 	return (RequestPolicyConnection{modelName: s.modelName, wire: s.wire, capabilities: s.capabilities}).ResolvedCapabilities()
 }
 
-// ClassifierCapabilities is the capability record routing.classifier.model's model runs with, resolved through the
-// admission conversion as a run's model's is (agent#456). False where the host holds none: admission refuses that
-// before any request, so a false here is a refusal to dispatch, never a fallback to another record.
-func (s *RequestSession) ClassifierCapabilities(model string) (wire.ModelCapabilities, bool) {
+// ClassifierCapabilities is the capability record routing.classifier.model's model runs with (agent#456), resolved on the
+// admitted author connection's binding as admission resolves it (PolicyClassifierModel): that connection's wire, its own
+// model, and the host's record for the model on that connection (the same lookup by connection and model). own says the
+// model is the connection's own, which keeps the connection's record. False where the host holds no record: admission
+// refuses that before any request, so a false here is a refusal to dispatch, never a fallback to another record.
+func (s *RequestSession) ClassifierCapabilities(model string) (capabilities wire.ModelCapabilities, own, ok bool) {
 	if s.agent != nil {
-		return wire.ModelCapabilities{}, false
+		return wire.ModelCapabilities{}, false, false
 	}
-	return classifierCapabilities(s.wire, s.modelName, s.capabilities, s.modelCapabilities, model)
+	binding, err := s.PolicyBinding("author")
+	if err != nil || binding.agent != nil {
+		return wire.ModelCapabilities{}, false, false
+	}
+	connection, _ := s.Member("models.author.provider").Value.(string)
+	return classifierCapabilities(binding.wire, binding.modelName, binding.capabilities, s.modelCapabilities[connection], model)
 }
 
 // classifierCapabilities is the capability record routing.classifier.model's model runs with, resolved as a run's
 // model's is (wire.CapabilitiesFor): the family's default, then the host's members for that model, read closed. The
-// connection's own model keeps the connection's record. False where the host holds none for another model, or its
-// record is refused.
-func classifierCapabilities(wireName, ownModel string, own *contract.CapabilityEndpointCapabilities, records map[string]*contract.CapabilityEndpointCapabilities, model string) (wire.ModelCapabilities, bool) {
-	held := own
-	if model != ownModel {
+// connection's own model keeps the connection's record (own). Admission and dispatch both resolve through it, from the
+// author connection's wire, its own model and capabilities, and the host's records for that connection. False where the
+// host holds none for another model, or its record is refused.
+func classifierCapabilities(wireName, ownModel string, ownRecord *contract.CapabilityEndpointCapabilities, records map[string]*contract.CapabilityEndpointCapabilities, model string) (capabilities wire.ModelCapabilities, own, ok bool) {
+	held := ownRecord
+	own = model == ownModel
+	if !own {
 		held = records[model]
 		if held == nil {
-			return wire.ModelCapabilities{}, false
+			return wire.ModelCapabilities{}, false, false
 		}
 		if raw, err := json.Marshal(held); err != nil || string(raw) == "{}" {
-			return wire.ModelCapabilities{}, false
+			return wire.ModelCapabilities{}, false, false
 		}
 	}
 	capabilities, err := (RequestPolicyConnection{modelName: model, wire: wireName, capabilities: held}).ResolvedCapabilities()
-	return capabilities, err == nil
+	return capabilities, own, err == nil
 }
 
 func (s *RequestSession) Prepared() *PreparedRequest { return s.prepared }
@@ -341,11 +350,14 @@ func NewRequestSession(run *Run, members runcontext.PolicyMembers, opened ...*ru
 	for id, binding := range run.PolicyConnections {
 		connections[id] = RequestPolicyConnection{physicalModel: binding.physicalModel, modelName: binding.ModelName, wire: binding.Wire, capabilities: copyCapabilities(binding.Capabilities), model: binding.Model, agent: requestAgent(binding.Agent)}
 	}
-	var copiedModelCapabilities map[string]*contract.CapabilityEndpointCapabilities
+	var copiedModelCapabilities map[string]map[string]*contract.CapabilityEndpointCapabilities
 	if run.ModelCapabilities != nil {
-		copiedModelCapabilities = map[string]*contract.CapabilityEndpointCapabilities{}
-		for model, record := range run.ModelCapabilities {
-			copiedModelCapabilities[model] = copyCapabilities(record)
+		copiedModelCapabilities = map[string]map[string]*contract.CapabilityEndpointCapabilities{}
+		for connection, records := range run.ModelCapabilities {
+			copiedModelCapabilities[connection] = map[string]*contract.CapabilityEndpointCapabilities{}
+			for model, record := range records {
+				copiedModelCapabilities[connection][model] = copyCapabilities(record)
+			}
 		}
 	}
 	prepared := &PreparedRequest{Prompt: run.Prompt, TestPrompt: run.TestPrompt, AllowConversation: run.AllowConversation, hosts: copyHostTools(run.HostTools)}

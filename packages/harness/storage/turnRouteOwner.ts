@@ -4,6 +4,7 @@ import {canonicalJSON} from '../context/chat'
 import {withAbort} from '../engines/contract'
 import type {EngineSession,HostTool,RequestSession,RequestModelValues} from '../engine'
 import type {SessionContext} from '../context/session'
+import type {ModelCapabilities} from '../capabilities'
 import {normalize,openThinking} from '../thinking'
 import {encodeRequest,readAnswer,humanText,type WireAnswer} from '../engines/deepagents/wire'
 import {modelCompletion} from '../completion'
@@ -16,6 +17,18 @@ const needs=new WeakSet<object>()
 class RouteCapabilityNeeded extends Error {constructor(){super('TurnRouteCapabilityNeeded');needs.add(this)}}
 export const isRouteCapabilityNeeded=(v:unknown)=>!!v&&typeof v==='object'&&needs.has(v)
 /** No token, marker or private route execution capability crosses the provider boundary. */
+/**
+ * agent#456: where routing.classifier.model's request goes. The model is the one admitted on the author's connection (the
+ * connection's own model is the run's, with the run's record, as with the member unset); another model runs with the record
+ * admitted for it on that connection. A connection switched since admission is not the one the model was admitted on, so
+ * nothing is sent (usable false): the classifier is unsupported and the turn takes the default route.
+ */
+export function classifierTarget(context:Pick<SessionContext,'classifierRecord'|'provider'|'resolvedPolicy'>,named:string|undefined,own:string):{usable:boolean;model?:string;capabilities?:ModelCapabilities}{
+ if(named===undefined||named===own)return {usable:true}
+ const admitted=context.classifierRecord
+ if(admitted?.model!==named||context.provider('author').connection!==context.resolvedPolicy['models.author.provider']?.value)return {usable:false}
+ return {usable:true,model:named,capabilities:admitted.capabilities}
+}
 export class TurnRouteOwner {
  #route?:TurnRoute
  #pending?:string
@@ -104,7 +117,7 @@ export class TurnRouteOwner {
   const facts={mode:this.session.routeFacts?.mode??this.session.context?.phase??'work',attachments:this.session.routeFacts?.attachments??!!this.session.context?.documents?.length,artifact:this.session.routeFacts?.artifact??!!this.session.context?.currentState,turnBytes:new TextEncoder().encode(this.session.context?.currentRequest?.message??this.session.prompt).length,...(/^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(this.session.context?.currentRequest?.message??'')?{slash:(this.session.context!.currentRequest!.message.match(/^\/([a-zA-Z0-9_-]+)/)![1])}:{})}
   let classifier:RouteClassifierRecord|undefined
   if(!this.session.route&&!this.policy.rules?.some(r=>matchesRouteRule(r,facts))&&this.policy.mode==='auto'&&this.policy.classifier){
-   const identity=routeDigest({provider:this.context.provider('author'),revision:this.session.context?.connectionRevisions?.[this.context.provider('author').connection]??this.session.context?.connection?.connectionRevision??null,...(this.policy.classifier.model===undefined?{}:{model:this.policy.classifier.model})})
+   const identity=routeDigest({provider:this.context.provider('author'),revision:this.session.context?.connectionRevisions?.[this.context.provider('author').connection]??this.session.context?.connection?.connectionRevision??null,...(this.policy.classifier.model===undefined||'model'in ready.values&&this.policy.classifier.model===ready.values.model.model?{}:{model:this.policy.classifier.model})})
    classifier={binding:identity,promptDigest:routeDigest('not-dispatched'),status:'unsupported'}
    if('model'in ready.values&&this.context.execution.remaining>1){
     const pending=decideTurnRoute(this.policy,this.catalogue,facts,this.#binding)
@@ -146,10 +159,9 @@ export class TurnRouteOwner {
   const record:RouteClassifierRecord={binding:identity,promptDigest:routeDigest('not-dispatched'),status:'refused'}
   let dispatched=false
   // agent#456: routing.classifier.model names the model the request goes to on the author's connection, resolved with the capability record admitted for it (the run's own where it is the run's model). A connection switched since admission is not the one the model was admitted on, so nothing is sent: the classifier is unsupported and the turn takes the default route.
-  const own=c.model===undefined||c.model===values.model.model
-  const admitted=own?undefined:context.classifierRecord
-  if(!own&&(admitted?.model!==c.model||context.provider('author').connection!==context.resolvedPolicy['models.author.provider']?.value)){record.status='unsupported';return record}
-  const capabilities=admitted?.capabilities??values.capabilities,model=own?values.model.model:c.model!
+  const target=classifierTarget(context,c.model,values.model.model)
+  if(!target.usable){record.status='unsupported';return record}
+  const capabilities=target.capabilities??values.capabilities,model=target.model??values.model.model
   try{
    // #452: the setup is inside the try, as Go's Generate holds it: a family that throws on the classifier's reasoning value leaves the turn on its default route and does not fail the run.
    const slot=openThinking({...values,model:{...values.model,model},capabilities,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})

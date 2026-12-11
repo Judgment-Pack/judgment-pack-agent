@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter/wire"
 	runcontext "github.com/Judgment-Pack/judgment-pack-agent/go/context"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
@@ -17,30 +18,25 @@ import (
 // Uses the already-open context, existing prompt/wire assembler and canonical model call.
 // The private classifier stage selects a single physical attempt below retry/failover.
 func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config runcontext.RouteClassifier) (runcontext.RouteClassifierRecord, error) {
-	// routing.classifier.model (#456): the model the classifier's request names, on the author's connection. Absent is the
-	// run's own model, with every byte of the request and of the record as before.
+	// routing.classifier.model (#456): the model the classifier's request names, on the author's connection. Absent, or
+	// the connection's own model, is the run's own model, with every byte of the request and of the record as before: the
+	// record's binding names the model only where it differs from the author connection's.
 	model := r.run.ModelID()
-	if config.Model != "" {
+	held, other, usable := classifierTarget(r.run, config.Model)
+	if other {
 		model = config.Model
 	}
 	record := runcontext.RouteClassifierRecord{Binding: runcontext.RouteDigest(map[string]any{"provider": r.sc.Provider("author"), "model": model}), PromptDigest: runcontext.RouteDigest("not-dispatched"), Status: "refused"}
+	if !usable {
+		record.Status = "unsupported"
+		return record, nil
+	}
 	capabilities := r.capabilities
-	if config.Model != "" && config.Model != r.run.ModelID() {
-		// The record is the classifier model's own (its family's reasoning wire, tiers and quirks), admitted with the
-		// policy; the connection is the admitted one, so a failover taken before this turn leaves no connection the
-		// model was admitted on, and the classifier is recorded unsupported, never sent to another model.
-		held, ok := r.run.ClassifierCapabilities(config.Model)
-		switched := r.run.HasConnection() && r.run.Connection("author") != r.run.Member("models.author.provider").Value
-		if !ok || switched {
-			record.Status = "unsupported"
-			return record, nil
-		}
+	if other {
 		capabilities = held
 		oldCapabilities, oldNative := r.capabilities, r.nativeTools
 		r.capabilities, r.nativeTools = held, held.NativeToolCalls
 		defer func() { r.capabilities, r.nativeTools = oldCapabilities, oldNative }()
-	}
-	if config.Model != "" {
 		r.classifierModel = config.Model
 		defer func() { r.classifierModel = "" }()
 	}
@@ -123,4 +119,21 @@ func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config ru
 	record.Status = "label"
 	record.Label = label
 	return record, nil
+}
+
+// classifierTarget resolves routing.classifier.model on the admitted author connection, as admission did: the record
+// the model runs with, whether it is another model than the connection's own (the own keeps the run's record, with every
+// byte as before), and whether the request may be sent. The record is the classifier model's own (its family's reasoning
+// wire, tiers and quirks), admitted with the policy on that connection; a failover taken before this turn leaves no
+// connection the model was admitted on, and the classifier is recorded unsupported, never sent to another model.
+func classifierTarget(run *adapter.RequestSession, model string) (held wire.ModelCapabilities, other, usable bool) {
+	if model == "" {
+		return held, false, true
+	}
+	held, own, ok := run.ClassifierCapabilities(model)
+	if own {
+		return held, false, true
+	}
+	switched := run.HasConnection() && run.Connection("author") != run.Member("models.author.provider").Value
+	return held, true, ok && !switched
 }

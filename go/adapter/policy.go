@@ -371,7 +371,9 @@ func PolicyFamilies(run *Run, named runcontext.RunModels) map[string]string {
 }
 
 // PolicyClassifierModel answers routing.classifier.model at admission from the host's own bindings: the family of the
-// record the host holds for the model on the connection, and whether it holds one. An agent capability holds none.
+// record the host holds for the model on the author's connection, and whether it holds one. The binding is that
+// connection's (its wire, its own model and capabilities) and the host's record is looked up under that connection and
+// the model, as dispatch resolves it (RequestSession.ClassifierCapabilities). An agent capability holds none.
 func PolicyClassifierModel(run *Run) func(connection, model string) (string, bool) {
 	return func(connection, model string) (string, bool) {
 		current := run.ModelName
@@ -389,7 +391,7 @@ func PolicyClassifierModel(run *Run) func(connection, model string) (string, boo
 		if binding.Agent != nil {
 			return "", false
 		}
-		capabilities, ok := classifierCapabilities(binding.Wire, binding.ModelName, binding.Capabilities, run.ModelCapabilities, model)
+		capabilities, _, ok := classifierCapabilities(binding.Wire, binding.ModelName, binding.Capabilities, run.ModelCapabilities[connection], model)
 		if !ok {
 			return "", false
 		}

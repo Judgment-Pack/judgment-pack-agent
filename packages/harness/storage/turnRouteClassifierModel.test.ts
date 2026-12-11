@@ -6,6 +6,9 @@ import {contextualSession} from '../context/session'
 import {MemoryRunStore} from './run'
 import type {AssistantSession,AssistantEvent} from '../engine'
 import type {RouteSelection} from '../turnRoute'
+import {classifierTarget} from './turnRouteOwner'
+import vector from '../../../contract/testdata/routing/classifier-model-connections.json'
+import type {ModelCapabilities} from '../capabilities'
 
 // agent#456: routing.classifier.model runs the route classifier on a named model of the author's connection. The classifier request names
 // it and is built from its own capability record; the author's request keeps the run's model; the route's bindingDigest and the
@@ -54,12 +57,43 @@ for(const engine of [vercel,deepagents])describe(`${engine.id} routing.classifie
   const retained=await saved(store,`resume-${engine.id}`)
   const same=await contextualSession(make(store,'small',true),engine.id as 'vercel')
   expect(same.context.execution.state.turnRoute).toEqual(retained.turnRoute);expect(bodies).toHaveLength(1);same.context.close()
-  await expect(contextualSession(make(store,'other',true),engine.id as 'vercel')).rejects.toThrow()
+  await expect(contextualSession(make(store,'other',true),engine.id as 'vercel')).rejects.toThrow('The policy differs from the saved run.')
   expect(bodies).toHaveLength(1)
  })
  for(const [note,model] of [['no capability record','ghost'],['a record in another family','claude-small']] as const)it(`refuses a model with ${note} before any request`,async()=>{
   const {bodies,events}=await run(`model-refused-${engine.id}-${model}`,model)
   expect(bodies).toHaveLength(0)
   expect(JSON.stringify(events)).toContain('routing.classifier')
+ })
+ it('names the connection\'s own model as the member unset: the same requests and the same classifier binding',async()=>{
+  const without=await run(`model-own-none-${engine.id}`),named=await run(`model-own-named-${engine.id}`,'fixture')
+  expect(named.bodies).toEqual(without.bodies)
+  expect(named.route.classifier.binding).toBe(without.route.classifier.binding);expect(named.route.classifier.status).toBe('label')
+ })
+ for(const item of vector.items)it(`on the author connection, not the run's: ${item.note}`,async()=>{
+  configureHarness({endpointCapabilities:({model})=>item.records[model as keyof typeof item.records]?{tiers:{low:item.records[model as keyof typeof item.records].low,medium:item.records[model as keyof typeof item.records].medium,high:item.records[model as keyof typeof item.records].high}}:{}})
+  const primary:string[]=[],author:string[]=[]
+  const store=new MemoryRunStore(),id=`model-connection-${engine.id}`
+  const session:AssistantSession={prompt:'Answer this request.',testPrompt:'',model:{family:'openai-compatible',model:'fixture',call:async(_suffix,r)=>{primary.push(r.body);return response(JSON.stringify({label:'cheap'}))}},tools:[],hostTools:[],callTool:vi.fn(),allowConversation:true,interactive:false,critic:'off',signal:new AbortController().signal,policy:{version:2,models:{author:{provider:item.authorConnection}},routing:{mode:'auto',tiers:['off','on'],classifier:{labels:{cheap:selection,general:selection},maxOutputTokens:32,timeoutMilliseconds:1000,reasoning:'on',model:item.classifier}}},policyConnections:{[item.authorConnection]:{model:{family:'openai-compatible',model:item.authorModel,call:async(_suffix,r)=>{author.push(r.body);return response(author.length===1?JSON.stringify({label:'cheap'}):'Done.')}}}},context:{connection:{connectionId:'provider',connectionRevision:'one'},connectionRevisions:{provider:'one'},currentRequest:{message:'Question',input:'Fixed'},runStore:{store,id}}}
+  const events=await consume(engine.start(session))
+  expect(events.filter(e=>e.type==='error')).toEqual([])
+  expect(primary).toHaveLength(0);expect(author).toHaveLength(2)
+  expect(body(author[0]!,'model')).toBe(item.expect.classifierModel);expect(body(author[0]!,'reasoning_effort')).toBe(item.expect.classifierEffort);expect(body(author[1]!,'model')).toBe(item.authorModel)
+  expect((await saved(store,id)).turnRoute.classifier.status).toBe('label')
+ })
+})
+describe('routing.classifier.model dispatch target',()=>{
+ const record={family:'openai'} as unknown as ModelCapabilities
+ const context=(connection:string,admitted:{model:string;capabilities:ModelCapabilities}|undefined)=>({classifierRecord:admitted,provider:()=>({connection,family:'openai'}),resolvedPolicy:{'models.author.provider':{value:'alt',layer:'run'}}}) as unknown as Parameters<typeof classifierTarget>[0]
+ it('sends another model on the admitted connection, with the record admitted for it',()=>{
+  expect(classifierTarget(context('alt',{model:'small',capabilities:record}),'small','alt-model')).toEqual({usable:true,model:'small',capabilities:record})
+ })
+ it('sends nothing to another model after the author failed over: the classifier is unsupported',()=>{
+  expect(classifierTarget(context('backup',{model:'small',capabilities:record}),'small','alt-model')).toEqual({usable:false})
+  expect(classifierTarget(context('alt',undefined),'small','alt-model')).toEqual({usable:false})
+ })
+ it('keeps the connection\'s own model as the member unset, failover or not',()=>{
+  expect(classifierTarget(context('backup',undefined),'alt-model','alt-model')).toEqual({usable:true})
+  expect(classifierTarget(context('backup',undefined),undefined,'alt-model')).toEqual({usable:true})
  })
 })

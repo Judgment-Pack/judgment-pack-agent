@@ -379,7 +379,9 @@ func TestTurnRouteEinoClassifierModelIsTheClassifiersOwn(t *testing.T) {
 		run := observationRun(store)
 		run.Context.RunStore.ID = id
 		run.Prompt, run.ModelName, run.Wire = "Answer this request.", "fixture", "openai-compatible"
-		run.ModelCapabilities = records
+		if records != nil {
+			run.ModelCapabilities = map[string]map[string]*contract.CapabilityEndpointCapabilities{"owner-connection": records}
+		}
 		events := []contract.RunEvent{}
 		run.Emit = func(event contract.RunEvent) { events = append(events, event) }
 		choice := map[string]any{"route": "agent", "tier": "off", "skills": []string{}, "tools": []string{}, "operations": "all", "planning": "withheld"}
