@@ -250,6 +250,22 @@ export function capabilitiesFor(model: { family: EndpointKind; model: string; ca
   return record
 }
 
+/**
+ * The record the host holds for another model its connection serves (agent#456): the family's default, then the host's
+ * answer for the endpoint and that model, read closed and refused where its reasoning kind is not one the wire speaks,
+ * as `capabilitiesFor` reads a run's model's. Nothing of the session's own: that is the run's model's. Undefined where
+ * the host knows nothing of the model (it answered with no member) or its record is refused.
+ */
+export function recordForModel(model: { family: EndpointKind; model: string }): ModelCapabilities | undefined {
+  try {
+    const answered = endpointCapabilities({ family: model.family, model: model.model })
+    if (!object(answered) || Object.keys(answered).length === 0) return undefined
+    return capabilitiesFor({ family: model.family, model: model.model })
+  } catch {
+    return undefined
+  }
+}
+
 /** Provider-managed agents retain their own effort vocabulary. */
 export const PROVIDER_CAPABILITIES = Object.freeze({...FAMILY_CAPABILITIES,
  codex:Object.freeze({family:'codex' as const,tiers:Object.freeze({low:'low',medium:'medium',high:'high'}),cacheBreakpoints:false,nativeToolCalls:true,parallelToolCalls:false,vision:false,reasoning:{kind:'openai-effort' as const},streamingQuirks:{reasoningField:null,wholeJsonAnswer:false},toolSchemas:'json-schema' as const})})

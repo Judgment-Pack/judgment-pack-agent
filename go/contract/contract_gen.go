@@ -15960,9 +15960,10 @@ type PolicyRoutingClassifier struct {
 	MaxOutputTokens     int64                      `json:"maxOutputTokens"`
 	TimeoutMilliseconds int64                      `json:"timeoutMilliseconds"`
 	Reasoning           *string                    `json:"reasoning,omitzero"`
+	Model               *string                    `json:"model,omitzero"`
 }
 
-var policyRoutingClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds", "reasoning"}
+var policyRoutingClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds", "reasoning", "model"}
 
 // UnmarshalJSON decodes a PolicyRoutingClassifier object and refuses a member the closed schema does not name.
 func (v *PolicyRoutingClassifier) UnmarshalJSON(data []byte) error {
@@ -28532,9 +28533,10 @@ type TurnRoutePolicyClassifier struct {
 	MaxOutputTokens     int64                      `json:"maxOutputTokens"`
 	TimeoutMilliseconds int64                      `json:"timeoutMilliseconds"`
 	Reasoning           *string                    `json:"reasoning,omitzero"`
+	Model               *string                    `json:"model,omitzero"`
 }
 
-var turnRoutePolicyClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds", "reasoning"}
+var turnRoutePolicyClassifierMembers = []string{"labels", "maxOutputTokens", "timeoutMilliseconds", "reasoning", "model"}
 
 // UnmarshalJSON decodes a TurnRoutePolicyClassifier object and refuses a member the closed schema does not name.
 func (v *TurnRoutePolicyClassifier) UnmarshalJSON(data []byte) error {

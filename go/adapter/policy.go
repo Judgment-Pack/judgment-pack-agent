@@ -369,3 +369,36 @@ func PolicyFamilies(run *Run, named runcontext.RunModels) map[string]string {
 	}
 	return result
 }
+
+// PolicyClassifierModel answers routing.classifier.model at admission from the host's own bindings: the family of the
+// record the host holds for the model on the connection, and whether it holds one. An agent capability holds none.
+func PolicyClassifierModel(run *Run) func(connection, model string) (string, bool) {
+	return func(connection, model string) (string, bool) {
+		current := run.ModelName
+		if run.Context != nil && run.Context.Connection != "" {
+			current = run.Context.Connection
+		}
+		binding := PolicyConnection{ModelName: run.ModelName, Wire: run.Wire, Capabilities: run.Capabilities, Agent: run.Agent}
+		if connection != current && connection != run.ModelName && (run.Context == nil || connection != run.Context.Connection) {
+			held, ok := run.PolicyConnections[connection]
+			if !ok {
+				return "", false
+			}
+			binding = held
+		}
+		if binding.Agent != nil {
+			return "", false
+		}
+		capabilities, ok := classifierCapabilities(binding.Wire, binding.ModelName, binding.Capabilities, run.ModelCapabilities, model)
+		if !ok {
+			return "", false
+		}
+		if capabilities.Family != "" {
+			return capabilities.Family, true
+		}
+		if binding.Wire == "openai-compatible" || binding.Wire == "" {
+			return "openai", true
+		}
+		return binding.Wire, true
+	}
+}

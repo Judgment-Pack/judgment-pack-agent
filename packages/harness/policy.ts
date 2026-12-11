@@ -43,6 +43,8 @@ export interface PolicyHost {
   connections: readonly string[]
   families?: Readonly<Record<string, ProviderFamily>>
   authorConnection?: string
+  /** routing.classifier.model (agent#456): the family of the capability record the host holds for a model on a connection, or undefined where it holds none. Absent holds none. */
+  classifierModel?: (connection: string, model: string) => ProviderFamily | undefined
   agent: boolean
   requests: number
   paceUsed?: PaceUsed
@@ -174,6 +176,14 @@ export function resolvePolicy(run: PolicyLayer, project: PolicyLayer, table: Pol
       if (id === selected) refuse(fallbackName, 'fallback repeats the selected connection')
     }
     if (role === 'author') authorConnection = selected!
+  }
+  // routing.classifier.model is admitted against the capability record of that model on the author's connection, before any request.
+  const classifier = members['routing.classifier']
+  if (classifier && members['routing.mode']?.value !== 'off' && object(classifier.value) && typeof classifier.value.model === 'string') {
+    if (host.agent) refuse('routing.classifier', 'classifier model: an agent capability has no model capability record')
+    const held = host.classifierModel?.(authorConnection, classifier.value.model)
+    if (held === undefined) refuse('routing.classifier', 'classifier model has no capability record')
+    if (held !== family(authorConnection)) refuse('routing.classifier', "classifier model's family differs from its connection's")
   }
   members['models.author.reasoning'] = resolveReasoning('author')
   const author = members['models.author.reasoning']!

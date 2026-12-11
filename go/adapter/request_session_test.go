@@ -236,8 +236,8 @@ func requestSourceViolations(root string, files *token.FileSet, trees []*ast.Fil
 		path := files.Position(tree.Pos()).Filename
 		relative, _ := filepath.Rel(root, path)
 		admission := map[string][]string{
-			"adapter/request_session.go":      {"requestAgent", "ReadAdmissionReasoning", "AdmissionAgent", "*RequestAgent.Admit", "NewRequestSession", "NewRequestOperations"},
-			"adapter/policy.go":               {"PolicyConnectionIDs", "PolicyBinding", "ApplyPolicy", "PolicyFamilies"},
+			"adapter/request_session.go":      {"requestAgent", "ReadAdmissionReasoning", "AdmissionAgent", "*RequestAgent.Admit", "NewRequestSession", "NewRequestOperations", "classifierCapabilities"},
+			"adapter/policy.go":               {"PolicyConnectionIDs", "PolicyBinding", "ApplyPolicy", "PolicyFamilies", "PolicyClassifierModel"},
 			"adapter/agent.go":                {"*Agent.Admit"},
 			"adapter/agent/agent.go":          {"Run"},
 			"adapter/eino/run.go":             {"Run", "execute"},
@@ -309,7 +309,7 @@ func requestSourceViolations(root string, files *token.FileSet, trees []*ast.Fil
 		position := files.Position(node.Pos())
 		relative, _ := filepath.Rel(root, position.Filename)
 		constructors := map[string][]string{
-			"adapter/request_session.go": {"requestAgent", "*RequestSession.ResolvedCapabilities", "NewRequestOperations", "NewRequestSession", "*RequestSession.PolicyBinding"},
+			"adapter/request_session.go": {"requestAgent", "*RequestSession.ResolvedCapabilities", "NewRequestOperations", "NewRequestSession", "*RequestSession.PolicyBinding", "classifierCapabilities"},
 			"context/request_values.go":  {"NewRequestValues", "*SessionContext.RequestValues"},
 		}
 		for _, tree := range trees {

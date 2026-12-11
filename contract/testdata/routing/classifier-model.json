@@ -1,0 +1,82 @@
+{
+  "description": "The route classifier's own model (agent#456, policy.json routing.classifier.model): when the policy is admitted, a model the host holds a capability record for, whose record's family is the author's connection's, is admitted; a model with no record, a model whose record names another family, and any model on an agent capability are refused at configuration as the routing.classifier member, before any request. Absent, or with routing off, nothing is asked of the host. The host's records are the item's `records` (a model name and the family its record states) and `authorFamily` is the family of the author's connection; `own` names the connection's own model, which keeps the connection's record. Not a schema instance, so it sits beside the vectors rather than among them. Written by hand from the issue.",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/policy.ts (resolvePolicy, the classifier model admission)",
+      "packages/harness/context/session.ts (resolveSessionPolicy)",
+      "go/context/policy_table.go (ResolvePolicy)"
+    ]
+  },
+  "items": [
+    {
+      "note": "absent: nothing is asked of the host",
+      "classifier": {},
+      "authorFamily": "openai",
+      "records": {},
+      "agent": false,
+      "admitted": true
+    },
+    {
+      "note": "a model the host holds a record for, in the connection's family",
+      "classifier": { "model": "small" },
+      "authorFamily": "openai",
+      "records": { "small": "openai" },
+      "agent": false,
+      "admitted": true
+    },
+    {
+      "note": "the same family on another wire family's connection",
+      "classifier": { "model": "haiku-small" },
+      "authorFamily": "anthropic",
+      "records": { "haiku-small": "anthropic" },
+      "agent": false,
+      "admitted": true
+    },
+    {
+      "note": "a model with no capability record is refused at admission",
+      "classifier": { "model": "ghost" },
+      "authorFamily": "openai",
+      "records": { "small": "openai" },
+      "agent": false,
+      "admitted": false,
+      "member": "routing.classifier",
+      "refusedLayer": "run",
+      "detail": "classifier model has no capability record"
+    },
+    {
+      "note": "a model whose record is in another family than the connection's is refused",
+      "classifier": { "model": "claude-small" },
+      "authorFamily": "openai",
+      "records": { "claude-small": "anthropic" },
+      "agent": false,
+      "admitted": false,
+      "member": "routing.classifier",
+      "refusedLayer": "run",
+      "detail": "classifier model's family differs from its connection's"
+    },
+    {
+      "note": "an agent capability has no model capability record",
+      "classifier": { "model": "small" },
+      "authorFamily": "codex",
+      "records": { "small": "codex" },
+      "agent": true,
+      "admitted": false,
+      "member": "routing.classifier",
+      "refusedLayer": "run",
+      "detail": "classifier model: an agent capability has no model capability record"
+    },
+    {
+      "note": "the connection's own model keeps the connection's record",
+      "classifier": { "model": "own" },
+      "authorFamily": "openai",
+      "records": {},
+      "own": "own",
+      "agent": false,
+      "admitted": true
+    }
+  ]
+}

@@ -48,6 +48,10 @@ type runState struct {
 	listener     *listener
 	nativeTools  bool
 
+	// classifierModel is the model the route classifier's request names while it runs (routing.classifier.model, #456);
+	// "" outside the classifier.
+	classifierModel string
+
 	// currentPhase is the phase a request's record names: work, synthesis or review.
 	currentPhase string
 	observation  *observationState
@@ -129,7 +133,7 @@ func execute(ctx context.Context, run *adapter.Run, observation *observationStat
 		Subagents:         run.Subagents, ChildDefinition: run.ChildDefinition,
 		// ADR-0010: the critic's switch, as the host passes it.
 		Critic: run.Critic,
-		Policy: run.Policy, PolicyProject: run.PolicyProject, TaskClass: run.TaskClass, PaceUsed: run.PaceUsed, PolicyLegacyModels: &named, PolicyFamilies: adapter.PolicyFamilies(run, named), PolicyConnections: append(adapter.PolicyConnectionIDs(run), named.Critic, named.Child), PolicyRequests: run.PolicyRequests,
+		Policy: run.Policy, PolicyProject: run.PolicyProject, TaskClass: run.TaskClass, PaceUsed: run.PaceUsed, PolicyLegacyModels: &named, PolicyFamilies: adapter.PolicyFamilies(run, named), PolicyConnections: append(adapter.PolicyConnectionIDs(run), named.Critic, named.Child), PolicyRequests: run.PolicyRequests, PolicyClassifierModel: adapter.PolicyClassifierModel(run),
 		CriticProject:     run.CriticProject,
 		CriticReasoning:   rawReasoning.Critic,
 		ExistingPack:      run.ExistingPack,
@@ -333,7 +337,7 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 				Body   string `json:"body"`
 			}{suffix, request.Method, string(request.Body)})
 			connection := r.sc.ProviderStorageIdentity(dispatchRole)
-			descriptor, err = runcontext.PrepareDurableRequest(r.sc.Persistence(dispatchRole), "model", connection, r.run.ModelID(), descriptor)
+			descriptor, err = runcontext.PrepareDurableRequest(r.sc.Persistence(dispatchRole), "model", connection, r.dispatchModel(), descriptor)
 			if err != nil {
 				return nil, err
 			}
@@ -345,14 +349,14 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 			if err = json.Unmarshal(descriptor, &admitted); err != nil {
 				return nil, err
 			}
-			budgetConnection, budgetModel := r.sc.Provider(role).Connection, r.run.ModelID()
+			budgetConnection, budgetModel := r.sc.Provider(role).Connection, r.dispatchModel()
 			if r.run.HasConnection() {
 				budgetConnection = r.run.Connection(role)
-				if selected := r.run.Binding(budgetConnection).ModelID(); selected != "" {
+				if selected := r.run.Binding(budgetConnection).ModelID(); selected != "" && r.classifierModel == "" {
 					budgetModel = selected
 				}
 			}
-			ctx, err = r.sc.PrepareUsageRequest(ctx, dispatchRole, "model", connection, r.run.ModelID(), budgetConnection, budgetModel, descriptor, []byte(admitted.Body), string(family))
+			ctx, err = r.sc.PrepareUsageRequest(ctx, dispatchRole, "model", connection, r.dispatchModel(), budgetConnection, budgetModel, descriptor, []byte(admitted.Body), string(family))
 			if err != nil {
 				return nil, err
 			}
@@ -361,7 +365,7 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 					return nil, err
 				}
 			}
-			return runcontext.InvokeDurableModel(ctx, r.sc.Persistence(dispatchRole), connection, r.run.ModelID(), descriptor, func(raw []byte) (*http.Response, error) {
+			return runcontext.InvokeDurableModel(ctx, r.sc.Persistence(dispatchRole), connection, r.dispatchModel(), descriptor, func(raw []byte) (*http.Response, error) {
 				var prepared struct {
 					Suffix string `json:"suffix"`
 					Method string `json:"method"`
@@ -696,4 +700,13 @@ func fallbackRequest(binding adapter.RequestPolicyConnection, tier, suffix strin
 	}
 	request.Body = body.JSON()
 	return suffix, request, nil
+}
+
+// dispatchModel is the model a model request names for the durable record and the usage budget: the classifier's model
+// while the route classifier runs, the run's own model otherwise.
+func (r *runState) dispatchModel() string {
+	if r.classifierModel != "" {
+		return r.classifierModel
+	}
+	return r.run.ModelID()
 }

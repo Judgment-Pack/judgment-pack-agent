@@ -530,6 +530,12 @@
                 "xhigh",
                 "max"
               ]
+            },
+            "model": {
+              "description": "routing.classifier.model: the model the route classifier's request names, on the author's connection (its credentials and endpoint stay the author's; only the model differs). Absent is today's behaviour: the classifier calls the run's own model, and the request is the one the earlier release built, byte for byte. The classifier's reasoning wire and capabilities come from that model's capability record, as a run's model's do, and routing.classifier.reasoning is resolved against it. The model is refused when the policy is admitted, before any request, if the host holds no capability record for it, if its record's family is not the connection's family, or if the run is on an agent capability (which has no model record). It is part of the routing policy the route's bindingDigest binds, so a resume with another classifier model is refused as a changed binding; maxOutputTokens stays the classifier's output budget. A v0.18.0 reader refuses a policy that holds the member.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           },
           "required": [

@@ -104,7 +104,7 @@ export class TurnRouteOwner {
   const facts={mode:this.session.routeFacts?.mode??this.session.context?.phase??'work',attachments:this.session.routeFacts?.attachments??!!this.session.context?.documents?.length,artifact:this.session.routeFacts?.artifact??!!this.session.context?.currentState,turnBytes:new TextEncoder().encode(this.session.context?.currentRequest?.message??this.session.prompt).length,...(/^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(this.session.context?.currentRequest?.message??'')?{slash:(this.session.context!.currentRequest!.message.match(/^\/([a-zA-Z0-9_-]+)/)![1])}:{})}
   let classifier:RouteClassifierRecord|undefined
   if(!this.session.route&&!this.policy.rules?.some(r=>matchesRouteRule(r,facts))&&this.policy.mode==='auto'&&this.policy.classifier){
-   const identity=routeDigest({provider:this.context.provider('author'),revision:this.session.context?.connectionRevisions?.[this.context.provider('author').connection]??this.session.context?.connection?.connectionRevision??null})
+   const identity=routeDigest({provider:this.context.provider('author'),revision:this.session.context?.connectionRevisions?.[this.context.provider('author').connection]??this.session.context?.connection?.connectionRevision??null,...(this.policy.classifier.model===undefined?{}:{model:this.policy.classifier.model})})
    classifier={binding:identity,promptDigest:routeDigest('not-dispatched'),status:'unsupported'}
    if('model'in ready.values&&this.context.execution.remaining>1){
     const pending=decideTurnRoute(this.policy,this.catalogue,facts,this.#binding)
@@ -145,16 +145,21 @@ export class TurnRouteOwner {
   const opening=await context.opening(this.session.prompt,instructions,tools,this.session.context?.currentRequest)
   const record:RouteClassifierRecord={binding:identity,promptDigest:routeDigest('not-dispatched'),status:'refused'}
   let dispatched=false
+  // agent#456: routing.classifier.model names the model the request goes to on the author's connection, resolved with the capability record admitted for it (the run's own where it is the run's model). A connection switched since admission is not the one the model was admitted on, so nothing is sent: the classifier is unsupported and the turn takes the default route.
+  const own=c.model===undefined||c.model===values.model.model
+  const admitted=own?undefined:context.classifierRecord
+  if(!own&&(admitted?.model!==c.model||context.provider('author').connection!==context.resolvedPolicy['models.author.provider']?.value)){record.status='unsupported';return record}
+  const capabilities=admitted?.capabilities??values.capabilities,model=own?values.model.model:c.model!
   try{
    // #452: the setup is inside the try, as Go's Generate holds it: a family that throws on the classifier's reasoning value leaves the turn on its default route and does not fail the run.
-   const slot=openThinking({...values,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})
-   const encoded=encodeRequest({family:values.model.family,model:values.model.model,system:{head:instructions},messages:[humanText(opening)],tools,oneCallPerTurn:true,placement:'trailing-user',tier:slot.members(),maxOutputTokens:c.maxOutputTokens,reasoningField:values.capabilities.streamingQuirks.reasoningField,wholeAnswer:true,images:{count:0,bytes:0}})
+   const slot=openThinking({...values,model:{...values.model,model},capabilities,reasoning:normalize((c.reasoning??this.policy.tiers[0]) as import('../host').ThinkingTier,values.model.family)})
+   const encoded=encodeRequest({family:values.model.family,model,system:{head:instructions},messages:[humanText(opening)],tools,oneCallPerTurn:true,placement:'trailing-user',tier:slot.members(),maxOutputTokens:c.maxOutputTokens,reasoningField:capabilities.streamingQuirks.reasoningField,wholeAnswer:true,images:{count:0,bytes:0}})
    record.promptDigest=routeDigest(encoded.body)
    dispatched=true
    const response=await withAbort(()=>values.model.call(encoded.suffix,{method:'POST',body:encoded.body,headers:encoded.headers,signal}),signal)
    const last=context.execution.state.prompts?.at(-1);if(last)record.promptDigest=`sha256:${last.sha256}`
    if(!response.ok){context.execution.recordCompletion(modelCompletion('error',{}),'work');return record}
-   const answer:WireAnswer=await readAnswer(values.model.family,response,{text:async()=>{},reasoning:async()=>{},reasoningEnd:async()=>{}},signal,values.capabilities.streamingQuirks.reasoningField,()=>crypto.randomUUID())
+   const answer:WireAnswer=await readAnswer(values.model.family,response,{text:async()=>{},reasoning:async()=>{},reasoningEnd:async()=>{}},signal,capabilities.streamingQuirks.reasoningField,()=>crypto.randomUUID())
    const completion=modelCompletion(answer.finishReason,answer.usage);context.execution.recordCompletion(completion,'work')
    record.usage=Object.fromEntries(['inputTokens','outputTokens'].filter(k=>completion[k as keyof typeof completion]!==undefined).map(k=>[k,completion[k as keyof typeof completion]]))
    let output:unknown

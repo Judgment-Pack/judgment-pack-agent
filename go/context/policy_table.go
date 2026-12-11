@@ -32,6 +32,9 @@ type PolicyHost struct {
 	Agent            bool
 	Requests         int
 	PaceUsed         map[string]int64
+	// ClassifierModel answers for routing.classifier.model: the family of the capability record the host holds
+	// for a model on a connection, and whether it holds one. Nil holds none.
+	ClassifierModel func(connection, model string) (family string, ok bool)
 }
 type ResolvedPolicy struct {
 	Members PolicyMembers
@@ -421,6 +424,28 @@ func ResolvePolicy(run, project, table PolicyLayer, host PolicyHost) (ResolvedPo
 			authorConnection = selected
 		}
 	}
+	// routing.classifier.model is admitted against the capability record of that model on the author's connection,
+	// before any request: a model the host holds no record for, one whose family is not the connection's, and any
+	// model on an agent capability (which has no model record) are refused.
+	if classifier, ok := members["routing.classifier"]; ok && members["routing.mode"].Value != "off" {
+		if config, _ := classifier.Value.(map[string]any); config != nil {
+			if model, has := config["model"].(string); has {
+				if host.Agent {
+					return result, refuse("routing.classifier", "classifier model: an agent capability has no model capability record", false)
+				}
+				held, known := "", false
+				if host.ClassifierModel != nil {
+					held, known = host.ClassifierModel(authorConnection, model)
+				}
+				if !known {
+					return result, refuse("routing.classifier", "classifier model has no capability record", false)
+				}
+				if held != family(authorConnection) {
+					return result, refuse("routing.classifier", "classifier model's family differs from its connection's", false)
+				}
+			}
+		}
+	}
 	resolveReasoning := func(role string, inherited *PolicyMember) (PolicyMember, error) {
 		name := "models." + role + ".reasoning"
 		explicit, hasExplicit := members[name]
@@ -672,7 +697,7 @@ func resolveSessionPolicy(session Session, budget Policy) (ResolvedPolicy, error
 			requests = *session.PolicyLegacyModels.ConcurrentRequests
 		}
 	}
-	resolved, err := ResolvePolicy(run, project, table, PolicyHost{Connections: connections, Families: session.PolicyFamilies, AuthorConnection: current, Agent: session.Agent != nil, Requests: requests, PaceUsed: session.PaceUsed})
+	resolved, err := ResolvePolicy(run, project, table, PolicyHost{Connections: connections, Families: session.PolicyFamilies, AuthorConnection: current, Agent: session.Agent != nil, Requests: requests, PaceUsed: session.PaceUsed, ClassifierModel: session.PolicyClassifierModel})
 	if err == nil && projection != nil {
 		err = projection.restore(session, current, &resolved)
 	}

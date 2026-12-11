@@ -9,11 +9,13 @@ export type RouteSelection={route:'direct'|'agent';tier?:string;skills:string[];
 export type RouteLabel=RouteSelection&{description?:string}
 export type RouteFacts={mode:string;attachments:boolean;artifact:boolean;turnBytes:number;slash?:string}
 export type RouteRule={id:string;when:Partial<RouteFacts>&{maxTurnBytes?:number};route:RouteSelection}
+/** A classifier model name (routing.classifier.model): 1 to 128 characters, no control character. */
+export const validRouteModel=(v:unknown):v is string=>typeof v==='string'&&v.length>=1&&v.length<=128&&!/[\u0000-\u001f\u007f]/.test(v)&&!/[\ud800-\udfff]/u.test(v)
 /** The values of a model binding's reasoning (policy.json, models.<role>.reasoning). */
 export const ROUTE_REASONING:readonly string[]=['off','on','ultra','none','minimal','low','medium','high','xhigh','max']
 /** `skillScope` (#447): `run` (the default, and the same as absent) lists every skill the run declares; `route` lists only a decided route's skills. */
 export type RouteSkillScope='run'|'route'
-export interface RoutingPolicy {mode:RouteMode;tiers:string[];rules?:RouteRule[];classifier?:{labels:Record<string,RouteLabel>;maxOutputTokens:number;timeoutMilliseconds:number;reasoning?:string};skillScope?:RouteSkillScope}
+export interface RoutingPolicy {mode:RouteMode;tiers:string[];rules?:RouteRule[];classifier?:{labels:Record<string,RouteLabel>;maxOutputTokens:number;timeoutMilliseconds:number;reasoning?:string;model?:string};skillScope?:RouteSkillScope}
 export interface RouteCatalogue {tools:{name:string;operation:string;effect?:string;interaction?:string}[];skills:string[];tiers:string[];tier?:string;planning:boolean;native:boolean}
 export interface RouteClassifierRecord {binding:string;promptDigest:string;status:'label'|'refused'|'timeout'|'unknown-label'|'unsupported'|'pending';label?:string;usage?:{inputTokens?:number;outputTokens?:number}}
 export interface TurnRoute extends RouteSelection {version:1;decidedBy:'host'|'rule'|'classifier'|'default';reason:string;bindingDigest:string;catalogueDigest:string;widened:boolean;widenedFor?:string;widenedInvocation?:{dispatchId:string;requestDigest:string};refusals:{stage:'host'|'rule'|'classifier';reason:string}[];classifier?:RouteClassifierRecord}
@@ -42,7 +44,7 @@ export function validRoutingPolicy(v:unknown):v is RoutingPolicy{
  if(!object(v)||!exact(v,['mode','tiers','rules','classifier','skillScope'])||!['off','rules','auto'].includes(String(v.mode))||!names(v.tiers)||!v.tiers.length)return false
  if(v.skillScope!==undefined&&v.skillScope!=='run'&&v.skillScope!=='route')return false
  if(v.rules!==undefined&&(!Array.isArray(v.rules)||v.rules.length>64||new Set(v.rules.map(r=>object(r)?r.id:null)).size!==v.rules.length||!v.rules.every(r=>object(r)&&exact(r,['id','when','route'])&&id(r.id)&&object(r.when)&&exact(r.when,['mode','attachments','artifact','turnBytes','maxTurnBytes','slash'])&&Object.entries(r.when).every(([k,x])=>k==='mode'||k==='slash'?id(x):k==='artifact'||k==='attachments'?typeof x==='boolean':Number.isSafeInteger(x)&&Number(x)>=0&&Number(x)<=1048576)&&validRouteSelection(r.route))))return false
- if(v.classifier!==undefined){const c=v.classifier;if(!object(c)||!exact(c,['labels','maxOutputTokens','timeoutMilliseconds','reasoning'])||(c.reasoning!==undefined&&!ROUTE_REASONING.includes(String(c.reasoning)))||!object(c.labels)||Object.keys(c.labels).length<1||Object.keys(c.labels).length>32||!Object.entries(c.labels).every(([k,r])=>/^[a-z][a-z0-9_-]{0,31}$/.test(k)&&validRouteLabel(r))||!Number.isSafeInteger(c.maxOutputTokens)||Number(c.maxOutputTokens)<1||Number(c.maxOutputTokens)>ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS||!Number.isSafeInteger(c.timeoutMilliseconds)||Number(c.timeoutMilliseconds)<1||Number(c.timeoutMilliseconds)>30000)return false}
+ if(v.classifier!==undefined){const c=v.classifier;if(!object(c)||!exact(c,['labels','maxOutputTokens','timeoutMilliseconds','reasoning','model'])||(c.reasoning!==undefined&&!ROUTE_REASONING.includes(String(c.reasoning)))||(c.model!==undefined&&!validRouteModel(c.model))||!object(c.labels)||Object.keys(c.labels).length<1||Object.keys(c.labels).length>32||!Object.entries(c.labels).every(([k,r])=>/^[a-z][a-z0-9_-]{0,31}$/.test(k)&&validRouteLabel(r))||!Number.isSafeInteger(c.maxOutputTokens)||Number(c.maxOutputTokens)<1||Number(c.maxOutputTokens)>ROUTE_CLASSIFIER_MAX_OUTPUT_TOKENS||!Number.isSafeInteger(c.timeoutMilliseconds)||Number(c.timeoutMilliseconds)<1||Number(c.timeoutMilliseconds)>30000)return false}
  return new TextEncoder().encode(canonicalJSON(v)).length<=65536
 }
 export function validTurnRoute(v:unknown):v is TurnRoute{

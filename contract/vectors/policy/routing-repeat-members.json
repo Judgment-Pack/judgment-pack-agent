@@ -11,7 +11,7 @@
     ]
   },
   "schema": "policy.json",
-  "description": "Handwritten current policy members: fixed routing conditions, a bounded classifier and repeat detection settings. Conditions are host metadata and these records grant no tool authority. The last eleven (#446, #445): the classifier's own reasoning setting, one item per value a model binding's reasoning takes, and a host's lowered per-response tool-call limit.",
+  "description": "Handwritten current policy members: fixed routing conditions, a bounded classifier and repeat detection settings. Conditions are host metadata and these records grant no tool authority. The last eleven (#446, #445): the classifier's own reasoning setting, one item per value a model binding's reasoning takes, and a host's lowered per-response tool-call limit. The last two (#456): the classifier's own model, alone and with its own reasoning setting.",
   "items": [
     {
       "version": 2,
@@ -414,6 +414,55 @@
             }
           }
         ]
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "model": "classifier-small"
+        }
+      }
+    },
+    {
+      "version": 2,
+      "routing": {
+        "mode": "auto",
+        "tiers": [
+          "low"
+        ],
+        "classifier": {
+          "labels": {
+            "report": {
+              "route": "agent",
+              "tier": "low",
+              "skills": [],
+              "tools": [],
+              "operations": "all",
+              "planning": "withheld"
+            }
+          },
+          "maxOutputTokens": 32,
+          "timeoutMilliseconds": 1000,
+          "reasoning": "low",
+          "model": "classifier-small"
+        }
       }
     }
   ]

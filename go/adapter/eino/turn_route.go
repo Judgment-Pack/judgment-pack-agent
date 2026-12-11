@@ -17,7 +17,33 @@ import (
 // Uses the already-open context, existing prompt/wire assembler and canonical model call.
 // The private classifier stage selects a single physical attempt below retry/failover.
 func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config runcontext.RouteClassifier) (runcontext.RouteClassifierRecord, error) {
-	record := runcontext.RouteClassifierRecord{Binding: runcontext.RouteDigest(map[string]any{"provider": r.sc.Provider("author"), "model": r.run.ModelID()}), PromptDigest: runcontext.RouteDigest("not-dispatched"), Status: "refused"}
+	// routing.classifier.model (#456): the model the classifier's request names, on the author's connection. Absent is the
+	// run's own model, with every byte of the request and of the record as before.
+	model := r.run.ModelID()
+	if config.Model != "" {
+		model = config.Model
+	}
+	record := runcontext.RouteClassifierRecord{Binding: runcontext.RouteDigest(map[string]any{"provider": r.sc.Provider("author"), "model": model}), PromptDigest: runcontext.RouteDigest("not-dispatched"), Status: "refused"}
+	capabilities := r.capabilities
+	if config.Model != "" && config.Model != r.run.ModelID() {
+		// The record is the classifier model's own (its family's reasoning wire, tiers and quirks), admitted with the
+		// policy; the connection is the admitted one, so a failover taken before this turn leaves no connection the
+		// model was admitted on, and the classifier is recorded unsupported, never sent to another model.
+		held, ok := r.run.ClassifierCapabilities(config.Model)
+		switched := r.run.HasConnection() && r.run.Connection("author") != r.run.Member("models.author.provider").Value
+		if !ok || switched {
+			record.Status = "unsupported"
+			return record, nil
+		}
+		capabilities = held
+		oldCapabilities, oldNative := r.capabilities, r.nativeTools
+		r.capabilities, r.nativeTools = held, held.NativeToolCalls
+		defer func() { r.capabilities, r.nativeTools = oldCapabilities, oldNative }()
+	}
+	if config.Model != "" {
+		r.classifierModel = config.Model
+		defer func() { r.classifierModel = "" }()
+	}
 	if config.Reasoning != "" {
 		// routing.classifier.reasoning is this request's setting, never the author's; absent keeps the route's tier.
 		tier = config.Reasoning
@@ -43,7 +69,7 @@ func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config ru
 	if err != nil {
 		return record, err
 	}
-	slot := wire.OpenThinking(wire.ThinkingTier(tier), r.family, &r.capabilities.Reasoning, r.capabilities.Tiers, r.capabilities.FallbackTiers)
+	slot := wire.OpenThinking(wire.ThinkingTier(tier), r.family, &capabilities.Reasoning, capabilities.Tiers, capabilities.FallbackTiers)
 	oldPlacement := r.placement
 	r.placement = wire.TrailingUser
 	defer func() { r.placement = oldPlacement }()
@@ -52,7 +78,7 @@ func (r *runState) classifyTurnRoute(ctx context.Context, tier string, config ru
 	r.call = r.modelCall(func() string { return "work" })
 	var answer wire.Answer
 	step := &stepRequest{system: wire.SystemText{Head: instructions}, tools: tools, tier: slot.Members(), answered: func(value wire.Answer) { answer = value }}
-	_, err = (&relayModel{run: r, model: r.run.ModelID()}).Generate(context.WithValue(ctx, stepKey{}, step), []*schema.Message{userMessage(opening...)})
+	_, err = (&relayModel{run: r, model: model}).Generate(context.WithValue(ctx, stepKey{}, step), []*schema.Message{userMessage(opening...)})
 	prompts := r.sc.Execution.State().Prompts
 	if len(prompts) > 0 {
 		record.PromptDigest = "sha256:" + prompts[len(prompts)-1].Sha256

@@ -367,3 +367,89 @@ func TestTurnRouteEinoClassifierReasoningIsTheClassifiersOwn(t *testing.T) {
 		t.Fatal("a reasoning value outside a binding's values is admitted")
 	}
 }
+
+// #456: routing.classifier.model runs the classifier on a named model of the author's connection. The classifier request
+// names it and is built from its own capability record, the author's request keeps the run's model, the route's
+// bindingDigest and the classifier's binding differ from the same policy without it, and a model the host holds no
+// record for, or whose record is in another family, is refused when the policy is admitted, before any request.
+func TestTurnRouteEinoClassifierModelIsTheClassifiersOwn(t *testing.T) {
+	small := &contract.CapabilityEndpointCapabilities{Tiers: &contract.CapabilityEndpointCapabilitiesTiers{Low: "small-low", Medium: "small-medium", High: "small-high"}}
+	ran := func(t *testing.T, id, model string, records map[string]*contract.CapabilityEndpointCapabilities) ([]string, *contract.TurnRoute, []contract.RunEvent) {
+		store := runcontext.NewMemoryRunStore(runcontext.MemoryRunStoreOptions{})
+		run := observationRun(store)
+		run.Context.RunStore.ID = id
+		run.Prompt, run.ModelName, run.Wire = "Answer this request.", "fixture", "openai-compatible"
+		run.ModelCapabilities = records
+		events := []contract.RunEvent{}
+		run.Emit = func(event contract.RunEvent) { events = append(events, event) }
+		choice := map[string]any{"route": "agent", "tier": "off", "skills": []string{}, "tools": []string{}, "operations": "all", "planning": "withheld"}
+		classifier := map[string]any{"labels": map[string]any{"cheap": choice, "general": choice}, "maxOutputTokens": 32, "timeoutMilliseconds": 1000, "reasoning": "on"}
+		if model != "" {
+			classifier["model"] = model
+		}
+		run.Policy = runcontext.PolicyLayer{"version": 2, "routing": map[string]any{"mode": "auto", "tiers": []string{"off", "on"}, "classifier": classifier}}
+		bodies := []string{}
+		run.Model = func(_ context.Context, _ string, request relay.Request) (*http.Response, error) {
+			bodies = append(bodies, string(request.Body))
+			if len(bodies) == 1 {
+				return observationReply(`{"label":"cheap"}`, nil), nil
+			}
+			return observationReply("Done.", nil), nil
+		}
+		if err := eino.New().Run(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+		head, err := store.Load(context.Background(), id)
+		if err != nil || head == nil {
+			return bodies, nil, events
+		}
+		value, _ := runcontext.ParseJSON(head.Checkpoint)
+		saved, err := runcontext.ReadExecution(value)
+		if err != nil || saved == nil {
+			return bodies, nil, events
+		}
+		return bodies, saved.TurnRoute, events
+	}
+	field := func(body, name string) string {
+		var sent map[string]any
+		_ = json.Unmarshal([]byte(body), &sent)
+		held, _ := sent[name].(string)
+		return held
+	}
+	without, routeWithout, _ := ran(t, "route-model-none", "", nil)
+	with, routeWith, _ := ran(t, "route-model-small", "small", map[string]*contract.CapabilityEndpointCapabilities{"small": small})
+	if len(without) != 2 || len(with) != 2 || routeWith == nil || routeWithout == nil || routeWith.Classifier == nil || routeWithout.Classifier == nil {
+		t.Fatalf("runs did not finish: %d and %d calls", len(without), len(with))
+	}
+	if field(without[0], "model") != "fixture" || field(with[0], "model") != "small" {
+		t.Fatalf("the classifier request names %q, and without the member %q", field(with[0], "model"), field(without[0], "model"))
+	}
+	if field(with[1], "model") != "fixture" || with[1] != without[1] {
+		t.Fatalf("the author's request changed with the classifier's model:\n%s\n%s", with[1], without[1])
+	}
+	if field(with[0], "reasoning_effort") != "small-medium" || field(without[0], "reasoning_effort") == "small-medium" {
+		t.Fatalf("the classifier's reasoning is not resolved against its own record: %q, and without the member %q", field(with[0], "reasoning_effort"), field(without[0], "reasoning_effort"))
+	}
+	if routeWith.BindingDigest == routeWithout.BindingDigest || routeWith.Classifier.Binding == routeWithout.Classifier.Binding {
+		t.Fatal("the model is not bound into the route's bindingDigest and the classifier's binding")
+	}
+	if routeWith.Classifier.Status != "label" || routeWith.Classifier.Label == nil || *routeWith.Classifier.Label != "cheap" {
+		t.Fatalf("classifier recorded %+v", routeWith.Classifier)
+	}
+	refused := map[string]map[string]*contract.CapabilityEndpointCapabilities{
+		"no record":      {"small": small},
+		"empty record":   {"ghost": {}},
+		"another family": {"ghost": {Family: func() *string { s := "anthropic"; return &s }()}},
+	}
+	for name, records := range refused {
+		bodies, route, events := ran(t, "route-model-"+strings.ReplaceAll(name, " ", "-"), "ghost", records)
+		said := ""
+		for _, event := range events {
+			raw, _ := json.Marshal(event)
+			said += string(raw)
+		}
+		if len(bodies) != 0 || route != nil || !strings.Contains(said, "routing.classifier") {
+			t.Fatalf("%s: %d requests, route %v, events %s", name, len(bodies), route != nil, said)
+		}
+	}
+}
