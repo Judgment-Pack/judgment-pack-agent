@@ -7,7 +7,7 @@ import {contextualSession} from '../context/session'
 import {MemoryRunStore,type RunStore} from './run'
 import {MemoryUsageBudgetStore} from './usageBudget'
 import type {AssistantSession,AssistantEvent} from '../engine'
-import type {RouteSelection} from '../turnRoute'
+import {validRoutingPolicy,type RouteSelection} from '../turnRoute'
 import classifierRequests from '../../../contract/fixtures/turn-route/classifier-request.json'
 const selection:RouteSelection={route:'agent',tier:'off',skills:[],tools:[],operations:'all',planning:'withheld'}
 const response=(text='Done.',name?:string)=>new Response(JSON.stringify({id:'one',object:'chat.completion',model:'fixture',choices:[{index:0,message:{role:'assistant',content:name?null:text,...(name?{tool_calls:[{id:'call-one',type:'function',function:{name,arguments:'{}'}}]}:{})},finish_reason:name?'tool_calls':'stop'}],usage:{prompt_tokens:3,completion_tokens:2}}),{headers:{'content-type':'application/json'}})
@@ -64,6 +64,24 @@ for(const engine of [vercel,deepagents])describe(`${engine.id} actual classifier
   expect(bodies[0]!.includes('Declared route labels:')).toBe(described);expect(bodies[0]!.includes('- cheap: Settings and account questions.\\n- general')).toBe(described)
   expect(bodies[1]).not.toContain('Settings and account questions.');expect(bodies[1]).not.toContain('Declared route labels:')
   const cp=await saved(store);expect(cp.turnRoute).toMatchObject({decidedBy:'classifier',reason:'cheap'});expect(JSON.stringify(cp.turnRoute)).not.toContain('description');expect(cp.turnRoute.classifier.promptDigest).toBe('sha256:'+cp.prompts[0].sha256)
+ })
+ // #446: routing.classifier.reasoning is the classifier request's own setting: only its request carries it, it is bound into the route's bindingDigest, and a value outside a binding's values is refused.
+ it('sends routing.classifier.reasoning with the classifier request only, and binds it into the route',async()=>{
+  const run=async(reasoning?:string)=>{
+   const store=new MemoryRunStore(),bodies:string[]=[]
+   const session=fixture(store,async(_suffix,r)=>{bodies.push(r.body);return response(bodies.length===1?JSON.stringify({label:'cheap'}):'Done.')})
+   delete session.route
+   session.policy={version:2,routing:{mode:'auto',tiers:['off','on'],classifier:{labels:{cheap:selection,general:selection},maxOutputTokens:32,timeoutMilliseconds:1000,...(reasoning?{reasoning}:{})}}}
+   const events=await consume(engine.start(session));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(bodies).toHaveLength(2)
+   return {bodies,route:(await saved(store)).turnRoute}
+  }
+  const without=await run(),withSetting=await run('on')
+  const effort=(body:string)=>JSON.parse(body).reasoning_effort as string|undefined
+  expect(effort(withSetting.bodies[0]!)).toBeDefined();expect(effort(withSetting.bodies[0]!)).not.toBe(effort(without.bodies[0]!))
+  expect(withSetting.bodies[1]).toBe(without.bodies[1])
+  expect(withSetting.route.bindingDigest).not.toBe(without.route.bindingDigest)
+  expect(validRoutingPolicy({mode:'auto',tiers:['off'],classifier:{labels:{cheap:selection},maxOutputTokens:32,timeoutMilliseconds:1000,reasoning:'deep'}})).toBe(false)
+  expect(validRoutingPolicy({mode:'auto',tiers:['off'],classifier:{labels:{cheap:selection},maxOutputTokens:32,timeoutMilliseconds:1000,reasoning:'off'}})).toBe(true)
  })
  it('preserves the final author allowance instead of buying a classifier bypass',async()=>{const store=new MemoryRunStore(),call=vi.fn<AssistantSession['model']['call']>(async()=>response()),session=fixture(store,call);delete session.route;session.context!.requestCap=1;session.policy={version:2,routing:{mode:'auto',tiers:['off'],classifier:{labels:{cheap:selection},maxOutputTokens:16,timeoutMilliseconds:1000}}};const events=await consume(engine.start(session));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(call).toHaveBeenCalledOnce();expect(call.mock.calls[0]![1].body).not.toContain('choose_turn_route');expect((await saved(store)).turnRoute.classifier.status).toBe('unsupported')})
 })

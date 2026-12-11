@@ -111,6 +111,7 @@ Closed: a member the schema does not name is refused.
 | `routing.classifier.labels` | yes | object (max members 32) |  |
 | `routing.classifier.maxOutputTokens` | yes | integer (min 1, max 256) |  |
 | `routing.classifier.timeoutMilliseconds` | yes | integer (min 1, max 30000) |  |
+| `routing.classifier.reasoning` |  | enum `off`, `on`, `ultra`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | routing.classifier.reasoning: the reasoning setting the route classifier's request alone is sent with, the same values as a model binding's reasoning (off and none are the provider's own off forms, where it has one). Absent is today's behaviour: the classifier is sent at the first explicit tier. It is part of the routing policy the route's bindingDigest binds, so a policy that states it routes under another binding than one that does not; the author's request never carries it. Where the provider cannot send the setting the classifier records unsupported and the turn takes the default route; no other setting is sent in its place. |
 | `repeatTools` |  | object |  |
 | `repeatTools.mode` |  | enum `off`, `on` | Default: `"off"`. |
 | `repeatTools.remindAt` |  | integer (min 1, max 400) | Default: `1`. |
