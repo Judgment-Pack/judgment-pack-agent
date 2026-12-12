@@ -7,6 +7,7 @@
   "credentialEnv": "QUALITY_REPLAY_API_KEY",
   "priorRef": "SET_PREVIOUS_RELEASE_TAG",
   "priorCommit": "SET_PREVIOUS_RELEASE_COMMIT",
+  "priorArtifactSha256": "SET_DIGEST_OF_PREVIOUS_RELEASE_BUILT_DIST_TREE",
   "candidateCommit": "SET_FINAL_CANDIDATE_COMMIT",
   "sliceSha256": "SET_DIGEST_OF_QUALITY_RELEASE_SLICE_JSON",
   "maxCallsPerCase": 4,

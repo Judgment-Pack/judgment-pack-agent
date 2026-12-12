@@ -327,7 +327,8 @@ node scripts/release-review.mjs validate CONFIG REPORT [--threshold N]
 ```
 
 - `run` replays the candidate and writes `REPORT` and, from the candidate's own answers,
-  `NEXT_BASELINE`, which the following release's review takes as its `BASELINE`. Both paths must be new.
+  `NEXT_BASELINE`, which the following release's review takes as its `BASELINE`. Both paths must be new
+  and must be two different paths.
 - `record` replays one checkout (the previous release, at `priorCommit` and `priorRef`) and writes its
   baseline. It is needed only once, for a release whose predecessor wrote no baseline.
 - `validate` rebuilds a report's derived members from its rows and the exact configuration and refuses
@@ -337,8 +338,9 @@ node scripts/release-review.mjs validate CONFIG REPORT [--threshold N]
 
 `CONFIG` is a closed `release-review-config` (`quality/release-review.proposed.json` is an
 **unapproved template**; it fails validation on purpose). Besides the endpoint, the credential's
-environment variable name, the previous release's tag and commit, the candidate's commit and the slice
-digest, it states:
+environment variable name, the previous release's tag and commit, `priorArtifactSha256` (the digest of
+the previous release's built `dist` tree, as that release's own baseline or report records it), the
+candidate's commit and the slice digest, it states:
 
 - `model` and `effort` (`off`, `low`, `medium`, `high` or `ultra`): the replay's model and thinking
   effort, put on every request and recorded in the baseline and the report;
@@ -348,10 +350,15 @@ digest, it states:
 
 With the model, the effort, the budget or the threshold missing, the step refuses to run: it reads no
 credential and sends nothing. So it does with a baseline recorded for another slice (a different slice
-digest or case list), under another model or effort, or from a release other than `priorCommit`; and
-with a checkout that is not clean at the stated commit. Each send reserves its full per-call allowance
-from `maxTotalTokens` first. There are no retries; a failed provider exchange leaves an incomplete
-report with the usage known so far, and no release evidence.
+digest or case list), under another model or effort, from a release other than `priorCommit`, whose
+package version is not `priorRef`'s, whose built artifact is not `priorArtifactSha256`, or whose content
+does not match its digest (below); and with a checkout that is not clean at the stated commit. The
+baseline is checked **before** the credential is read, so a refused baseline reads none. Each send reserves its full per-call allowance
+from `maxTotalTokens` first. There are no retries. Any failure from the first send on (a provider exchange that failed, a release
+that changed during the replay, a report that does not validate, a file that could not be written) leaves
+`REPORT` as a `release-review-incomplete` record with the usage known so far (one row per call sent, and
+the calls, the calls without usage and the reported tokens), never the bare `started` marker, and no
+release evidence. A report written before a later file failed is replaced by that record.
 
 ### Exit codes and the threshold
 
@@ -370,7 +377,17 @@ on them goes in the release review.
 - `replay`: the `model` and `effort` the answers were obtained under;
 - `source`: the release's `commit`, package `version` and `artifactSha256`, the digest of its built `dist` tree;
 - `outcomes`: per case its `id`, its `answers` (every final host-visible message, after the output
-  guard) and its `usage`, one row per provider call.
+  guard) and its `usage`, one row per provider call;
+- `bodySha256`: the SHA-256 over the canonical JSON (members sorted, no whitespace) of `slice`, `replay`,
+  `source` and `outcomes`. The reader recomputes it and refuses a baseline that differs, so an answer, a
+  usage row or an identity cannot be changed, and outcomes cannot be taken from another release, without
+  the digest changing. It is a check on the file, not a signature: whoever can write the file can write
+  its digest, which is why the review also holds the baseline to the configuration (its commit, its tag
+  and its built-artifact digest are the previous release's).
+
+A baseline written before this member existed has none and is refused. v0.19.0 is the first release to
+write baselines, and the repository holds none, so there is nothing to migrate; record one again with
+`record`.
 
 A usage row is `{input, output, cached}` as the provider reported it, or `{absent: true}` where the
 provider sent no usage. It is never estimated and never a zero. Unlike the older comparison, which
