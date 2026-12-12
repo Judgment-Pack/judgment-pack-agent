@@ -1,5 +1,5 @@
 import {copyHistoryEnvelope} from '../history/view'
-import {runHook,hookDigest,hookRefusalDetail,changedStrings,HOOK_ANSWER_UNREADABLE} from '../hooks'
+import {runHook,hookDigest,hookRefusalDetail,changedStrings,keepReplacement,HOOK_ANSWER_UNREADABLE,type AfterToolHold} from '../hooks'
 import {repeatPolicy} from '../repeatTools'
 import {repeatReminder} from '../prompt'
 import {TurnRouteOwner,routingPolicyFromMembers,enforceRouteClassifierCeiling} from '../storage/turnRouteOwner'
@@ -1126,7 +1126,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  // of a tool with a source is held by the source gate before the host's execute (SourceGate.call).
  // ADR-0009: load_skill and unload_skill beside them where any skill is catalogued, in every phase but a child's (which is handed no skills).
  // #242: an external read's result is recorded only once its receipt verifies (`admission`, the source gate's check).
- const executeHost=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string,admission?:ReceiptAdmission)=>{
+ const executeHost=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string,admission?:ReceiptAdmission,afterTool?:AfterToolHold)=>{
   const binding=session.context?.[durableOwner]
   const source=declared.entries.get(tool.name)?.record
   // #229: a job tool's rows are never plan evidence; a start runs the row's own bytes under its job's identity. What a start
@@ -1145,7 +1145,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   const invoke=async(raw:string)=>{await session.context?.authorize?.(signal);signal.throwIfAborted();await dispatchAdmission(signal)?.();signal.throwIfAborted();return tool.execute(JSON.parse(raw),signal,callId)}
   if(!binding)return invoke(canonicalJSON(args))
   const identity=source?`sha256:${await contextDigest(canonicalJSON(source))}`:'host'
-  return binding.writer.invoke(scopeFor(binding,context.storageRole),'host',identity,tool.name,canonicalJSON(args),durableReadingTool(tool),invoke,hostSucceeded,result=>tool.artifacts?.(result,args)??[],signal,undefined,undefined,undefined,admission?result=>admission.admit(result):undefined,durableReadingTool(tool)||exactlyHeld(args),job?.kind==='start'?{mint:job.mint,bind:id=>{started=id}}:undefined,cancelDispatch)
+  return binding.writer.invoke(scopeFor(binding,context.storageRole),'host',identity,tool.name,canonicalJSON(args),durableReadingTool(tool),invoke,hostSucceeded,result=>tool.artifacts?.(result,args)??[],signal,undefined,undefined,undefined,admission?result=>admission.admit(result):undefined,durableReadingTool(tool)||exactlyHeld(args),job?.kind==='start'?{mint:job.mint,bind:id=>{started=id}}:undefined,cancelDispatch,afterTool)
  }
  // update_plan publishes its exact guarded checkpoint/event before answering the call.
  context.execution.planRefused=callId=>context.memoryNotice({type:'guardrail',tool:'update_plan',action:'refused',reason:'plan update refused',detail:'The plan update is invalid or exceeds its bounds. The plan was left untouched.',...context.callIdOf(callId)})
@@ -1197,38 +1197,55 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  context.execution.budgetLeftOut=context.leftOut.has('budget')
  context.review.leftOut=context.leftOut.has('review')
  // ADR-0033: the host's hooks before and after each call of a tool the host declared; the package's own tools pass none.
- const hooks=session.hooks,hookedTools=new Set(hooks?.beforeTool||hooks?.afterTool?session.hostTools.map(t=>t.name):[])
- const beforeToolHook=async(tool:HostTool,args:Record<string,unknown>,callId?:string)=>{
-  const outcome=await runHook(hooks?.beforeTool,{name:tool.name,...(callId===undefined?{}:{callId}),args},a=>a.args&&typeof a.args==='object'&&!Array.isArray(a.args)?a.args as Record<string,unknown>:undefined)
+ // The hooks are read once, here, and copied: a host that changes its own object afterwards does not change the session's.
+ const hooks=session.hooks?Object.freeze({...session.hooks}):undefined,hookedTools=new Set(hooks?.beforeTool||hooks?.afterTool?session.hostTools.map(t=>t.name):[])
+ // hook_applied names a call id only within the 256 bytes an event's callId holds, as Go's does.
+ const hookCallId=(callId?:string)=>callId===undefined||utf8Bytes(callId)>256?{}:{callId}
+ const beforeToolHook=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{
+  const outcome=await runHook(hooks?.beforeTool,{name:tool.name,...(callId===undefined?{}:{callId}),args},a=>a.args&&typeof a.args==='object'&&!Array.isArray(a.args)?a.args as Record<string,unknown>:undefined,signal)
+  if(outcome.kind==='stopped')throw outcome.reason
   if(outcome.kind==='refuse')throw context.refuse(tool.name,hookRefusalDetail('tool call',outcome.detail),'host hook refused',undefined,callId)
   if(outcome.kind==='pass'||canonicalJSON(outcome.value)===canonicalJSON(args))return args
   // A call the person's approval binds is the call as the model proposed it: a hook may refuse it, never change it.
   if(context.sources?.needsApproval(tool.name))throw context.refuse(tool.name,hookRefusalDetail('tool call','a hook may not change a call that needs the person’s approval'),'host hook refused',undefined,callId)
-  context.memoryNotice({type:'hook_applied',point:'tool call',action:'changed',digest:hookDigest(outcome.value),tool:tool.name,...(callId===undefined?{}:{callId})})
+  context.memoryNotice({type:'hook_applied',point:'tool call',action:'changed',digest:hookDigest(outcome.value),tool:tool.name,...hookCallId(callId)})
   return outcome.value
  }
  // The receipt is checked on the host's own result before any hook sees it, and stays the one verified for it; the model
- // reads the replacement, which the engine frames and guards as it does any result.
+ // reads the replacement, which the engine frames and guards as it does any result. The durable writer runs the hook once
+ // the receipt has verified and records its replacement in the form the record guard leaves of it; a replayed call is
+ // given that stored replacement, its hook not run again and no second hook_applied made. With no writer it runs here.
  const hostedExecute=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string,admission?:ReceiptAdmission)=>{
-  const result=await executeHost(tool,args,signal,callId,admission)
-  if(!hooks?.afterTool||!hookedTools.has(tool.name))return result
-  let body:import('../engine').McpToolResult,receipt:unknown
-  if(admission){await admission.admit(result);const held=(await admission.outcome())!;body=held.shown;receipt=held.receipt}
-  else{const {receipt:given,...rest}=result as import('../engine').McpToolResult&{receipt?:unknown};body=rest;receipt=given}
-  const outcome=await runHook(hooks.afterTool,{name:tool.name,...(callId===undefined?{}:{callId}),args,result:body},a=>a.result&&typeof a.result==='object'&&!Array.isArray(a.result)?a.result as import('../engine').McpToolResult:undefined)
-  if(outcome.kind==='refuse')throw context.refuse(tool.name,hookRefusalDetail('tool result',outcome.detail),'host hook refused',undefined,callId)
-  if(outcome.kind==='pass'||canonicalJSON(outcome.value)===canonicalJSON(body))return result
-  const shown=outcome.value
-  if(admission)await admission.deliver(()=>structuredClone(shown))
-  context.memoryNotice({type:'hook_applied',point:'tool result',action:'changed',digest:hookDigest(shown),tool:tool.name,...(callId===undefined?{}:{callId})})
-  return (!admission&&receipt!==undefined?{...shown,receipt}:shown) as import('../engine').McpToolResult
+  const afterTool=hooks?.afterTool
+  if(!afterTool||!hookedTools.has(tool.name))return executeHost(tool,args,signal,callId,admission)
+  const hold:AfterToolHold={ran:false,replayed:false,run:async result=>{
+   hold.ran=true
+   let body:import('../engine').McpToolResult
+   if(admission){await admission.admit(result);body=(await admission.outcome())!.shown}
+   else{const {receipt:_receipt,...rest}=result as import('../engine').McpToolResult&{receipt?:unknown};body=rest}
+   const outcome=await runHook(afterTool,{name:tool.name,...(callId===undefined?{}:{callId}),args,result:body},a=>a.result&&typeof a.result==='object'&&!Array.isArray(a.result)?a.result as import('../engine').McpToolResult:undefined,signal)
+   if(outcome.kind==='stopped')throw outcome.reason
+   if(outcome.kind==='refuse')throw context.refuse(tool.name,hookRefusalDetail('tool result',outcome.detail),'host hook refused',undefined,callId)
+   if(outcome.kind==='pass'||canonicalJSON(outcome.value)===canonicalJSON(body))return undefined
+   // A receipt is the host's original's: a replacement never carries one.
+   const {receipt:_given,...shown}=outcome.value as import('../engine').McpToolResult&{receipt?:unknown}
+   return shown as import('../engine').McpToolResult
+  }}
+  const result=await executeHost(tool,args,signal,callId,admission,hold)
+  if(!hold.replayed&&!hold.ran){const given=await hold.run(result);if(given!==undefined)keepReplacement(hold,given)}
+  if(hold.shown===undefined)return result
+  const shown=hold.shown
+  if(admission){await admission.admit(result);await admission.deliver(()=>structuredClone(shown))}
+  if(!hold.replayed)context.memoryNotice({type:'hook_applied',point:'tool result',action:'changed',digest:hold.digest!,tool:tool.name,...hookCallId(callId)})
+  const receipt=(result as {receipt?:unknown}).receipt
+  return (!admission&&receipt!==undefined?{...structuredClone(shown),receipt}:structuredClone(shown)) as import('../engine').McpToolResult
  }
- const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,(detail,callId)=>context.refuse(REMEMBER,detail,'memory refused',undefined,callId),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args,callId);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));if(hookedTools.has(tool.name))args=await beforeToolHook(tool,args,callId);await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>hostedExecute(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
+ const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,(detail,callId)=>context.refuse(REMEMBER,detail,'memory refused',undefined,callId),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args,callId);if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));if(hookedTools.has(tool.name))args=await beforeToolHook(tool,args,signal,callId);await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>hostedExecute(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
  const routePolicy=routingPolicyFromMembers(context.resolvedPolicy)
  if(routePolicy&&!session.childDefinition&&!session.context?.objective)context.turnRoute=new TurnRouteOwner(context,session,routePolicy,hostTools)
  // ADR-0008: the act call the person approved runs through the host's own execute, as every call of it would.
  // ADR-0033: the host's approval hook sees each approval the gate decides and each the person answered.
- if(context.sources&&session.hooks?.approval)context.sources.approvalHook=session.hooks.approval
+ if(context.sources&&hooks?.approval){context.sources.approvalHook=hooks.approval;context.sources.hookSignal=session.signal}
  const approval=context.execution.state.approval
  if(context.execution.approvalStep==='execute'&&approval){
   const declaredTool=session.hostTools.find(tool=>tool.name===approval.name) as HostTool|undefined
@@ -1248,11 +1265,11 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  // ADR-0033: the host's hooks before and after a model call. A changed request is read again as the adapter's own would
  // be: what the hook added passes the output guard, which refuses it whole (model input is never rewritten), and the
  // whole body the input budget; the request limit and the usage budget then count it as they count any request.
- const hookModelRequest=async(role:string,suffix:string,request:import('../engine').ModelRequest)=>{
-  const hooks=session.hooks
+ const hookModelRequest=async(role:string,suffix:string,request:import('../engine').ModelRequest,signal:AbortSignal)=>{
   if(!hooks?.beforeModel||request.method==='GET')return request
   const original=request.body
-  const outcome=await runHook(hooks.beforeModel,{role,suffix,method:'POST' as const,body:original},a=>typeof a.body==='string'?a.body:undefined)
+  const outcome=await runHook(hooks.beforeModel,{role,suffix,method:'POST' as const,body:original},a=>typeof a.body==='string'?a.body:undefined,signal)
+  if(outcome.kind==='stopped')throw outcome.reason
   if(outcome.kind==='refuse'){const detail=hookRefusalDetail('model request',outcome.detail);context.memoryNotice({type:'guardrail',tool:'model request',action:'refused',reason:'host hook refused',detail});throw authoredFailure('permission',detail)}
   if(outcome.kind==='pass'||outcome.value===original)return request
   if(utf8Bytes(outcome.value)>inputBytes(context.policy))throw authoredFailure('context-limit',new ContextBudgetError().message,'context')
@@ -1261,9 +1278,10 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   return {...request,body:outcome.value}
  }
  // After a model call the hook reads the answer whole and may refuse it; it never changes what the model wrote.
- const hookModelAnswer=async(role:string,response:Response)=>{
+ const hookModelAnswer=async(role:string,response:Response,signal:AbortSignal)=>{
   const text=await response.text()
-  const outcome=await runHook(session.hooks!.afterModel,{role,status:response.status,body:text})
+  const outcome=await runHook(hooks!.afterModel,{role,status:response.status,body:text},undefined,signal)
+  if(outcome.kind==='stopped')throw outcome.reason
   if(outcome.kind!=='pass'){const detail=hookRefusalDetail('model answer',outcome.kind==='refuse'?outcome.detail:HOOK_ANSWER_UNREADABLE);context.memoryNotice({type:'guardrail',tool:'model answer',action:'refused',reason:'host hook refused',detail});throw authoredFailure('permission',detail)}
   return new Response([101,204,205,304].includes(response.status)?null:text,{status:response.status,statusText:response.statusText,headers:response.headers})
  }
@@ -1274,15 +1292,19 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   const selected=binding&&'model'in binding?binding.model:session.model
   // agent#456: the classifier's request names routing.classifier.model on the same connection, and the durable record and the usage budget say so.
   const modelName=context.turnRoute?.classifying?context.turnRoute.policy.classifier?.model??selected.model:selected.model
+  // ADR-0033: the host's hook sees the request as the adapter built it, before any of the adapter's request shaping, so
+  // every safeguard below holds a changed body as it holds the adapter's own: the fallback conversion, the route
+  // classifier's output ceiling, the durable writer, the usage budget and the request cap. A recovered request sent again
+  // is the stored body, so the hook is not run for it and nothing new is recorded.
+  const physicalRole=context.turnRoute?.classifying?'classifier':context.storageRole
+  const persistence=session.context?.[durableOwner]
+  if(persistence?.writer.recovering(scopeFor(persistence,physicalRole),'model')!==true)request=await hookModelRequest(role,suffix,request,request.signal?AbortSignal.any([session.signal,request.signal]):session.signal)
   if(context.provider(role).connection!==context.resolvedPolicy[`models.${role}.provider`]!.value&&request.method!=='GET'){
    const rebuilt=fallbackRequest(requestViews.get(context)!(role) as import('../engine').RequestModelValues,suffix,request)
    suffix=rebuilt.suffix;request=rebuilt.request
   }
   if(context.turnRoute?.classifying)request={...request,body:enforceRouteClassifierCeiling(selected.family,request.body,context.turnRoute.policy.classifier!.maxOutputTokens)}
-  request=await hookModelRequest(role,suffix,request)
-  const physicalRole=context.turnRoute?.classifying?'classifier':context.storageRole
   context.execution.useConnection(context.provider(role).connection,context.turnRoute?.classifying?'classifier':role,modelName)
-  const persistence=session.context?.[durableOwner]
   if(persistence){const source=providerSource(role);const prepared=JSON.parse(persistence.writer.prepared(scopeFor(persistence,physicalRole),'model',source,modelName,canonicalJSON({suffix,method:request.method,body:request.body})));suffix=prepared.suffix;request={...request,method:prepared.method,body:prepared.body}}
   const dispatchSignal=request.signal?AbortSignal.any([session.signal,request.signal]):session.signal
   const descriptor=canonicalJSON({suffix,method:request.method,body:request.body})
@@ -1305,7 +1327,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   return response
   }
   const answered=context.turnRoute?.classifying&&persistence?dispatchSinglePhysicalModel(selected.call,attempt,scopeFor(persistence,physicalRole)):persistence&&(persistence.writer.hasUsageBudget||persistence.writer.hasTaskSteps)?dispatchPhysicalModel(selected.call,suffix,request,attempt,scopeFor(persistence,physicalRole)):attempt(selected.call)
-  return session.hooks?.afterModel&&request.method!=='GET'?hookModelAnswer(role,await answered):answered
+  return hooks?.afterModel&&request.method!=='GET'?hookModelAnswer(role,await answered,dispatchSignal):answered
  }}:undefined
  const agent='agent'in session?{...session.agent,run:async(request:import('../agent').AgentRequest,callbacks:import('../agent').AgentCallbacks)=>{
   context.turnRoute?.assertDispatch()

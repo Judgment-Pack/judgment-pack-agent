@@ -103,7 +103,8 @@ func recordVersion(kind string, value any) (int64, error) {
 		return 0, errRecord
 	}
 	// ADR-0029: checkpoint 4 and event 3 carry a delegated run's principal. #275: checkpoints 5 and 6 carry a kept
-	// approval text, with no principal and with one.
+	// approval text, with no principal and with one. ADR-0033: checkpoint 7 is checkpoint 3 plus later members, with
+	// neither, written only where a durable row holds a host hook's replacement.
 	current := int64(1)
 	if kind == "policy" {
 		current = 2
@@ -112,7 +113,7 @@ func recordVersion(kind string, value any) (int64, error) {
 		current = 3
 	}
 	if kind == "checkpoint" {
-		current = 6
+		current = 7
 	}
 	version := int64(f)
 	if version > current {

@@ -293,7 +293,7 @@ func ReadExecution(value *Value) (*contract.Checkpoint, error) {
 		return nil, err
 	}
 	version := value.Get("version")
-	if version == nil || version.Kind() != KindNumber || (version.Num() != 1 && version.Num() != 2 && version.Num() != 3 && version.Num() != 4 && version.Num() != 5 && version.Num() != 6) ||
+	if version == nil || version.Kind() != KindNumber || (version.Num() != 1 && version.Num() != 2 && version.Num() != 3 && version.Num() != 4 && version.Num() != 5 && version.Num() != 6 && version.Num() != 7) ||
 		!isText(value.Get("id"), 100) || value.Get("id").Str() == "" ||
 		!isText(value.Get("requestKey"), 64) || !digest64.MatchString(value.Get("requestKey").Str()) ||
 		!oneOf(value.Get("phase"), "plan", "work") ||

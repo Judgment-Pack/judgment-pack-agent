@@ -24,6 +24,7 @@ import {leasedViewOf} from './leaseViewOwner'
 import {JOB_PAGE_LIMIT,JobCapabilityRefused,JobRefused,admitJobView,heldStartNotShown,jobCancelNotSent,jobCancelResult,jobCancelUnrecorded,jobIdentity,jobSeamOf,jobPortOfView,jobStartResult,jobStartUnrecorded,readJobStartAnswer,readRunJob,type JobRegistration,type JobStartSeam,type RunJob} from './job'
 import {readingTool} from '../framing'
 import {canonicalJSON,exactArgumentsText,exactlyHeld} from '../context/chat'
+import {keepReplacement,hookDigest,type AfterToolHold} from '../hooks'
 import {PRINCIPAL_CHANGED,openRunPrincipal,principalsChanged} from '../principal'
 import {authoredFailure} from '../failures'
 import {AIFailureError,DURABLE_REQUEST_UNRECORDABLE,classifyFailure,cutDetail,failure,normalizeFailure,restateFailure,wholeDetail,type AIFailure} from '../failures'
@@ -40,7 +41,7 @@ import {SuccessorRefused,claimedQuestionWait,holdPredecessor,makeSuccessor,prede
 import {WaitRefused} from './wait'
 export interface DurableScope {execution:string;role:string;task?:string}
 export interface ArtifactObservation {kind:'artifact'|'dialect';id:string;digest:string;access?:'read'|'produced'}
-export interface DurableDispatch {planPause?:import('../execution/plan').NativePlanPause;id:string;scope:DurableScope;kind:'model'|'agent'|'host'|'runtime';source:string;tool:string;fingerprint:string;request:string;requestDigest:string;state:'claimed'|'result'|'unknown';read:boolean;result?:unknown;repeatResultJson?:string;failure?:import('../failures').AIFailure;artifacts?:ArtifactObservation[]}
+export interface DurableDispatch {planPause?:import('../execution/plan').NativePlanPause;id:string;scope:DurableScope;kind:'model'|'agent'|'host'|'runtime';source:string;tool:string;fingerprint:string;request:string;requestDigest:string;state:'claimed'|'result'|'unknown';read:boolean;result?:unknown;repeatResultJson?:string;failure?:import('../failures').AIFailure;artifacts?:ArtifactObservation[];/** ADR-0033: a host call's result as the host's after-tool hook replaced it, in the record's form; `result` stays the host's. */hookResult?:{result:unknown;digest:string}}
 export interface DurableObservation {id:string;scope:DurableScope;kind:'operation'|'artifact-read'|'artifact-produced';source:string;dispatchId:string;commitId:string;artifact?:ArtifactObservation}
 export interface DurableBook {dispatches:DurableDispatch[];observations:DurableObservation[];children:{scope:DurableScope;checkpoint:ExecutionCheckpoint}[];pendingHandoff?:{callId:string;request:import('../delegationContract').DelegationRequest}}
 export interface DurableRunInput {store:RunStore;id:string;/** Explicit host action. load/get/reload never resume. */resume?:boolean;context?:StoredChatScope;/** #340: makes (`resume` false) or continues (`resume` true) the successor run of a complete run's last question; `id` is then `successorRunId(successor.predecessor, successor.question)`. */successor?:import('./successor').RunSuccessor}
@@ -628,6 +629,7 @@ export class RunWriter {
   if(this.nativeTaskCoordinator){if(!owned.planState)throw new ContinuationIdentityChanged();mutateCheckpoint(owned,{planState:{...owned.planState,taskCoordinator:structuredClone(this.nativeTaskCoordinator)},version:3})}
   if(this.configuredTaskEnvelope){if(!owned.planState)throw new ContinuationIdentityChanged();mutateCheckpoint(owned,{planState:{...owned.planState,taskEnvelope:structuredClone(this.configuredTaskEnvelope)},version:3})}
   if(this.taskSchedule){if(owned.planState?.revision!==this.taskSchedule.binding.planRevision)throw new ContinuationIdentityChanged();mutateCheckpoint(owned,{planState:{...owned.planState,taskSchedule:structuredClone(this.taskSchedule)},version:3})}
+  // ADR-0033: a row holding a hook's replacement is checkpoint 7, which writeRecord selects by the member.
   if(this.book.dispatches.some(row=>row.planPause))mutateCheckpoint(owned,{version:3})
   const projected=this.decorate(owned);if(this.budget)mutateCheckpoint(projected,{version:3,usageBudget:this.budget.snapshot()});if(projected.handoff)delete this.book.pendingHandoff;if(this.book.pendingHandoff&&!this.dispatchClosed&&!this.repeatTools?.executions.find(row=>row.execution===projected.id)?.stopped)mutateCheckpoint(projected,{status:'running'});mutateCheckpoint(projected,{durable:structuredClone(this.book)})
   const retained=retainedCheckpoint(projected,true,policy)
@@ -928,7 +930,9 @@ export class RunWriter {
   signal.throwIfAborted()
   return response!
  }
- async invoke<T>(binding:DurableBinding,kind:DurableDispatch['kind'],source:string,tool:string,request:string,read:boolean,execute:(request:string,nativeWitness?:object,nativeClaim?:object,captureFrame?:(body:string)=>void)=>Promise<T>,successful:(value:T)=>boolean=()=>true,artifacts:(value:T)=>ArtifactObservation[]=()=>[],signal?:AbortSignal,ticket?:object,captureBindings?:NativeCaptureBindings,planAttempt?:NativePlanAttempt,admit?:(value:T)=>Promise<void>,recordable=true,jobStart?:JobStartDispatch,jobCancel?:JobCancelDispatch):Promise<T>{
+ async invoke<T>(binding:DurableBinding,kind:DurableDispatch['kind'],source:string,tool:string,request:string,read:boolean,execute:(request:string,nativeWitness?:object,nativeClaim?:object,captureFrame?:(body:string)=>void)=>Promise<T>,successful:(value:T)=>boolean=()=>true,artifacts:(value:T)=>ArtifactObservation[]=()=>[],signal?:AbortSignal,ticket?:object,captureBindings?:NativeCaptureBindings,planAttempt?:NativePlanAttempt,admit?:(value:T)=>Promise<void>,recordable=true,jobStart?:JobStartDispatch,jobCancel?:JobCancelDispatch,afterTool?:AfterToolHold):Promise<T>{
+  // ADR-0033: a host call's after-tool hook; a job's start or cancel is answered from its job's record, and passes none here.
+  const hookHold=kind==='host'&&!jobStart&&!jobCancel?afterTool:undefined
   safeRequest(request);requireId(source);requireId(tool)
   request=this.prepared(binding,kind,source,tool,request,true)
   const scope=structuredClone(binding.scope),fingerprint=digest(canonicalJSON({kind,scope,source,tool,request:JSON.parse(request)}))
@@ -995,7 +999,15 @@ export class RunWriter {
   if(reused&&jobStart){const held=await jobPortOfView(this.store).store.readJob(this.id,jobIdentity(this.id,reused.id),signal);if(held!==undefined)return jobStartResult(readRunJob(structuredClone(held))) as T;if(reused.state!=='result')throw new HostOutcomeUnknown()}
   // A repeated cancel likewise: a row says nothing about its job, and nothing is sent again.
   if(reused&&jobCancel){const held=await jobPortOfView(this.store).store.readJob(this.id,jobCancel.job,signal);if(held!==undefined)return jobCancelResult(readRunJob(structuredClone(held))) as T;if(reused.state!=='result')throw new HostOutcomeUnknown()}
-  if(reused){if(reused.state!=='result'||reused.result===undefined)throw new HostOutcomeUnknown();return structuredClone(reused.result) as T}
+  if(reused){
+   if(reused.state!=='result'||reused.result===undefined)throw new HostOutcomeUnknown()
+   // ADR-0033: a replayed call is given the replacement its row holds, and its hook is not run again.
+   if(hookHold){
+    hookHold.replayed=true
+    if(reused.hookResult!==undefined){if(hookDigest(reused.hookResult.result)!==reused.hookResult.digest)throw new ContinuationNotRecoverable();keepReplacement(hookHold,structuredClone(reused.hookResult.result) as import('../engine').McpToolResult)}
+   }
+   return structuredClone(reused.result) as T
+  }
   if(jobId!==undefined)jobStart!.bind(jobId)
   signal?.throwIfAborted();if(this.fatal!==undefined)throw this.fatal;if(this.dispatchClosed)throw new DOMException('The operation was aborted','AbortError')
   let value:T
@@ -1039,6 +1051,9 @@ export class RunWriter {
    }
    finishRecovery()
    if(admit&&!signal?.aborted){live=undefined;await admit(value)}
+   // ADR-0033: the host's after-tool hook, once the receipt has verified; its replacement is recorded with the result below.
+   // A refusal is the call's failure: the row holds an unknown outcome.
+   if(hookHold)hookHold.given=await hookHold.run(value as import('../engine').McpToolResult)
    // #229 (M2, M15): after the receipt check, the host's typed answer goes to the job and the row holds what the package
    // composed. It is recorded whatever has become of the lease, the call's signal or the dispatch: a stale worker can only add
    // a fact about the start it admitted, and this may be the only copy of its handle. An untyped answer leaves the job unproven.
@@ -1105,6 +1120,8 @@ export class RunWriter {
     value=form(value)
     const admission=admit&&signal?receiptAdmission(signal):undefined
     if(admission)await admission.deliver(form)
+    // ADR-0033: the hook's replacement passes the same record guard, and the model is given that form.
+    if(hookHold?.given!==undefined){keepReplacement(hookHold,form(hookHold.given));claim.hookResult={result:structuredClone(hookHold.shown),digest:hookHold.digest!}}
    }
    if(kind==='host'||kind==='runtime'){if(this.repeatTools?.executions.some(row=>row.execution===binding.scope.execution)){const text=JSON.stringify(value);if(typeof text!=='string'||encoder.encode(text).length>STORAGE_RECORD_BYTES)throw new ContinuationNotRecoverable();claim.repeatResultJson=text}claim.result=structuredClone(value)}
    const observed=successful(value)?artifacts(value):[]

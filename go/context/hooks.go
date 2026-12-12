@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter/wire"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
 )
@@ -62,7 +63,8 @@ type HookAnswer struct {
 	Result  *ToolResult
 }
 
-// HostHooks are the host's hooks (Session.Hooks). Each is optional; an error or a panic refuses the call.
+// HostHooks are the host's hooks (Session.Hooks). Each is optional; an error or a panic refuses the call. Each is
+// handed the call's context: once it is done the call is refused, and the run does not wait for the hook to return.
 type HostHooks struct {
 	// BeforeModel may change the request's body or refuse it.
 	BeforeModel func(context.Context, HookModelRequest) (HookAnswer, error)
@@ -78,10 +80,12 @@ type HostHooks struct {
 
 const hookReasonRunes = 512
 
-// HookFailed and HookAnswerUnreadable are a refusal's words where the hook failed, or answered what its point does not admit.
+// HookFailed and HookAnswerUnreadable are a refusal's words where the hook failed, or answered what its point does not
+// admit; HookStopped where the run stopped before the hook answered.
 const (
 	HookFailed           = "the hook failed"
 	HookAnswerUnreadable = "the hook answered with nothing a hook at this point may answer"
+	HookStopped          = "the run stopped before the hook answered"
 )
 
 // HookRefusalDetail is the guardrail's detail for a hook's refusal: the host's words, bounded.
@@ -102,10 +106,36 @@ const (
 	hookPass hookOutcome = iota
 	hookChange
 	hookRefuse
+	// hookStopped is the call's context done before the hook answered: the call is refused as cancelled.
+	hookStopped
 )
 
-// runHook runs one hook; admits names the one change member the point admits ("" for none).
-func runHook[I any](ctx context.Context, hook func(context.Context, I) (HookAnswer, error), input I, admits string) (outcome hookOutcome, answer HookAnswer, detail string) {
+// runHook runs one hook; admits names the one change member the point admits ("" for none). The hook runs on its own
+// goroutine, raced against ctx: once ctx is done the call is refused (hookStopped), and the run does not wait for a hook
+// that never returns.
+func runHook[I any](ctx context.Context, hook func(context.Context, I) (HookAnswer, error), input I, admits string) (hookOutcome, HookAnswer, string) {
+	if ctx.Err() != nil {
+		return hookStopped, HookAnswer{}, HookStopped
+	}
+	type answered struct {
+		outcome hookOutcome
+		answer  HookAnswer
+		detail  string
+	}
+	done := make(chan answered, 1)
+	go func() {
+		outcome, answer, detail := callHook(ctx, hook, input, admits)
+		done <- answered{outcome, answer, detail}
+	}()
+	select {
+	case held := <-done:
+		return held.outcome, held.answer, held.detail
+	case <-ctx.Done():
+		return hookStopped, HookAnswer{}, HookStopped
+	}
+}
+
+func callHook[I any](ctx context.Context, hook func(context.Context, I) (HookAnswer, error), input I, admits string) (outcome hookOutcome, answer HookAnswer, detail string) {
 	defer func() {
 		if recover() != nil {
 			outcome, answer, detail = hookRefuse, HookAnswer{}, HookFailed
@@ -188,6 +218,16 @@ func ChangedStrings(original, changed []byte) []string {
 	return out
 }
 
+// copiedHooks is the host's hooks as a session admits them (ADR-0033): copied once, so a host that changes its own
+// HostHooks afterwards does not change the session's.
+func copiedHooks(hooks *HostHooks) *HostHooks {
+	if hooks == nil {
+		return nil
+	}
+	held := *hooks
+	return &held
+}
+
 func (c *SessionContext) hooks() *HostHooks {
 	if c == nil {
 		return nil
@@ -213,10 +253,13 @@ func (c *SessionContext) hookApplied(point, digest, tool, callID string) {
 	c.notices = append(c.notices, contract.RunEvent{HookApplied: notice})
 }
 
-// HookModelRequest runs the host's before-model hook on a request the adapter built and returns the body to send. A
-// changed body is read again as the adapter's own would be: what the hook added passes the output guard, which
-// refuses it whole (model input is never rewritten), and the whole body the input budget; the adapter's
-// CheckPhysicalRequest, request limit and usage budget then count it as they count any request.
+// HookModelRequest runs the host's before-model hook on a request the adapter built and returns the body to send. The
+// adapter calls it before any of its own request shaping, so a changed body is converted for a fallback connection and
+// clamped to the output ceiling as the adapter's own is, and no safeguard is behind the hook. A changed body is read
+// again as the adapter's own would be: what the hook added passes the output guard, which refuses it whole (model
+// input is never rewritten), and the whole body the input budget; the adapter's CheckPhysicalRequest, request limit and
+// usage budget then count it as they count any request. A recovered request sent again is the stored one: the adapter
+// does not run the hook for it, and nothing new is recorded.
 func (c *SessionContext) HookModelRequest(ctx context.Context, role, suffix, method string, body []byte) ([]byte, error) {
 	hooks := c.hooks()
 	if hooks == nil || hooks.BeforeModel == nil || method == http.MethodGet {
@@ -224,6 +267,8 @@ func (c *SessionContext) HookModelRequest(ctx context.Context, role, suffix, met
 	}
 	outcome, answer, detail := runHook(ctx, hooks.BeforeModel, HookModelRequest{Role: role, Suffix: suffix, Method: http.MethodPost, Body: bytes.Clone(body)}, "body")
 	switch outcome {
+	case hookStopped:
+		return nil, failure.Cancelled
 	case hookRefuse:
 		detail = HookRefusalDetail("model request", detail)
 		c.hookRefused("model request", detail, "")
@@ -253,12 +298,16 @@ func (c *SessionContext) HookModelAnswer(ctx context.Context, role string, respo
 	if hooks == nil || hooks.AfterModel == nil || response == nil {
 		return response, nil
 	}
-	data, err := io.ReadAll(response.Body)
+	// The answer is read within the bound a durable model answer is held to, and refused past it.
+	data, err := io.ReadAll(io.LimitReader(response.Body, wire.DurableModelBytes+1))
 	response.Body.Close()
-	if err != nil {
+	if err != nil || len(data) > wire.DurableModelBytes {
 		return nil, failure.Authored("connection-lost", "The model's answer could not be read whole.", "model")
 	}
 	outcome, _, detail := runHook(ctx, hooks.AfterModel, HookModelAnswer{Role: role, Status: response.StatusCode, Body: bytes.Clone(data)}, "")
+	if outcome == hookStopped {
+		return nil, failure.Cancelled
+	}
 	if outcome != hookPass {
 		detail = HookRefusalDetail("model answer", detail)
 		c.hookRefused("model answer", detail, "")
@@ -276,6 +325,9 @@ func (c *SessionContext) hookToolCall(ctx context.Context, name string, args jso
 	outcome, answer, detail := runHook(ctx, c.hooks().BeforeTool, HookToolCall{Name: name, CallID: callID, Args: bytes.Clone(args)}, "args")
 	if outcome == hookPass {
 		return args, nil
+	}
+	if outcome == hookStopped {
+		return nil, failure.Cancelled
 	}
 	if outcome == hookRefuse {
 		detail = HookRefusalDetail("tool call", detail)
@@ -300,56 +352,109 @@ func (c *SessionContext) hookToolCall(ctx context.Context, name string, args jso
 	return json.RawMessage(changed), nil
 }
 
-// hookToolResult runs the host's after-tool hook on a host tool's result. The receipt is checked on the host's own
-// result before any hook sees it and stays the one verified for it; the model reads the replacement, which the
-// adapter frames and guards as it does any result.
-func (c *SessionContext) hookToolResult(ctx context.Context, name string, args json.RawMessage, result ToolResult) (ToolResult, error) {
+// afterToolHold is one host tool call's after-tool hook (ADR-0033), carried down the call's context to the durable
+// writer. The writer runs it once the call's receipt has verified, and records its replacement on the call's row beside
+// the host's original result, in the form the record guard leaves of it (#343): the model is given that form, and a
+// replay or a resume gives the stored replacement again without running the hook. With no writer the call's wrapper
+// runs it (hookToolResult).
+type afterToolHold struct {
+	run func(context.Context, ToolResult) (*ToolResult, error)
+	// ran is the hook having run for this call; given is its replacement, nil where it passed.
+	ran   bool
+	given *ToolResult
+	// shown is the replacement the model is given and digest the sha256 of its canonical JSON; replayed is a recorded
+	// row answering the call, with shown its stored replacement (nil where it has none).
+	shown    *ToolResult
+	digest   string
+	replayed bool
+}
+
+type afterToolKey struct{}
+
+// afterToolHoldOf is the after-tool hook of the host call ctx belongs to, or nil.
+func afterToolHoldOf(ctx context.Context) *afterToolHold {
+	held, _ := ctx.Value(afterToolKey{}).(*afterToolHold)
+	return held
+}
+
+// keep sets the replacement the model is given, in the form the record holds it.
+func (h *afterToolHold) keep(shown ToolResult) {
+	shown.Receipt = ""
+	h.shown, h.digest = &shown, HookDigest([]byte(CanonicalJSON(shown.Value())))
+}
+
+// afterToolHold is the after-tool hook for a call of name with args. The hook is shown the result without its receipt:
+// an external read's checked result once its receipt has verified, any other result as the host answered it.
+func (c *SessionContext) afterToolHold(ctx context.Context, name string, args json.RawMessage) *afterToolHold {
 	callID := CallIDOf(ctx)
-	admission := receiptAdmissionOf(ctx)
-	body := result
-	var receipt *Value
-	if admission != nil {
+	hook := c.hooks().AfterTool
+	hold := &afterToolHold{}
+	hold.run = func(ctx context.Context, result ToolResult) (*ToolResult, error) {
+		hold.ran = true
+		body := result
+		if admission := receiptAdmissionOf(ctx); admission != nil {
+			if err := admission.admit(result); err != nil {
+				return nil, err
+			}
+			body, _, _ = admission.outcome()
+		}
+		body = body.Clone()
+		body.Receipt = ""
+		outcome, answer, detail := runHook(ctx, hook, HookToolResult{Name: name, CallID: callID, Args: bytes.Clone(args), Result: body.Clone()}, "result")
+		switch outcome {
+		case hookPass:
+			return nil, nil
+		case hookStopped:
+			return nil, failure.Cancelled
+		case hookRefuse:
+			detail = HookRefusalDetail("tool result", detail)
+			c.hookRefused(name, detail, callID)
+			return nil, failure.Authored("permission", detail, "tool")
+		}
+		shown := answer.Result.Clone()
+		if CanonicalJSON(shown.Value()) == CanonicalJSON(body.Value()) {
+			return nil, nil
+		}
+		return &shown, nil
+	}
+	return hold
+}
+
+// hookToolResult answers a host tool call whose after-tool hook hold carries, with the result the durable writer (or,
+// with none, ExecuteDurableHost) answered. The receipt is checked on the host's own result before any hook sees it and
+// stays the one verified for it, on the result and on the call's receipt check alike, so tool_result.source.receipt
+// carries it; the model reads the replacement, which the adapter frames and guards as it does any result. A replayed
+// call is given its stored replacement, and no second hook_applied is made for it.
+func (c *SessionContext) hookToolResult(ctx context.Context, name string, hold *afterToolHold, result ToolResult) (ToolResult, error) {
+	if !hold.replayed && !hold.ran {
+		given, err := hold.run(ctx, result)
+		if err != nil {
+			return ToolResult{}, err
+		}
+		if given != nil {
+			hold.keep(*given)
+		}
+	}
+	if hold.shown == nil {
+		return result, nil
+	}
+	shown := *hold.shown
+	if admission := receiptAdmissionOf(ctx); admission != nil {
 		if err := admission.admit(result); err != nil {
 			return ToolResult{}, err
 		}
-		body, _, _ = admission.outcome()
-	} else {
-		value := result.Value()
-		receipt = value.Get("receipt")
-		if receipt != nil {
-			kept := Object()
-			for _, key := range value.Keys() {
-				if key != "receipt" {
-					kept.Set(key, value.Get(key))
-				}
-			}
-			body = ReadToolResult(kept)
-		}
-	}
-	outcome, answer, detail := runHook(ctx, c.hooks().AfterTool, HookToolResult{Name: name, CallID: callID, Args: bytes.Clone(args), Result: body.Clone()}, "result")
-	if outcome == hookPass {
-		return result, nil
-	}
-	if outcome == hookRefuse {
-		detail = HookRefusalDetail("tool result", detail)
-		c.hookRefused(name, detail, callID)
-		return ToolResult{}, failure.Authored("permission", detail, "tool")
-	}
-	shown := answer.Result.Clone()
-	shownJSON := []byte(CanonicalJSON(shown.Value()))
-	if shownJSON2 := []byte(CanonicalJSON(body.Value())); bytes.Equal(shownJSON, shownJSON2) {
-		return result, nil
-	}
-	if admission != nil {
-		if err := admission.deliver(func(ToolResult) (ToolResult, error) { return shown.Clone(), nil }); err != nil {
+		if err := admission.deliver(func(held ToolResult) (ToolResult, error) {
+			out := shown.Clone()
+			out.Receipt = held.Receipt
+			return out, nil
+		}); err != nil {
 			return ToolResult{}, err
 		}
 	}
-	c.hookApplied("tool result", HookDigest(shownJSON), name, callID)
-	if admission == nil && receipt != nil {
-		value := shown.Value()
-		value.Set("receipt", receipt)
-		return ReadToolResult(value), nil
+	if !hold.replayed {
+		c.hookApplied("tool result", hold.digest, name, CallIDOf(ctx))
 	}
-	return shown, nil
+	out := shown.Clone()
+	out.Receipt = result.Receipt
+	return out, nil
 }

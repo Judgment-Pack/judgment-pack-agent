@@ -833,13 +833,13 @@ class VectorTests(unittest.TestCase):
                 self.assertEqual([row["request"] for row in rows], doc["calls"][name]["allowed"])
 
     def test_each_checkpoint_format_holds_exactly_what_it_says(self):
-        # #275, ADR-0029: principal on 4 and 6, approval.request on 5 and 6, and nothing past 6.
+        # #275, ADR-0029: principal on 4 and 6, approval.request on 5 and 6; ADR-0033: neither on 7, and nothing past 7.
         vector = self.vectors["approval/kept-text-checkpoint.json"]
         for row in vector["cases"]:
             with self.subTest(row=row):
                 holds_text = row["version"] in (5, 6)
                 holds_principal = row["version"] in (4, 6)
-                self.assertEqual(row["reads"], row["version"] <= 6 and row["request"] == holds_text and row["principal"] == holds_principal)
+                self.assertEqual(row["reads"], row["version"] <= 7 and row["request"] == holds_text and row["principal"] == holds_principal)
         for item in vector["items"]:
             self.assertIn("request", item["approval"])
             self.assertEqual("principal" in item, item["version"] == 6)

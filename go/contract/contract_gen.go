@@ -2315,24 +2315,25 @@ func (v CheckpointDurableBookPendingHandoff) MarshalJSON() ([]byte, error) {
 
 // From checkpoint.json#/$defs/durableDispatch.
 type CheckpointDurableDispatch struct {
-	ID               string                          `json:"id"`
-	Scope            CheckpointDurableScope          `json:"scope"`
-	Kind             string                          `json:"kind"`
-	Source           string                          `json:"source"`
-	Tool             string                          `json:"tool"`
-	Fingerprint      string                          `json:"fingerprint"`
-	Request          string                          `json:"request"`
-	RequestDigest    string                          `json:"requestDigest"`
-	State            string                          `json:"state"`
-	Read             bool                            `json:"read"`
-	Result           json.RawMessage                 `json:"result,omitzero"`
-	Failure          *Failure                        `json:"failure,omitzero"`
-	Artifacts        []CheckpointArtifactObservation `json:"artifacts,omitzero"`
-	RepeatResultJSON *string                         `json:"repeatResultJson,omitzero"`
-	PlanPause        *CheckpointNativePlanPause      `json:"planPause,omitzero"`
+	ID               string                               `json:"id"`
+	Scope            CheckpointDurableScope               `json:"scope"`
+	Kind             string                               `json:"kind"`
+	Source           string                               `json:"source"`
+	Tool             string                               `json:"tool"`
+	Fingerprint      string                               `json:"fingerprint"`
+	Request          string                               `json:"request"`
+	RequestDigest    string                               `json:"requestDigest"`
+	State            string                               `json:"state"`
+	Read             bool                                 `json:"read"`
+	Result           json.RawMessage                      `json:"result,omitzero"`
+	Failure          *Failure                             `json:"failure,omitzero"`
+	Artifacts        []CheckpointArtifactObservation      `json:"artifacts,omitzero"`
+	RepeatResultJSON *string                              `json:"repeatResultJson,omitzero"`
+	HookResult       *CheckpointDurableDispatchHookResult `json:"hookResult,omitzero"`
+	PlanPause        *CheckpointNativePlanPause           `json:"planPause,omitzero"`
 }
 
-var checkpointDurableDispatchMembers = []string{"id", "scope", "kind", "source", "tool", "fingerprint", "request", "requestDigest", "state", "read", "result", "failure", "artifacts", "repeatResultJson", "planPause"}
+var checkpointDurableDispatchMembers = []string{"id", "scope", "kind", "source", "tool", "fingerprint", "request", "requestDigest", "state", "read", "result", "failure", "artifacts", "repeatResultJson", "hookResult", "planPause"}
 
 // UnmarshalJSON decodes a CheckpointDurableDispatch object and refuses a member the closed schema does not name.
 func (v *CheckpointDurableDispatch) UnmarshalJSON(data []byte) error {
@@ -2350,6 +2351,40 @@ func (v *CheckpointDurableDispatch) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes a CheckpointDurableDispatch object.
 func (v CheckpointDurableDispatch) MarshalJSON() ([]byte, error) {
 	type plain CheckpointDurableDispatch
+	return encodeObject(plain(v), nil)
+}
+
+// From checkpoint.json#/$defs/durableDispatch/properties/hookResult. ADR-0033: only a host call
+// whose result the host's after-tool hook replaced. result is the replacement in the form the
+// record guard leaves of it (#343), which the model was given and a replay or resume gives it
+// again without running the hook; digest is the sha256 of its canonical JSON, the call's
+// hook_applied digest. The row's own result stays the host's original, the one its receipt was
+// verified for. A checkpoint whose rows hold it is version 7, or 4, 5 or 6 where it carries a
+// principal or a kept approval text. A v0.18.0 reader refuses it: version 7 by its version, 4 to 6
+// by the member its closed schema does not name.
+type CheckpointDurableDispatchHookResult struct {
+	Result json.RawMessage `json:"result"`
+	Digest string          `json:"digest"`
+}
+
+var checkpointDurableDispatchHookResultMembers = []string{"result", "digest"}
+
+// UnmarshalJSON decodes a CheckpointDurableDispatchHookResult object and refuses a member the closed schema does not name.
+func (v *CheckpointDurableDispatchHookResult) UnmarshalJSON(data []byte) error {
+	type plain CheckpointDurableDispatchHookResult
+	var p plain
+	extra, err := decodeObject(data, &p, checkpointDurableDispatchHookResultMembers, true)
+	if err != nil {
+		return errorf("CheckpointDurableDispatchHookResult: %w", err)
+	}
+	*v = CheckpointDurableDispatchHookResult(p)
+	_ = extra
+	return nil
+}
+
+// MarshalJSON encodes a CheckpointDurableDispatchHookResult object.
+func (v CheckpointDurableDispatchHookResult) MarshalJSON() ([]byte, error) {
+	type plain CheckpointDurableDispatchHookResult
 	return encodeObject(plain(v), nil)
 }
 
@@ -23618,11 +23653,11 @@ func (v RunReportV2Totals) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), nil)
 }
 
-// From run-report-v3.json. Version 3 closed presentation of a terminal checkpoint 4, 5 or 6
-// (ADR-0029, #275), with its principal exactly on 4 and 6: version 2's members, and the principal
-// the run acted as and for, copied whole from the checkpoint. A run with no delegation keeps
-// report 1 or 2 byte for byte; a reader that predates version 3 refuses it before reading the
-// body.
+// From run-report-v3.json. Version 3 closed presentation of a terminal checkpoint 4, 5, 6 or 7
+// (ADR-0029, #275, ADR-0033), with its principal exactly on 4 and 6: version 2's members, and the
+// principal the run acted as and for, copied whole from the checkpoint. A run with no delegation
+// keeps report 1 or 2 byte for byte; a reader that predates version 3 refuses it before reading
+// the body.
 type RunReportV3 struct {
 	Version           int64                       `json:"version"`
 	CheckpointVersion int64                       `json:"checkpointVersion"`

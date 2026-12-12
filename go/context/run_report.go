@@ -88,7 +88,7 @@ func ProjectRunReport(checkpoint contract.Checkpoint) (*Value, error) {
 	out := ObjectOf("version", Number(1), "checkpointVersion", value.Get("version").Clone())
 	if checkpoint.Version >= 3 {
 		out.Set("version", Number(2))
-		// ADR-0029, #275: checkpoints 4 to 6 are reported as version 3, with a principal where they hold one.
+		// ADR-0029, #275, ADR-0033: checkpoints 4 to 7 are reported as version 3, with a principal where they hold one.
 		if checkpoint.Version >= 4 {
 			out.Set("version", Number(3))
 		}

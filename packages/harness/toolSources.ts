@@ -1,5 +1,5 @@
 import {gatewayTrustProblem,copyGatewayTrust,beginGatewayInvocation,verifyGatewayResult,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust,type GatewayExecutionContext} from './gatewayReceipt'
-import { runHook, hookRefusalDetail, HOOK_ANSWER_UNREADABLE } from './hooks'
+import { runHook, hookRefusalDetail, HOOK_ANSWER_UNREADABLE, HOOK_STOPPED } from './hooks'
 import {taxonomyProblem, taxonomyLimitProblem, taxonomyFits, taxonomyAnnotations, defaultApproval, REHEARSAL_DESCRIPTION, rehearsalDescribed, type ToolTaxonomy} from './toolTaxonomy'
 import outputPatterns from './contract/output-patterns.json'
 import { descriptorSnapshotDigest, readDescriptorJSON, readDescriptorSnapshot, type DescriptorSnapshot, type DescriptorApproval, descriptorApprovalProblem } from './descriptorSnapshot'
@@ -982,6 +982,8 @@ export class SourceGate {
   private ownPrincipal?: OpenedPrincipal
   /** ADR-0033: the host's approval hook, which observes or refuses an approval and never grants one. */
   approvalHook?: import('./hooks').HostHooks['approval']
+  /** ADR-0033: the run's signal, which the approval hook is handed and raced against at a policy's answer. */
+  hookSignal?: AbortSignal
   /** #229: a refusal to answer with, in place of asking anyone; '' for none. */
   beforeAsking?: (entry: SourceEntry, args: Record<string, unknown>) => Promise<string>
   constructor(
@@ -1255,9 +1257,9 @@ export class SourceGate {
       // answers is a grant, so a held or refused approval never becomes an allowed one here.
       let hookRefused = false
       if (this.approvalHook !== undefined) {
-        const hooked = await runHook(this.approvalHook, { name, tool: entry.record.tool!, ...(callId === undefined ? {} : { callId }), args: structuredClone(args), answer: answer as 'allow' | 'ask' | 'refuse', by: 'policy' as const })
+        const hooked = await runHook(this.approvalHook, { name, tool: entry.record.tool!, ...(callId === undefined ? {} : { callId }), args: structuredClone(args), answer: answer as 'allow' | 'ask' | 'refuse', by: 'policy' as const }, undefined, this.hookSignal)
         if (hooked.kind !== 'pass') {
-          this.refuseCall(callId, name, hookRefusalDetail('approval', hooked.kind === 'refuse' ? hooked.detail : HOOK_ANSWER_UNREADABLE), 'host hook refused')
+          this.refuseCall(callId, name, hookRefusalDetail('approval', hooked.kind === 'refuse' ? hooked.detail : hooked.kind === 'stopped' ? HOOK_STOPPED : HOOK_ANSWER_UNREADABLE), 'host hook refused')
           answer = 'refuse'
           hookRefused = true
         }
@@ -1331,8 +1333,8 @@ export class SourceGate {
     if (args === undefined) return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, `${record.name}'s approval holds only a form of the call that may not be what the person saw; the call was not run and nothing was changed. Call it again to be asked again.`, 'approval stale'), record.callId))
     // ADR-0033: the person's allow is shown to the host's hook, which may refuse it and never widens it.
     if (this.approvalHook !== undefined) {
-      const hooked = await runHook(this.approvalHook, { name: record.name, tool: entry.record.tool!, callId: record.callId, args: structuredClone(args), answer: 'allow' as const, by: 'person' as const })
-      if (hooked.kind !== 'pass') return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, hookRefusalDetail('approval', hooked.kind === 'refuse' ? hooked.detail : HOOK_ANSWER_UNREADABLE), 'host hook refused'), record.callId))
+      const hooked = await runHook(this.approvalHook, { name: record.name, tool: entry.record.tool!, callId: record.callId, args: structuredClone(args), answer: 'allow' as const, by: 'person' as const }, undefined, signal)
+      if (hooked.kind !== 'pass') return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, hookRefusalDetail('approval', hooked.kind === 'refuse' ? hooked.detail : hooked.kind === 'stopped' ? HOOK_STOPPED : HOOK_ANSWER_UNREADABLE), 'host hook refused'), record.callId))
     }
     const id = entry.record.id
     const row = this.row(id)

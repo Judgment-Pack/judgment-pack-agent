@@ -39,8 +39,17 @@ the person was shown.
 
 **A replaced tool result keeps its receipt.** A gateway receipt is verified on the host's original
 result, and `tool_result.source.receipt` carries it as verified for that original. The replacement
-then passes the same framing, data blocks and output guard as any result; `hook_applied` with point
-`tool result` records the digest of the canonical JSON the model read.
+then passes the record guard (#343) as any result does, so a secret-shaped replacement is redacted or
+refused as the guard's mode says, and the model reads the form the record holds; then the same
+framing, data blocks and output guard as any result. `hook_applied` with point `tool result`
+records the digest of the canonical JSON the model read.
+
+**A changed request is shaped as the adapter's own.** The before-model hook sees the request as the
+adapter built it, before any of the adapter's request shaping. After it, in order: a switched
+connection's fallback conversion (which strips reasoning members the connection does not take), the
+output ceiling (the run's, or the route classifier's), the physical request check, the durable
+writer, the usage budget and the request cap. A hook cannot raise the output limit or restore a
+stripped reasoning block.
 
 **An approval hook never grants.** It sees the policy's answer and the person's allow; anything it
 answers but a pass refuses the call, so a held or refused approval cannot become a granted one.
@@ -64,8 +73,26 @@ physical call), not model listings and not the agent capability's own requests. 
 host's declared tools, not the package's own tools.
 
 ## Resume
-- The durable writer records the host's original tool result. A replay of a completed call runs
-  the after-tool hook again, so a hook should be deterministic, and emits `hook_applied` again.
+- **A replaced result is recorded beside the original.** Under a run store the durable writer runs
+  the after-tool hook once the call's receipt has verified, outside its lock. The row's `result`
+  stays the host's original, the one its receipt was verified for; `hookResult` holds the
+  replacement in the form the record guard leaves of it, and the sha256 of its canonical JSON (the
+  call's `hook_applied` digest). A hook's refusal is the call's failure, and the row holds an
+  unknown outcome.
+- **A replay shows the stored replacement.** A call the writer answers from its row, on a resume
+  or a repeat of the same write, gives the model the row's `hookResult`, checked against its digest;
+  the after-tool hook does not run again and no second `hook_applied` is made, so a hook that
+  answers differently each time cannot change what the model was shown. A read is never answered
+  from a row: it runs again, and its hook with it, as a new call.
+- **Checkpoint 7.** `hookResult` is a member only the current schemas name. A checkpoint whose rows
+  hold one is version 7, checkpoint 3 plus later members with neither a principal nor a kept
+  approval text, read against the current schemas; 4 to 6 carry the member as they are. A run with
+  no such row writes the version and bytes it wrote before. A v0.18.0 reader refuses version 7 by
+  its version, and the member on 4 to 6 by its closed schema. Vectors:
+  `contract/vectors/hooks/checkpoint.json`.
+- **A resent stored request runs no hook.** A model request the durable writer stored is sent
+  again on a resume as it was stored, the hook's change included; the before-model hook is not run
+  for it and nothing new is recorded.
 - An approved call's continuation does not run the before-tool hook again: the approval holds the
   arguments as they were when it was asked, after any change. The after-tool hook runs on its
   result, and the approval hook sees the person's allow.

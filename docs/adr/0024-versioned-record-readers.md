@@ -78,3 +78,8 @@ two, 6 also holding a principal, which stays present exactly on 4 and 6 (ADR-002
 checkpoint that holds it is refused on read. They read the current schemas, go out on event 3 with `approval_requested`'s
 `request`, and are reported by report 3. Published checkpoint 3 stays frozen, a run that keeps no text keeps its version
 and bytes, and a release before these versions refuses them by this decision's named error.
+
+Checkpoint 7 is another (ADR-0033, #375): checkpoint 3 plus later members, with neither a principal nor a kept text,
+read against the current schemas. A run writes it only where a durable row holds a host hook's replacement
+(`hookResult`), which checkpoints 4 to 6 carry as they are; a run with no such row writes the version and bytes it wrote
+before. It is reported by report 3, and a release before it refuses it by version.

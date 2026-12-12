@@ -259,7 +259,7 @@ func NewSessionContext(session Session) (*SessionContext, error) {
 	if err := json.Unmarshal(encoded, &policy); err != nil {
 		return nil, err
 	}
-	out := &SessionContext{hostHooks: session.Hooks, runtimeTools: usageCopy(session.Tools), runtimeOwner: gate.RuntimeActionOwner(session.RuntimeCalls), admittedChild: session.ChildDefinition != nil, ProviderFamilies: session.PolicyFamilies, ResolvedPolicy: resolved.Members, PaceWarning: resolved.Warning, Policy: &policy, Marker: DataMarker(), session: session,
+	out := &SessionContext{hostHooks: copiedHooks(session.Hooks), runtimeTools: usageCopy(session.Tools), runtimeOwner: gate.RuntimeActionOwner(session.RuntimeCalls), admittedChild: session.ChildDefinition != nil, ProviderFamilies: session.PolicyFamilies, ResolvedPolicy: resolved.Members, PaceWarning: resolved.Warning, Policy: &policy, Marker: DataMarker(), session: session,
 		compactedSteps: newOrderedValues(), summaries: map[string]bool{}, contracts: newOrderedValues(),
 		referenceTools: map[string]bool{}, identity: identity}
 	if session.Context != nil {
@@ -2182,11 +2182,15 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 		// ADR-0033: the host's hooks hold each call of a tool the host declared; the package's own tools pass none.
 		hooked := hostDeclared[declared.Name] && held.hooks() != nil
 		inner := func(ctx context.Context, args json.RawMessage) (ToolResult, error) {
-			result, err := held.ExecuteDurableHost(ctx, declared, args, actualExecute)
-			if err != nil || !hooked || held.hooks().AfterTool == nil {
+			if !hooked || held.hooks().AfterTool == nil {
+				return held.ExecuteDurableHost(ctx, declared, args, actualExecute)
+			}
+			hold := held.afterToolHold(ctx, declared.Name, args)
+			result, err := held.ExecuteDurableHost(context.WithValue(ctx, afterToolKey{}, hold), declared, args, actualExecute)
+			if err != nil {
 				return result, err
 			}
-			return held.hookToolResult(ctx, declared.Name, args, result)
+			return held.hookToolResult(ctx, declared.Name, hold, result)
 		}
 		run := held.Execution.WrapRead(declared.Name, inner, declared.ContextPolicy, readOnly, kept)
 		name := declared.Name
@@ -2383,11 +2387,16 @@ func (c *SessionContext) continueApproval(ctx context.Context, step string, tool
 					if err != nil {
 						return ToolResult{}, err
 					}
-					result, err := c.ExecuteDurableHost(WithCallID(ctx, approval.CallID), tool, clean, execute)
-					if err != nil || c.hooks() == nil || c.hooks().AfterTool == nil {
+					ctx = WithCallID(ctx, approval.CallID)
+					if c.hooks() == nil || c.hooks().AfterTool == nil {
+						return c.ExecuteDurableHost(ctx, tool, clean, execute)
+					}
+					hold := c.afterToolHold(ctx, tool.Name, clean)
+					result, err := c.ExecuteDurableHost(context.WithValue(ctx, afterToolKey{}, hold), tool, clean, execute)
+					if err != nil {
 						return result, err
 					}
-					return c.hookToolResult(WithCallID(ctx, approval.CallID), tool.Name, clean, result)
+					return c.hookToolResult(ctx, tool.Name, hold, result)
 				}
 			}
 		}

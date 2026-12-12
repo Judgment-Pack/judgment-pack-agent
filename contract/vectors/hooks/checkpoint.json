@@ -1,0 +1,84 @@
+{
+  "description": "ADR-0033, #375: checkpoint 7, written by hand. A host call whose result the after-tool hook replaced keeps the host's original as its row's result, the one its receipt was verified for, and the replacement in hookResult: in the form the record guard leaves of it, with the sha256 of its canonical JSON (the call's hook_applied digest). A replay or resume gives the model that replacement and runs no hook. Version 7 is version 3 plus later members, with neither principal nor approval.request, read against the current schemas; a run writes it only where a row holds hookResult, so a run without one writes the version it wrote before, and 4 to 6 carry the member as they are. items[0] is a checkpoint 7 holding one such row. cases are reader inputs: items[0] at a version, with or without the row's hookResult, and the outcome (null where it reads). Checkpoints 2 and 3 do not name the member and refuse it; 8 is past every version. A v0.18.0 reader refuses version 7 by its version. go/context/hooks_test.go and hooks.test.ts read every case through the record reader and readExecution, and stamp items[0] without its version as 7.",
+  "schema": "checkpoint.json",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/records.ts (writeCachedRecord, hookResultRecordFields)",
+      "packages/harness/recordReader.ts (checkRecord)",
+      "packages/harness/execution/state.ts (readExecution)",
+      "packages/harness/storage/writer.ts (RunWriter.invoke)"
+    ]
+  },
+  "items": [
+    {
+      "version": 7,
+      "id": "storage-fixture",
+      "requestKey": "0000000000000000000000000000000000000000000000000000000000000000",
+      "phase": "work",
+      "status": "running",
+      "unit": "model-requests",
+      "used": 1,
+      "limit": 20,
+      "grants": [],
+      "plan": [],
+      "explanation": "",
+      "operations": [],
+      "context": {
+        "scope": "storage-fixture",
+        "entries": []
+      },
+      "durable": {
+        "dispatches": [
+          {
+            "id": "dispatch-0",
+            "scope": {
+              "execution": "storage-fixture",
+              "role": "author"
+            },
+            "kind": "host",
+            "source": "admitted-source",
+            "tool": "fixture",
+            "fingerprint": "sha256:5488d192bea906cd4f510c7a2a3cb6c4c93dc59b0dc6b4070afa0f5d367842b3",
+            "request": "{ \"value\": 1 }",
+            "requestDigest": "sha256:d803f81fafb8d801b0fdde3d9fee5111f22421418d6901cd0f60d8895070c1b2",
+            "state": "result",
+            "read": false,
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Alice Smith"
+                }
+              ]
+            },
+            "hookResult": {
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "P-1"
+                  }
+                ]
+              },
+              "digest": "sha256:31422b9754dcf5a50ce2a0800a3c052f51e6c3fba349b703fdaba13988878070"
+            }
+          }
+        ],
+        "observations": [],
+        "children": []
+      }
+    }
+  ],
+  "cases": [
+    {"version": 7, "hookResult": true, "outcome": null},
+    {"version": 7, "hookResult": false, "outcome": null},
+    {"version": 3, "hookResult": true, "outcome": "UnknownRecordMember"},
+    {"version": 2, "hookResult": true, "outcome": "UnknownRecordMember"},
+    {"version": 3, "hookResult": false, "outcome": null},
+    {"version": 8, "hookResult": true, "outcome": "UnsupportedRecordVersion"}
+  ]
+}

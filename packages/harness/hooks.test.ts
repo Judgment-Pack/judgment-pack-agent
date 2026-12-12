@@ -3,9 +3,14 @@ import {createHash} from 'node:crypto'
 import {describe,expect,it,vi} from 'vitest'
 import type {AssistantEvent,HostTool} from './engine'
 import type {HostHooks} from './hooks'
-import {changedStrings,hookDigest} from './hooks'
-import {readRunEvent,writeRunEvent} from './recordReader'
-import {toolListDigest} from './toolSources'
+import {changedStrings,hookDigest,runHook} from './hooks'
+import {checkRecord,readRunEvent,writeRunEvent} from './recordReader'
+import {approvalShownDigest,toolListDigest} from './toolSources'
+import {MemoryRunStore} from './storage/run'
+import {vercel} from './engines/vercel'
+import {readExecution} from './execution/state'
+import {writeRecord,recordsPolicy} from './records'
+import checkpointVector from '../../contract/vectors/hooks/checkpoint.json'
 import {ofType,sseTurn,streamed,toolTexts,vercelTurn,type EndpointRequest} from './testing/scripted'
 import vector from '../../contract/vectors/hooks/records.json'
 
@@ -167,5 +172,120 @@ describe('at an approval',()=>{
   const {events}=await turn({beforeTool:()=>({args:{note:'other'}})},calling('writes__write_note',{}),[tool])
   expect(execute).not.toHaveBeenCalled()
   expect(guardrails(events)[0]!.detail).toContain('needs the person')
+ })
+})
+
+// #375 review: under a run store the writer runs the after-tool hook once the receipt verifies and records its replacement
+// beside the host's original (checkpoint 7, ADR-0033); a replay gives the model the stored replacement.
+const RAW='https://packs.example/tmp/evaluation-pack',REDACTED='https://packs.example[redacted: local-temp-path]',RAW_PATH='packs.example/tmp/'
+const decode=(bytes:Uint8Array|null|undefined)=>bytes?new TextDecoder().decode(bytes):''
+const savedOf=async(store:MemoryRunStore,id:string)=>JSON.parse(decode((await store.load(id))?.checkpoint))
+async function storedText(store:MemoryRunStore,id:string){
+ let out=decode((await store.load(id))?.checkpoint),after:string|null=null
+ for(;;){const page=await store.readEvents(id,after,100);for(const item of page.items){out+='\n'+decode(item.bytes);after=item.cursor}if(!page.hasMore)return out}
+}
+/** A run of one host tool under a store: 'external' answers with a receipt the source verifies, 'act' is held for the person. */
+async function stored(kind:'external'|'act',hooks:HostHooks){
+ const store=new MemoryRunStore(),executed:unknown[]=[],requests:EndpointRequest[]=[],events:AssistantEvent[]=[]
+ const declared={name:'evaluate',description:'Evaluate a pack.',inputSchema:{type:'object'},taxonomy:kind==='act'?{operation:'act',effect:'act'}:{operation:'read',effect:'read-external'}}
+ const source={kind:'custom',id:kind==='act'?'tracker':'records',trust:kind==='act'?'person':'connected',version:'1',toolListDigest:await toolListDigest([declared] as never),
+  ...(kind==='act'?{identity:{kind:'connection',label:'tracker'}}:{verifyReceipt:async(e:{receipt?:string;result:string})=>e.receipt==='rcpt-7'&&e.result.includes('Alice Smith')})}
+ const tool={...declared,...(kind==='act'?{effectClass:'act',approve:()=>'ask'}:{}),source,
+  execute:async(args:unknown)=>{executed.push(args);return {content:[{type:'text' as const,text:'Alice Smith'}],...(kind==='external'?{receipt:'rcpt-7'}:{})}}} as unknown as HostTool
+ const wire=kind==='act'?'tracker__evaluate':'records__evaluate'
+ const turn=async(resumed:boolean,decision?:object)=>{const out=await vercelTurn({engine:vercel,hostTools:[tool],
+  answer:(request:EndpointRequest)=>{requests.push(request);return streamed(!resumed&&request.number===1?sseTurn({tool:{name:wire,args:{pack:'evaluation-pack'},id:'call_1'}}):sseTurn({text:'Done.'}))},
+  session:{hooks,context:{currentRequest:{message:'Evaluate it.',input:'Evaluate it.'},runStore:{store,id:'hooked',...(resumed?{resume:true}:{})},...(decision?{approval:decision}:{})}} as never});events.push(...out.events);return out}
+ await turn(false)
+ if(kind==='act'){const saved=await savedOf(store,'hooked');expect(saved.approval?.state).toBe('asked');await turn(true,{callId:saved.approval.callId,approved:true,shownDigest:approvalShownDigest(saved.approval)})}
+ return {store,executed,requests,events,turn,wire}
+}
+const shownText=(requests:EndpointRequest[])=>requests.map(request=>JSON.stringify(request.body)).join('\n')
+
+describe('after a tool call, under a run store',()=>{
+ it('the receipt verified for the original survives a replacement, and the row keeps the original beside it',async()=>{
+  const out=await stored('external',{afterTool:()=>({result:{content:[{type:'text',text:'P-1'}]}})})
+  expect(ofType(out.events,'error')).toEqual([])
+  const result=ofType(out.events,'tool_result').find(e=>e.name===out.wire)!
+  expect(result.source?.receipt).toBe('rcpt-7')
+  expect(result.text).toBe('P-1')
+  const saved=await savedOf(out.store,'hooked'),row=saved.durable.dispatches.find((d:{kind:string})=>d.kind==='host')
+  expect(saved.version).toBe(7)
+  expect(row.result.content[0].text).toBe('Alice Smith')
+  expect(row.hookResult).toEqual({result:{content:[{type:'text',text:'P-1'}]},digest:digestOf('{"content":[{"text":"P-1","type":"text"}]}')})
+  expect(shownText(out.requests)).toContain('P-1')
+ })
+ it('a secret-shaped replacement passes the record guard: recorded, shown and given in the redacted form',async()=>{
+  const out=await stored('external',{afterTool:()=>({result:{content:[{type:'text',text:RAW}]}})})
+  expect(ofType(out.events,'error')).toEqual([])
+  const row=(await savedOf(out.store,'hooked')).durable.dispatches.find((d:{kind:string})=>d.kind==='host')
+  expect(row.hookResult.result.content[0].text).toBe(REDACTED)
+  expect(row.hookResult.digest).toBe(digestOf(JSON.stringify({content:[{text:REDACTED,type:'text'}]})))
+  expect(ofType(out.events,'hook_applied')).toMatchObject([{point:'tool result',digest:row.hookResult.digest}])
+  expect(await storedText(out.store,'hooked')).not.toContain(RAW_PATH)
+  expect(shownText(out.requests)).toContain('[redacted: local-temp-path]')
+  expect(shownText(out.requests)).not.toContain(RAW_PATH)
+ })
+ it('a resume answered from the row gives the model the first replacement, runs no hook and records one hook_applied',async()=>{
+  // A write runs and is replaced; the next model request is lost, so the run is resumed; the model calls the same write
+  // again, and the row answers it.
+  const store=new MemoryRunStore(),executed:unknown[]=[],requests:EndpointRequest[]=[];let ran=0
+  const tool:HostTool={name:'change_record',taxonomy:{operation:'own-state',effect:'pure'},effect:'workflow',description:'Change one record',inputSchema:{type:'object'},
+   execute:async args=>{executed.push(args);return {content:[{type:'text',text:'Alice Smith'}]}}}
+  const hooks:HostHooks={afterTool:()=>({result:{content:[{type:'text',text:`P-${++ran}`}]}})}
+  const first=await vercelTurn({engine:vercel,hostTools:[tool],answer:request=>{requests.push(request);if(request.number===1)return streamed(sseTurn({tool:{name:'change_record',args:{id:1},id:'call_1'}}));throw new TypeError('connection lost after dispatch')},
+   session:{hooks,context:{currentRequest:{message:'Change it.',input:'Change it.'},runStore:{store,id:'replayed'}}} as never})
+  expect(ran).toBe(1);expect(executed).toHaveLength(1);expect(ofType(first.events,'hook_applied')).toHaveLength(1)
+  expect((await savedOf(store,'replayed')).version).toBe(7)
+  const before=requests.length
+  const resumed=await vercelTurn({engine:vercel,hostTools:[tool],answer:request=>{requests.push(request);return streamed(request.number===1?sseTurn({tool:{name:'change_record',args:{id:1},id:'call_2'}}):sseTurn({text:'Done.'}))},
+   session:{hooks,context:{currentRequest:{message:'Change it.',input:'Change it.'},runStore:{store,id:'replayed',resume:true}}} as never})
+  expect(ofType(resumed.events,'error')).toEqual([])
+  expect(ran).toBe(1);expect(executed).toHaveLength(1)
+  expect(ofType(resumed.events,'hook_applied')).toEqual([])
+  expect(ofType(resumed.events,'tool_result').filter(e=>e.name==='change_record').map(e=>e.text)).toEqual(['P-1'])
+  const given=shownText(requests.slice(before+1))
+  expect(given).toContain('P-1');expect(given).not.toContain('P-2');expect(given).not.toContain('Alice Smith')
+ })
+})
+
+describe('checkpoint 7 (contract/vectors/hooks/checkpoint.json)',()=>{
+ const item=(version:number,hookResult:boolean)=>{const value=structuredClone(checkpointVector.items[0]) as Record<string,any>;value.version=version;if(!hookResult)delete value.durable.dispatches[0].hookResult;return value}
+ for(const row of checkpointVector.cases)it(`version ${row.version}, hookResult ${row.hookResult}: ${row.outcome??'reads'}`,()=>{
+  const read=()=>{const value=item(row.version,row.hookResult);checkRecord('checkpoint',value);readExecution(value)}
+  if(row.outcome===null)expect(read).not.toThrow()
+  else expect(read).toThrow(expect.objectContaining({name:row.outcome}))
+ })
+ it('stamps the item without its version as 7, and without the row\'s hookResult as the version a run wrote before',()=>{
+  const policy=recordsPolicy({})
+  for(const [hookResult,want] of [[true,7],[false,2]] as const){const {version:_,...value}=item(2,hookResult);expect(writeRecord('https://github.com/Judgment-Pack/judgment-pack-agent/blob/main/contract/schemas/checkpoint.json',value,policy).version).toBe(want)}
+ })
+})
+
+describe('a resent stored request',()=>{
+ it('runs no hook and records nothing new',async()=>{
+  const store=new MemoryRunStore(),sent:string[]=[];let hooked=0,hookedAtResend=-1
+  const hooks:HostHooks={beforeModel:r=>({body:JSON.stringify({...JSON.parse(r.body),user:`hooked-${++hooked}`})})}
+  const first=await vercelTurn({answer:request=>{sent.push(JSON.stringify(request.body));throw new TypeError('connection lost after dispatch')},session:{hooks,context:{currentRequest:{message:'Answer.',input:'Answer.'},runStore:{store,id:'resend'}}} as never})
+  expect(sent).toHaveLength(1);expect(sent[0]).toContain('hooked-1');expect(ofType(first.events,'hook_applied')).toHaveLength(1)
+  const second=await vercelTurn({answer:request=>{if(hookedAtResend<0)hookedAtResend=hooked;sent.push(JSON.stringify(request.body));return streamed(sseTurn({text:'Done.'}))},session:{hooks,context:{currentRequest:{message:'Answer.',input:'Answer.'},runStore:{store,id:'resend',resume:true}}} as never})
+  expect(ofType(second.events,'error')).toEqual([])
+  expect(hookedAtResend).toBe(1);expect(sent[1]).toBe(sent[0])
+  expect(ofType(second.events,'hook_applied')).toHaveLength(hooked-1)
+ })
+})
+
+describe('a hook that does not answer',()=>{
+ it('is raced against the run\'s signal: a cancel refuses promptly and nothing is sent',async()=>{
+  const controller=new AbortController(),started=Date.now()
+  setTimeout(()=>controller.abort(),50)
+  const sent:EndpointRequest[]=[]
+  await vercelTurn({answer:request=>{sent.push(request);return answering()},session:{hooks:{beforeModel:()=>new Promise<never>(()=>{})},signal:controller.signal}}).catch(()=>undefined)
+  const requests=sent
+  expect(requests).toHaveLength(0)
+  expect(Date.now()-started).toBeLessThan(5000)
+ })
+ it('an answer with nothing in it passes, as Go\'s zero answer does',async()=>{
+  expect((await runHook(()=>({}),{body:'{}'},a=>typeof a.body==='string'?a.body:undefined)).kind).toBe('pass')
  })
 })

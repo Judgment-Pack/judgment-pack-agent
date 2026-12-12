@@ -114,7 +114,7 @@ func execute(ctx context.Context, run *adapter.Run, observation *observationStat
 	}
 	rawReasoning := adapter.ReadAdmissionReasoning(run)
 	session := runcontext.Session{
-		Route: run.Route, RouteFacts: run.RouteFacts,
+		Route: run.Route, RouteFacts: run.RouteFacts, Hooks: run.Hooks,
 		Prompt:            run.Prompt,
 		TestPrompt:        run.TestPrompt,
 		HostTools:         append([]runcontext.HostTool{}, run.HostTools...),
@@ -301,6 +301,17 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 			if r.run.HasConnection() {
 				r.sc.Execution.UseConnection(r.run.Connection(role), dispatchRole)
 			}
+			// ADR-0033: the host's hook sees the request as the adapter built it, before any of the adapter's request
+			// shaping, so every safeguard below holds a changed body as it holds the adapter's own: the fallback
+			// conversion, the output ceiling, CheckPhysicalRequest, the durable writer, the usage budget and the request
+			// cap. A recovered request sent again is the stored body, so the hook is not run for it and nothing new is
+			// recorded.
+			if !runcontext.RecoveringDurableRequest(r.sc.Persistence(dispatchRole), "model") {
+				var err error
+				if request.Body, err = r.sc.HookModelRequest(ctx, role, suffix, request.Method, request.Body); err != nil {
+					return nil, err
+				}
+			}
 			if request.Method != http.MethodGet {
 				if r.run.HasConnection() && r.run.Connection(role) != r.run.Member("models."+role+".provider").Value {
 					binding := r.run.Binding(r.run.Connection(role))
@@ -326,11 +337,6 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 				return r.run.OutputCeiling()
 			}())
 			if err != nil {
-				return nil, err
-			}
-			// ADR-0033: the host's hook sees the request as the adapter built it; a change is checked below as the
-			// adapter's own request is, and recorded and replayed as what was sent.
-			if request.Body, err = r.sc.HookModelRequest(ctx, role, suffix, request.Method, request.Body); err != nil {
 				return nil, err
 			}
 			if err = r.sc.CheckPhysicalRequest(request.Body); err != nil {

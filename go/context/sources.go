@@ -1591,6 +1591,31 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 			delegationRefused = err != nil || refusal != nil
 		}
 	}
+	// ADR-0033: the host's approval hook runs outside the gate's lock, so a hook that calls back into the gate does not
+	// wait on it. It is asked where the policy is about to be (the lock's default case), with the policy's answer, which
+	// is asked once; under the lock the decision is then made once, and the hook's refusal refuses it there.
+	policyAnswer, hookDetail, hookAsked := "", "", false
+	if g.approvalHook != nil && !claimPending && closed == "" && !delegationRefused {
+		g.mu.Lock()
+		asks := !checked(g.row(id)) && !(g.book != nil && g.book.Current() != nil && g.book.Current().State == "asked")
+		firstService := entry.Record.Identity != nil && entry.Record.Identity.Kind == "service" && !g.serviceActs[entry.Record.ID+"\x00"+*entry.Record.IdentityDigest]
+		g.mu.Unlock()
+		if asks {
+			policyAnswer, hookAsked = "ask", true
+			if entry.Approval == "none" {
+				policyAnswer = "allow"
+			} else if policy := entry.Declared.Approve; policy != nil {
+				policyAnswer = askPolicy(policy, ApprovalRequest{Name: name, Tool: *entry.Record.Tool, Source: copyRecord(entry.Record), Args: append(json.RawMessage(nil), args...)})
+			}
+			shown := policyAnswer
+			if firstService && shown == "allow" {
+				shown = "ask"
+			}
+			if outcome, _, detail := runHook(ctx, g.approvalHook, HookApproval{Name: name, Tool: *entry.Record.Tool, CallID: callID, Args: append(json.RawMessage(nil), args...), Answer: shown, By: "policy"}, ""); outcome != hookPass {
+				hookDetail = detail
+			}
+		}
+	}
 	g.mu.Lock()
 	defer func() { g.publishLocked(); g.mu.Unlock() }()
 	held := decision{}
@@ -1612,7 +1637,9 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 		g.mark(name, callID, mark{})
 	default:
 		answer := "ask"
-		if entry.Approval == "none" {
+		if hookAsked {
+			answer = policyAnswer
+		} else if entry.Approval == "none" {
 			answer = "allow"
 		} else if policy := entry.Declared.Approve; policy != nil {
 			answer = askPolicy(policy, ApprovalRequest{Name: name, Tool: *entry.Record.Tool, Source: copyRecord(entry.Record), Args: append(json.RawMessage(nil), args...)})
@@ -1629,12 +1656,14 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 		}
 		// ADR-0033: the host's hook sees the policy's answer and may refuse it; whatever else it answers, nothing it
 		// answers is a grant, so a held or refused approval never becomes an allowed one here.
+		// A hook not asked, because the gate's state changed after it looked, refuses: nothing reaches here unseen.
+		if g.approvalHook != nil && !hookAsked {
+			hookDetail = "the call's approval changed before the hook was asked; call it again"
+		}
 		hookRefused := false
-		if g.approvalHook != nil {
-			if outcome, _, detail := runHook(ctx, g.approvalHook, HookApproval{Name: name, Tool: *entry.Record.Tool, CallID: callID, Args: append(json.RawMessage(nil), args...), Answer: answer, By: "policy"}, ""); outcome != hookPass {
-				g.refuse(callID, name, HookRefusalDetail("approval", detail), "host hook refused")
-				answer, hookRefused = "refuse", true
-			}
+		if g.approvalHook != nil && hookDetail != "" {
+			g.refuse(callID, name, HookRefusalDetail("approval", hookDetail), "host hook refused")
+			answer, hookRefused = "refuse", true
 		}
 		// A run with nowhere to write the pause cannot ask: its call is refused.
 		if answer == "ask" && g.book == nil {
@@ -2498,6 +2527,10 @@ func withoutJobDispatch(ctx context.Context) context.Context {
 func withoutReceiptAdmission(ctx context.Context) context.Context {
 	// #229 (M-7): nor a start's dispatch: a nested run on this context is no start itself.
 	ctx = withoutJobDispatch(ctx)
+	// ADR-0033: nor the call's after-tool hook: the hook is this call's, not a nested one's.
+	if afterToolHoldOf(ctx) != nil {
+		ctx = context.WithValue(ctx, afterToolKey{}, (*afterToolHold)(nil))
+	}
 	if receiptAdmissionOf(ctx) == nil {
 		return ctx
 	}

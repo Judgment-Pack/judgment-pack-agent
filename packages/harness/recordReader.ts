@@ -10,7 +10,7 @@ type Graph=Record<string,Shape>
 export type RecordKind='checkpoint'|'event'|'policy'
 export const RECORD_VERSIONS={checkpoint:2,event:1,policy:1} as const
 /** Read maxima are separate from feature-free writer defaults. */
-const READ_VERSIONS={checkpoint:6,event:3,policy:2} as const
+const READ_VERSIONS={checkpoint:7,event:3,policy:2} as const
 const files={checkpoint:'checkpoint.json',event:'run-event.json',policy:'policy.json'} as const
 const object=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v)
 export class UnsupportedRecordVersion extends Error {

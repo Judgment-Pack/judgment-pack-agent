@@ -123,7 +123,7 @@ func Run(ctx context.Context, run *adapter.Run) error {
 	}
 	rawReasoning := adapter.ReadAdmissionReasoning(run)
 	session := runcontext.Session{
-		Route: run.Route, RouteFacts: run.RouteFacts,
+		Route: run.Route, RouteFacts: run.RouteFacts, Hooks: run.Hooks,
 		Prompt:            run.Prompt,
 		TestPrompt:        run.TestPrompt,
 		HostTools:         append([]runcontext.HostTool{}, run.HostTools...),

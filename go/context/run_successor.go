@@ -343,10 +343,11 @@ func predecessorDeadlined(ctx context.Context, store RunStore, run string) (bool
 }
 
 // successorVersion is the version of the members the successor carries: a principal keeps checkpoint 4; a kept
-// approval text is not carried, so 5 is read as 3 and 6 as 4; 1 is written as the current 2.
+// approval text is not carried, so 5 is read as 3 and 6 as 4; nor is a durable row, so 7 (ADR-0033) is read as 3; 1 is
+// written as the current 2.
 func successorVersion(version int64) int64 {
 	switch version {
-	case 3, 5:
+	case 3, 5, 7:
 		return 3
 	case 4, 6:
 		return 4

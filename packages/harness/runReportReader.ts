@@ -186,11 +186,11 @@ function semantic(v:RunReportFacts):boolean{
 }
 /** Read untrusted report data or UTF-8 JSON bytes/text. Returns detached facts only, never resume authority.
  * Already-rounded object numbers cannot reveal the caller's original numeric spelling. */
-/** Report 3's own rule: it reports a checkpoint of version 4 to 6, with a principal exactly where that version holds one (ADR-0029, #275). */
+/** Report 3's own rule: it reports a checkpoint of version 4 to 7, with a principal exactly where that version holds one (ADR-0029, #275, ADR-0033). */
 function validReportThree(held:Record<string,unknown>):boolean{
  const version=held.checkpointVersion
- if(version!==4&&version!==5&&version!==6)return false
- return version===5?held.principal===undefined:validPrincipalRecord(held.principal)
+ if(version!==4&&version!==5&&version!==6&&version!==7)return false
+ return version===5||version===7?held.principal===undefined:validPrincipalRecord(held.principal)
 }
 export function readRunReport(input:unknown):RetainedRunReport{
  try{
