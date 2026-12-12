@@ -671,14 +671,15 @@ func (c *coordinator) parentEmit(event contract.RunEvent) {
 		return
 	case event.Error != nil:
 		c.emitMu.Lock()
-		stopped := c.limitStopped
+		// A time-limit stop (#304) is the run's one error, said by the coordinator once the run has ended: what the
+		// stopped parent says of its own end (a cancelled request, the same time limit again) is not said as well.
+		// Any other failure is the parent's own and is said, so a real cause is never hidden behind the stop.
+		stopped := c.limitStopped && event.Error.Failure != nil && (event.Error.Failure.Code == "cancelled" || event.Error.Failure.Code == "timeout")
 		if !stopped {
 			c.parentFailed = true
 		}
 		c.emitMu.Unlock()
 		if stopped {
-			// A time-limit stop (#304) is the run's one error, said by the coordinator once the run has ended: what the
-			// stopped parent says of its own end (a cancelled request, the same time limit again) is not said as well.
 			return
 		}
 	case event.ExecutionCheckpoint != nil:
