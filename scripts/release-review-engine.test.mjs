@@ -105,37 +105,35 @@ test('an unfinished provider exchange is no review',async()=>{
 })
 
 test('the command writes the report and the next baseline, exits by the threshold, and refuses to overwrite',async()=>{
- const dir=mkdtempSync(join(tmpdir(),'release-review-')),saved=process.env.QUALITY_TEST_KEY
- process.env.QUALITY_TEST_KEY=key
+ const dir=mkdtempSync(join(tmpdir(),'release-review-')),env={[config().credentialEnv]:key}
  const inspect=(_root,commit)=>commit===candidateSource.commit?candidateSource:priorSource
  const files=name=>join(dir,name),write=(name,value)=>{writeFileSync(files(name),JSON.stringify(value));return files(name)}
  try{
   const c=config({changeThreshold:0.25}),configPath=write('config.json',c),slicePath_=slicePath.pathname
   // The previous release is recorded once, by the same command.
   const priorOut=files('baseline.json')
-  assert.equal(await main(['record',configPath,slicePath_,root,priorOut],{inspect,fetchImpl:scriptedFetch(c,turns()).fetchImpl}),0)
+  assert.equal(await main(['record',configPath,slicePath_,root,priorOut],{inspect,env,fetchImpl:scriptedFetch(c,turns()).fetchImpl}),0)
   validateBaseline(JSON.parse(readFileSync(priorOut)))
-  assert.equal(await main(['record',configPath,slicePath_,root,priorOut],{inspect,fetchImpl:scriptedFetch(c,turns()).fetchImpl}).catch(()=>1),1,'an existing output is never overwritten')
+  assert.equal(await main(['record',configPath,slicePath_,root,priorOut],{inspect,env,fetchImpl:scriptedFetch(c,turns()).fetchImpl}).catch(()=>1),1,'an existing output is never overwritten')
   // Unchanged: exit 0 and a baseline for the next release.
   const quiet=scriptedFetch(c,turns())
-  assert.equal(await main(['run',configPath,slicePath_,root,priorOut,files('report-0.json'),files('next-0.json')],{inspect,fetchImpl:quiet.fetchImpl}),0)
+  assert.equal(await main(['run',configPath,slicePath_,root,priorOut,files('report-0.json'),files('next-0.json')],{inspect,env,fetchImpl:quiet.fetchImpl}),0)
   assert.equal(quiet.sent(),3)
   const clean=JSON.parse(readFileSync(files('report-0.json')));assert.equal(validateReviewReport(c,clean).status,'within-threshold')
   validateBaseline(JSON.parse(readFileSync(files('next-0.json'))))
   // Changed over the threshold: exit 2, and `validate` reads the same report the same way.
-  assert.equal(await main(['run',configPath,slicePath_,root,priorOut,files('report-1.json'),files('next-1.json')],{inspect,fetchImpl:scriptedFetch(c,turns('Public policy explanation.','The recorded schema was changed.')).fetchImpl}),2)
+  assert.equal(await main(['run',configPath,slicePath_,root,priorOut,files('report-1.json'),files('next-1.json')],{inspect,env,fetchImpl:scriptedFetch(c,turns('Public policy explanation.','The recorded schema was changed.')).fetchImpl}),2)
   assert.equal(await main(['validate',configPath,files('report-1.json')]),2)
   assert.equal(await main(['validate',configPath,files('report-0.json')]),0)
   // A flag sets the threshold: the same report is within a threshold of 0.5. It is another configuration, so the digest no longer matches.
   await assert.rejects(main(['validate',configPath,files('report-1.json'),'--threshold','0.5']))
   // The refused runs leave no second copy and no partial output behind.
-  await assert.rejects(main(['run',configPath,slicePath_,root,priorOut,files('report-0.json'),files('next-2.json')],{inspect,fetchImpl:scriptedFetch(c,turns()).fetchImpl}),/new/)
+  await assert.rejects(main(['run',configPath,slicePath_,root,priorOut,files('report-0.json'),files('next-2.json')],{inspect,env,fetchImpl:scriptedFetch(c,turns()).fetchImpl}),/new/)
   assert.equal(existsSync(files('next-2.json')),false)
   const missing=write('no-model.json',{...c,model:undefined})
-  await assert.rejects(main(['run',missing,slicePath_,root,priorOut,files('report-3.json'),files('next-3.json')],{inspect,fetchImpl:async()=>assert.fail('the provider must not be called')}),/model must be stated/)
+  await assert.rejects(main(['run',missing,slicePath_,root,priorOut,files('report-3.json'),files('next-3.json')],{inspect,env,fetchImpl:async()=>assert.fail('the provider must not be called')}),/model must be stated/)
   assert.equal(existsSync(files('report-3.json')),false)
  }finally{
-  if(saved===undefined)delete process.env.QUALITY_TEST_KEY;else process.env.QUALITY_TEST_KEY=saved
   rmSync(dir,{recursive:true,force:true})
  }
 })

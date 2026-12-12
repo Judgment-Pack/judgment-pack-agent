@@ -152,7 +152,7 @@ function parseArgs(args){
 const progress=wire=>{const s=wire.summary();return {calls:s.calls,absentCalls:s.absentCalls,uncertain:s.uncertain,reportedTokens:wire.rows.some(row=>!row.absent)?s.totalTokens:null}}
 const summary=r=>`release review: ${r.status}; ${r.changed}/${r.rows.length} changed; ${r.usage.total===null?'usage absent':`${r.usage.total} tokens reported`}${r.usage.absentCalls?` (${r.usage.absentCalls} calls without usage)`:''}`
 /** `inspect` and `fetchImpl` are the two seams a test replaces: the checkout's identity and the provider's answers. */
-export async function main(args,{inspect=inspectRelease,fetchImpl}={}){
+export async function main(args,{inspect=inspectRelease,fetchImpl,env=process.env}={}){
  const {positional,flags}=parseArgs(args),[command,configPath,...rest]=positional
  if(command==='validate'){
   if(rest.length!==1)fail('usage: validate CONFIG REPORT')
@@ -162,7 +162,7 @@ export async function main(args,{inspect=inspectRelease,fetchImpl}={}){
  if(command!=='run'&&command!=='record')fail('usage: run|record|validate')
  if(rest.length!==(command==='run'?5:3))fail(command==='run'?'usage: run CONFIG SLICE CANDIDATE_CHECKOUT BASELINE REPORT NEXT_BASELINE':'usage: record CONFIG SLICE CHECKOUT OUT')
  const c=validateReviewConfig(withThreshold(read(configPath),flags.threshold))
- const [slicePath,root,...files]=rest.map(p=>resolve(p)),key=process.env[c.credentialEnv]
+ const [slicePath,root,...files]=rest.map(p=>resolve(p)),key=env[c.credentialEnv]
  if(!key||key.length<8)fail('configured provider credential is absent')
  const source=command==='run'?inspect(root,c.candidateCommit):inspect(root,c.priorCommit,c.priorRef)
  const slice=loadSlice(root,slicePath,c.sliceSha256),sliceSha256=c.sliceSha256
