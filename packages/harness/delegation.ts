@@ -770,6 +770,8 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
         else if(event.type==='execution_checkpoint')shared.context?.execution.mergeChildUsage(event.checkpoint.id,event.checkpoint.usage??{rows:[]},shared.context.delegatedRole(profile.id))
         else if(event.type==='output_guarded'){shared.context?.output.adopt(event.pattern);await deliver(event)}
         else if(event.type==='guardrail'&&event.reason==='output refused')await deliver(event)
+        // ADR-0033: a child runs under the parent's hooks, so what they changed or refused in it is the parent's record too.
+        else if(event.type==='hook_applied'||event.type==='guardrail'&&event.reason==='host hook refused')await deliver(event)
         else if(event.type==='message'){run.text+=(run.text?'\n\n':'')+event.text;run.progress=''}
         // agent#16: the child's prose so far, under its task, through the event chat's answer uses.
         else if(event.type==='message_progress'){run.progress=event.text;run.streamed=event.text;await deliver({type:'message_progress',text:event.text,taskId:task.id})}

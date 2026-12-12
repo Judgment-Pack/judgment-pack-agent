@@ -37,6 +37,16 @@ refused as unreadable.
 **A change to a tool call that needs approval is refused**, so an approval stays bound to the call
 the person was shown.
 
+**So is a change to a write the durable writer records** (a host tool's call that is not a read,
+under a run store), with "a hook may not change a write the run records", before anything is
+claimed. The writer knows a write by its arguments: a repeat, or the same call made again on a resume
+after a crash or an approval pause, is answered from its row and never run twice. Its row holds the
+arguments that ran, and a hook that adds a value of its own to each call (a nonce, a trace id, a
+time) would give the resumed call arguments no row holds, so the write would run again; nothing on
+the row names the arguments the model proposed, and holding them there would put a digest of the
+original in the record. A hook may still refuse such a write, or pass it, or answer with the same
+arguments. A read, which a resume runs again, and a write with no run store keep the change.
+
 **A replaced tool result keeps its receipt.** A gateway receipt is verified on the host's original
 result, and `tool_result.source.receipt` carries it as verified for that original. The replacement
 then passes the record guard (#343) as any result does, so a secret-shaped replacement is redacted or
@@ -60,7 +70,8 @@ refuses the call with "the hook failed" or "the hook answered with nothing a hoo
 answer"; it never passes silently and never crashes the run. Its error text is not recorded.
 
 **Records.** A change is `hook_applied` (`point`, `action: changed`, `digest`, and for a tool,
-`tool` and `callId`). A refusal is a `guardrail` with reason `host hook refused`; the output
+`tool` and `callId`, held by the guardrail's rule of ADR-0031, 1 to 256 UTF-16 code units, so the
+two records of one call join). A refusal is a `guardrail` with reason `host hook refused`; the output
 guard's refusal of what a hook added is `output_guarded` with `where: model request`. Each is
 stamped event version 3, the version of members added after event 1 (ADR-0029, ADR-0031). A
 reader older than this change refuses it: by version where it knows only event 1, and otherwise by
@@ -97,7 +108,11 @@ host's declared tools, not the package's own tools.
 - An approved call's continuation does not run the before-tool hook again: the approval holds the
   arguments as they were when it was asked, after any change. The after-tool hook runs on its
   result, and the approval hook sees the person's allow.
-- A resumed call the writer has not yet claimed runs the before-tool hook again.
+- A resumed call runs the before-tool hook again. A write the writer records was not changed by it
+  (a change to one is refused), so the call reaches its row with the arguments the row holds and is
+  answered from it, never run again; a read runs again, and its hook's change with it.
+- A delegated child runs under the parent's hooks, and its `hook_applied` events and `host hook
+  refused` guardrails reach the parent's events, in the order the child made them.
 
 ## Consequences
 A host can shape what the model reads without leaving the package's checks. The digest says that

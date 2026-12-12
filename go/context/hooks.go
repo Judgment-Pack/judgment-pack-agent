@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter/wire"
@@ -171,6 +172,38 @@ func HookDigest(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// HookNumberOutOfRange is why a call holding a number out of the float64 range is refused before a before-tool hook.
+const HookNumberOutOfRange = "the call holds a number out of range"
+
+// holdsNonFinite is whether raw JSON holds a number that reads as an infinity.
+func holdsNonFinite(raw []byte) bool {
+	value, err := ParseJSON(raw)
+	if err != nil {
+		return false
+	}
+	var walk func(*Value) bool
+	walk = func(v *Value) bool {
+		switch v.kind {
+		case KindNumber:
+			return math.IsInf(v.n, 0) || math.IsNaN(v.n)
+		case KindArray:
+			for _, item := range v.a {
+				if walk(item) {
+					return true
+				}
+			}
+		case KindObject:
+			for _, m := range v.o {
+				if walk(m.val) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(value)
+}
+
 func hookCanonical(raw []byte) ([]byte, bool) {
 	value, err := ParseJSON(raw)
 	if err != nil {
@@ -247,7 +280,8 @@ func (c *SessionContext) hookApplied(point, digest, tool, callID string) {
 	if tool != "" {
 		notice.Tool = &tool
 	}
-	if callID != "" && len(callID) <= 256 {
+	// The guardrail's rule (ADR-0031): an id of 1 to 256 UTF-16 code units, so the two records of one call join.
+	if callID != "" && U16Length(callID) <= 256 {
 		notice.CallID = &callID
 	}
 	c.notices = append(c.notices, contract.RunEvent{HookApplied: notice})
@@ -317,11 +351,24 @@ func (c *SessionContext) HookModelAnswer(ctx context.Context, role string, respo
 	return response, nil
 }
 
+// HookRecordedWriteRefusal is why a before-tool hook's change to a write the durable writer records is refused (ADR-0033).
+const HookRecordedWriteRefusal = "a hook may not change a write the run records"
+
 // hookToolCall runs the host's before-tool hook on a call of a host tool, after the output guard and before the source
 // gate: a refusal refuses the call, and a change is the call the gate then holds. A call the person's approval binds is
-// the call as the model proposed it, so a hook may refuse it but never change it.
-func (c *SessionContext) hookToolCall(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+// the call as the model proposed it, so a hook may refuse it but never change it. So is a write the durable writer
+// records (recorded): a resume answers that write from its row by the arguments the model proposed, which a hook that
+// changes them each time would never match, so the write would run again. Its change is refused before anything is
+// claimed.
+func (c *SessionContext) hookToolCall(ctx context.Context, name string, args json.RawMessage, recorded bool) (json.RawMessage, error) {
 	callID := CallIDOf(ctx)
+	if holdsNonFinite(args) {
+		// A number out of range would reach the tool as null once a hook's change is written back (#461): refused
+		// before the hook sees it, as the TypeScript package refuses it.
+		detail := HookRefusalDetail("tool call", HookNumberOutOfRange)
+		c.hookRefused(name, detail, callID)
+		return nil, failure.Authored("permission", detail, "tool")
+	}
 	outcome, answer, detail := runHook(ctx, c.hooks().BeforeTool, HookToolCall{Name: name, CallID: callID, Args: bytes.Clone(args)}, "args")
 	if outcome == hookPass {
 		return args, nil
@@ -345,6 +392,11 @@ func (c *SessionContext) hookToolCall(ctx context.Context, name string, args jso
 	}
 	if c.Sources != nil && c.Sources.NeedsApproval(name) {
 		detail = HookRefusalDetail("tool call", "a hook may not change a call that needs the person’s approval")
+		c.hookRefused(name, detail, callID)
+		return nil, failure.Authored("permission", detail, "tool")
+	}
+	if recorded {
+		detail = HookRefusalDetail("tool call", HookRecordedWriteRefusal)
 		c.hookRefused(name, detail, callID)
 		return nil, failure.Authored("permission", detail, "tool")
 	}

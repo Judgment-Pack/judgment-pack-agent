@@ -47,6 +47,8 @@ const bounded=(text:string)=>{const cut=[...text].slice(0,REASON_BYTES).join('')
 export const hookRefusalDetail=(point:string,reason:string)=>`The host's hook refused the ${point}: ${bounded(reason)}. Nothing refused was sent or run.`
 export const HOOK_FAILED='the hook failed'
 export const HOOK_ANSWER_UNREADABLE='the hook answered with nothing a hook at this point may answer'
+/** Why a before-tool hook's change to a write the durable writer records is refused (ADR-0033), as Go's HookRecordedWriteRefusal. */
+export const HOOK_RECORDED_WRITE_REFUSAL='a hook may not change a write the run records'
 export const HOOK_STOPPED='the run stopped before the hook answered'
 
 /**
