@@ -1830,6 +1830,7 @@
           "maxLength": 256
         },
         "callId": {
+          "description": "The id of the call a tool point changed, the same id its tool_call or tool_result carries, held by the guardrail's rule (ADR-0031): 1 to 256 UTF-16 code units, within the 256 characters maxLength counts, so a host hook refused guardrail of the same call names the same id. A call with a longer id has no callId here.",
           "type": "string",
           "minLength": 1,
           "maxLength": 256

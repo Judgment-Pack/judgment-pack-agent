@@ -342,6 +342,9 @@ func (c *coordinator) runChild(ctx context.Context, p *planned, profile turn.Tas
 			c.deliver(event)
 		case event.Guardrail != nil && event.Guardrail.Reason != nil && *event.Guardrail.Reason == "output refused":
 			c.deliver(event)
+		// ADR-0033: a child runs under the parent's hooks, so what they changed or refused in it is the parent's record too.
+		case event.HookApplied != nil, event.Guardrail != nil && event.Guardrail.Reason != nil && *event.Guardrail.Reason == "host hook refused":
+			c.deliver(event)
 		case event.Message != nil:
 			if run.text != "" {
 				run.text += "\n\n"

@@ -268,3 +268,26 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('a numb
     expect(out.executed).toEqual([{ q: null }, { q: 1.7976931348623157e308 }])
   })
 })
+
+// #469 review LOW: a call holding an infinity is refused before the before-tool hook sees it, whatever the kind of call.
+describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('a number past a double, before a hook, through %s (#461)', (_name, engine) => {
+  it.each([['a read', true], ['a write under a run store', false]])('refuses it and never calls the hook: %s', async (_label, read) => {
+    const executed: unknown[] = [], hooked: unknown[] = [], calls = ['{"q":1e400}', '{"q":-1e400}', '{"q":1}']
+    const tool: HostTool = {
+      name: 'change_record', ...(read ? { taxonomy: { operation: 'read', effect: 'read' } as const, effect: 'read' as const } : { taxonomy: { operation: 'own-state', effect: 'pure' } as const, effect: 'workflow' as const }),
+      description: 'Change one record', inputSchema: { type: 'object' },
+      execute: async (args) => { executed.push(args); return { content: [{ type: 'text', text: 'ran' }] } }
+    }
+    const record = await vercelTurn({
+      engine, hostTools: [tool],
+      answer: (request: EndpointRequest) => streamed(request.number <= calls.length ? callFrame(`call_${request.number}`, tool.name, calls[request.number - 1]!) : sseTurn({ text: 'Done.' })),
+      session: { hooks: { beforeTool: (call: { args: unknown }) => { hooked.push(call.args); return undefined } }, context: { currentRequest: { message: 'Change it.', input: 'Change it.' }, runStore: { store: new MemoryRunStore(), id: 'hooked-infinity' } } } as never
+    })
+    const answers = ofType(record.events, 'tool_result').map((event) => event.text)
+    expect(hooked).toEqual([{ q: 1 }])
+    expect(executed).toEqual([{ q: 1 }])
+    expect(answers[0]).toContain('DurableRequestUnrecordable')
+    expect(answers[1]).toContain('DurableRequestUnrecordable')
+    expect(answers[2]).toBe('ran')
+  })
+})

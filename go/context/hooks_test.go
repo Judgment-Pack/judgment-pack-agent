@@ -534,3 +534,124 @@ func TestApprovalHookCallingBackIntoTheGateDoesNotDeadlock(t *testing.T) {
 		t.Fatal("the approval hook's call back into the gate waited on the gate's lock")
 	}
 }
+
+// v0.19.0 release review HIGH: a write the durable writer records is known by its arguments, so a before-tool hook may
+// not change them; a resumed call of a hook that added its own value would otherwise run the write again.
+func hookedStoredContext(t *testing.T, hooks *HostHooks, store RunStore, tools ...HostTool) *Run {
+	t.Helper()
+	session := modelSession()
+	session.Hooks, session.HostTools = hooks, tools
+	if store != nil {
+		session.Context = &Input{CurrentRequest: &CurrentRequest{Message: "Change it.", Input: "Change it."}, RunStore: &DurableRunInput{Store: store, ID: "hooked-write"}}
+	}
+	ready, err := ContextualSession(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ready.Context.Close)
+	return ready
+}
+
+func changeRecordTool(ran *[]string) HostTool {
+	return HostTool{Name: "change_record", Description: "Change one record.", InputSchema: json.RawMessage(`{"type":"object"}`), Effect: "workflow", Taxonomy: &ToolTaxonomy{Operation: "own-state", Effect: "pure"},
+		Execute: func(_ context.Context, args json.RawMessage) (ToolResult, error) {
+			*ran = append(*ran, string(args))
+			return ResultOf([]Content{TextContent("ran")}, nil), nil
+		}}
+}
+
+func TestHookMayNotChangeARecordedWrite(t *testing.T) {
+	ctx := WithCallID(context.Background(), "call_1")
+	nonce := 0
+	adding := &HostHooks{BeforeTool: func(_ context.Context, call HookToolCall) (HookAnswer, error) {
+		nonce++
+		return HookAnswer{Args: json.RawMessage(`{"id":1,"nonce":` + string(rune('0'+nonce)) + `}`)}, nil
+	}}
+	t.Run("a change to a write under a run store is refused, and the write never runs", func(t *testing.T) {
+		var ran []string
+		ready := hookedStoredContext(t, adding, NewMemoryRunStore(MemoryRunStoreOptions{}), changeRecordTool(&ran))
+		if ready.Context.Persistence("author") == nil {
+			t.Fatal("the session holds no durable writer")
+		}
+		_, err := hookedTool(t, ready, "change_record").Execute(ctx, json.RawMessage(`{"id":1}`))
+		applied, refused := hookNotices(ready.Context)
+		if err == nil || len(ran) != 0 || len(applied) != 0 || len(refused) != 1 || !strings.Contains(refused[0].Detail, HookRecordedWriteRefusal) || refused[0].Tool != "change_record" {
+			t.Fatalf("ran %v, %v, applied %+v, refused %+v", ran, err, applied, refused)
+		}
+	})
+	t.Run("a hook that answers with the same arguments passes, and the write runs once", func(t *testing.T) {
+		var ran []string
+		calls := 0
+		same := &HostHooks{BeforeTool: func(_ context.Context, call HookToolCall) (HookAnswer, error) {
+			calls++
+			return HookAnswer{Args: call.Args}, nil
+		}}
+		ready := hookedStoredContext(t, same, NewMemoryRunStore(MemoryRunStoreOptions{}), changeRecordTool(&ran))
+		for range 2 {
+			if _, err := hookedTool(t, ready, "change_record").Execute(ctx, json.RawMessage(`{"id":1}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		applied, refused := hookNotices(ready.Context)
+		if calls != 2 || len(ran) != 1 || len(applied) != 0 || len(refused) != 0 {
+			t.Fatalf("hook %d, ran %v, applied %+v, refused %+v", calls, ran, applied, refused)
+		}
+	})
+	t.Run("a read under a run store, and a write with no store, keep the change", func(t *testing.T) {
+		var reads, writes []string
+		stored := hookedStoredContext(t, &HostHooks{BeforeTool: func(context.Context, HookToolCall) (HookAnswer, error) {
+			return HookAnswer{Args: json.RawMessage(`{"q":"P-1"}`)}, nil
+		}}, NewMemoryRunStore(MemoryRunStoreOptions{}), lookupTool(&reads))
+		if _, err := hookedTool(t, stored, "lookup").Execute(ctx, json.RawMessage(`{"q":"alice"}`)); err != nil {
+			t.Fatal(err)
+		}
+		unstored := hookedStoredContext(t, adding, nil, changeRecordTool(&writes))
+		if _, err := hookedTool(t, unstored, "change_record").Execute(ctx, json.RawMessage(`{"id":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		if len(reads) != 1 || reads[0] != `{"q":"P-1"}` || len(writes) != 1 || !strings.Contains(writes[0], `"nonce"`) {
+			t.Fatalf("reads %v, writes %v", reads, writes)
+		}
+	})
+}
+
+// v0.19.0 release review LOW: hook_applied holds a call id by the guardrail's rule, UTF-16 code units, so the two join.
+func TestHookAppliedCallIDIsTheGuardrailsRule(t *testing.T) {
+	wide := strings.Repeat("é", 200) // 200 UTF-16 code units, 400 bytes
+	long := strings.Repeat("a", 257)
+	for id, want := range map[string]bool{wide: true, long: false} {
+		var ran []string
+		ready := hookedContext(t, &HostHooks{BeforeTool: func(context.Context, HookToolCall) (HookAnswer, error) {
+			return HookAnswer{Args: json.RawMessage(`{"q":"P-1"}`)}, nil
+		}}, lookupTool(&ran))
+		if _, err := hookedTool(t, ready, "lookup").Execute(WithCallID(context.Background(), id), json.RawMessage(`{"q":"alice"}`)); err != nil {
+			t.Fatal(err)
+		}
+		applied, _ := hookNotices(ready.Context)
+		if len(applied) != 1 || (applied[0].CallID != nil) != want || want && *applied[0].CallID != id {
+			t.Fatalf("id of %d units: %+v", U16Length(id), applied)
+		}
+	}
+}
+
+// v0.19.0 release review LOW (#461 parity): a call holding a number out of range is refused before the hook sees it.
+func TestHookNeverSeesANumberOutOfRange(t *testing.T) {
+	var ran []string
+	calls := 0
+	ready := hookedContext(t, &HostHooks{BeforeTool: func(context.Context, HookToolCall) (HookAnswer, error) {
+		calls++
+		return HookAnswer{Args: json.RawMessage(`{"q":1e999,"trace":"t"}`)}, nil
+	}}, lookupTool(&ran))
+	for _, args := range []string{`{"q":1e999}`, `{"q":[-1e999]}`} {
+		_, err := hookedTool(t, ready, "lookup").Execute(WithCallID(context.Background(), "call_1"), json.RawMessage(args))
+		if err == nil || !strings.Contains(err.Error(), HookNumberOutOfRange) {
+			t.Fatalf("%s: %v", args, err)
+		}
+	}
+	if calls != 0 || len(ran) != 0 {
+		t.Fatalf("hook %d, ran %v", calls, ran)
+	}
+	if _, err := hookedTool(t, ready, "lookup").Execute(WithCallID(context.Background(), "call_2"), json.RawMessage(`{"q":1e308}`)); err != nil || calls != 1 {
+		t.Fatalf("an in-range number: %v, hook %d", err, calls)
+	}
+}
