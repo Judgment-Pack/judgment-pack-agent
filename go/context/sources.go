@@ -589,7 +589,15 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 		// #377: the digest is taken once, here, from a copy; the approved list digest covers it.
 		descriptorDigest := ""
 		if !snapshotMode && tool.Source.Descriptor != nil {
-			descriptorDigest, _ = ToolDescriptorDigest(tool.Source.Descriptor, tool.Name)
+			digest, err := ToolDescriptorDigest(append([]byte(nil), tool.Source.Descriptor...), tool.Name)
+			if err != nil {
+				name := tool.Name
+				if U16Length(name) > 64 {
+					name = U16Slice(name, 0, 64)
+				}
+				return nil, failure.Authored("configuration", "The host tool "+QuoteJSON(name)+" has a source declaration this package cannot read: its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names. Nothing was sent.", "context")
+			}
+			descriptorDigest = digest
 		}
 		bySource[record.ID] = append(bySource[record.ID], ListedTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, Taxonomy: tool.Taxonomy, DescriptorDigest: descriptorDigest})
 		declared = append(declared, held{tool: tool, wire: WireName(record.ID, tool.Name), descriptorDigest: descriptorDigest})

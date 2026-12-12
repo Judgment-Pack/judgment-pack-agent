@@ -385,7 +385,8 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
     const original = { ...given }
     const taxonomyError = hostTaxonomyProblem(original)
     if (taxonomyError) throw authoredFailure('configuration', `Tool taxonomy refused: ${taxonomyError}. Nothing was sent.`, 'context')
-    let tool = {...original, taxonomy: structuredClone(original.taxonomy!), annotations: taxonomyAnnotations(original.taxonomy!.effect)}
+    // The source too is read once (#377 review): a getter cannot pass declarationProblem and then hand other bytes to the digest.
+    let tool = {...original, ...(original.source === undefined || original.source === null || typeof original.source !== 'object' ? {} : { source: { ...original.source } }), taxonomy: structuredClone(original.taxonomy!), annotations: taxonomyAnnotations(original.taxonomy!.effect)}
     if (tool.source === undefined) { if(taxonomyFits(tool.taxonomy!,tool.taxonomyLimit)) prepared.push(tool); else withheld.push({tool:'taxonomy',detail:'The host taxonomy limit withholds this tool.'}); continue }
     if (credentialLabel(tool.source?.identity?.label)) {
       withheld.push({ tool: 'source', detail: 'A source identity label carries a credential; its declaration was withheld before publication.' })
