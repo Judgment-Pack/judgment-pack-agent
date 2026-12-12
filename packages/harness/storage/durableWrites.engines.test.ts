@@ -21,7 +21,7 @@ import type { HostTool } from '../engine'
 const callFrame = (id: string, name: string, text: string) =>
   sseTurn({ tool: { name, args: { placeholder: true }, id } }).replace(JSON.stringify(JSON.stringify({ placeholder: true })), JSON.stringify(text))
 
-async function run(engine: typeof vercel, calls: readonly string[], read = false) {
+async function run(engine: typeof vercel, calls: readonly string[], read = false, stored = true) {
   const executed: unknown[] = []
   const tool: HostTool = {
     name: 'change_record', ...(read ? { taxonomy: { operation: 'read', effect: 'read' } as const, effect: 'read' as const } : { taxonomy: { operation: 'own-state', effect: 'pure' } as const, effect: 'workflow' as const }),
@@ -32,7 +32,7 @@ async function run(engine: typeof vercel, calls: readonly string[], read = false
     engine,
     hostTools: [tool],
     answer: (request: EndpointRequest) => streamed(request.number <= calls.length ? callFrame(`call_${request.number}`, tool.name, calls[request.number - 1]!) : sseTurn({ text: 'Done.' })),
-    session: { context: { currentRequest: { message: 'Change it.', input: 'Change it.' }, runStore: { store: new MemoryRunStore(), id: 'durable-writes' } } }
+    session: { context: { currentRequest: { message: 'Change it.', input: 'Change it.' }, ...(stored ? { runStore: { store: new MemoryRunStore(), id: 'durable-writes' } } : {}) } }
   })
   return { executed, answers: ofType(record.events, 'tool_result').map((event) => event.text), errors: ofType(record.events, 'error') }
 }
@@ -245,5 +245,26 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('host w
   it('still runs two different writes', async () => {
     const out = await run(engine, ['{"id":7}', '{"id":8}'])
     expect(out.answers).toEqual(['ran 1', 'ran 2'])
+  })
+})
+
+// #461: a read, or a write with no store, never reaches the writer, so the canonical form of the parsed arguments wrote an infinity as null.
+describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('a number past a double, with no record to refuse it, through %s (#461)', (_name, engine) => {
+  it.each([
+    ['a read', true],
+    ['a write with no store', false]
+  ])('refuses 1e400 and -1e400 and never runs the tool: %s', async (_label, read) => {
+    const out = await run(engine, ['{"q":1e400}', '{"q":-1e400}', '{"a":[{"b":1e999}]}', '{"q":1}'], read, false)
+    expect(out.executed).toEqual([{ q: 1 }])
+    expect(out.answers[0]).toContain('DurableRequestUnrecordable')
+    expect(out.answers[1]).toContain('DurableRequestUnrecordable')
+    expect(out.answers[2]).toContain('DurableRequestUnrecordable')
+    expect(out.answers[3]).toBe('ran 1')
+    expect(out.errors).toEqual([])
+  })
+
+  it('still runs a null the model wrote, and the largest double', async () => {
+    const out = await run(engine, ['{"q":null}', '{"q":1.7976931348623157e308}'], true, false)
+    expect(out.executed).toEqual([{ q: null }, { q: 1.7976931348623157e308 }])
   })
 })
