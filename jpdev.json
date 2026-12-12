@@ -126,7 +126,10 @@
         "quality/**",
         "scripts/release-quality.mjs",
         "scripts/release-quality.test.mjs",
-        "scripts/release-quality-engine.test.mjs"
+        "scripts/release-quality-engine.test.mjs",
+        "scripts/release-review.mjs",
+        "scripts/release-review.test.mjs",
+        "scripts/release-review-engine.test.mjs"
       ],
       "checks": [
         "local-paths",

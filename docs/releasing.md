@@ -368,6 +368,12 @@ Attach its validated candidate-versus-previous-release report and any threshold 
 to release review, and state actual model, tokens and rate-derived USD cost in release notes.
 The separate ADR-0022 offline replay and fixture tests do not meet this live prerequisite.
 
+From v0.19.0 the review has a step for this: `scripts/release-review.mjs` replays the fixed slice on
+the candidate and compares its answers with the previous release's recorded outcomes, then lists the
+changed answers for a decision above the maintainer's threshold ([how to run it, its cost and its
+report](release-quality.md#the-release-review-step-169-from-v0190)). Its live run needs a model, an
+effort and a budget the maintainer names; v0.19.0 did not run it live.
+
 ## Upgrade-guide coverage
 
 The existing Python CI step validates every tracked release-notes version and
