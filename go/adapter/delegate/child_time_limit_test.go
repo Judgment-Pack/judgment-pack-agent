@@ -95,6 +95,9 @@ type limitRun struct {
 	child     int
 	spends    func(call int) bool
 	interrupt func() // called by the parent's first request: the host interrupts the run there
+	// unhurried is a provider that does not notice its request was cancelled: the limit is spent while the request is in
+	// flight, but no request is cut short, so it is spent between requests as far as the run can tell.
+	unhurried bool
 	events    []contract.RunEvent
 	bodies    []string
 	subject   *adapter.Run
@@ -143,7 +146,9 @@ func (l *limitRun) start(resume bool) *adapter.Run {
 				l.clock.Advance(childLimit)
 				select {
 				case <-ctx.Done():
-					return nil, ctx.Err()
+					if !l.unhurried {
+						return nil, ctx.Err()
+					}
 				default:
 				}
 			}
@@ -275,7 +280,7 @@ func TestChildTimeLimitRunStopsWithOneTimeLimitError(t *testing.T) {
 	l.run(false)
 	errs := l.errors()
 	if len(errs) != 1 || errs[0].Error.Failure == nil || errs[0].Error.Failure.Code != "timeout" || !strings.Contains(errs[0].Error.Message, "time limit") {
-		t.Fatalf("a stop is exactly one error with a time-limit reason: %+v", errs)
+		t.Fatalf("a stop is exactly one error with a time-limit reason: %s", task183JSON(errs))
 	}
 	noPersonsStop(t, l.events)
 	if last := l.events[len(l.events)-1]; last.End == nil {
@@ -283,6 +288,31 @@ func TestChildTimeLimitRunStopsWithOneTimeLimitError(t *testing.T) {
 	}
 	if parent, child := l.counts(); parent != 2 || child != 1 {
 		t.Fatalf("parent=%d child=%d: the run went on after the stop", parent, child)
+	}
+	if status := l.status(); status != "running" {
+		t.Fatalf("a time-limit stop is not a person's stop; the head is %s", status)
+	}
+}
+
+// Under run-stops the run stops however the limit was reached (ADR-0032): a limit spent with no request cut short, here a
+// request that ran to its end past the limit, stops the run with the one time-limit error as a request cancelled does.
+func TestChildTimeLimitRunStopsWhenTheLimitIsSpentBetweenRequests(t *testing.T) {
+	l := newLimitRun(t, "run-stops", func(call int) bool { return call == 1 })
+	l.unhurried = true
+	l.run(false)
+	errs := l.errors()
+	if len(errs) != 1 || errs[0].Error.Failure == nil || errs[0].Error.Failure.Code != "timeout" || !strings.Contains(errs[0].Error.Message, "time limit") {
+		t.Fatalf("a stop is exactly one error with a time-limit reason: %s", task183JSON(errs))
+	}
+	noPersonsStop(t, l.events)
+	if last := l.events[len(l.events)-1]; last.End == nil {
+		t.Fatalf("the run did not end: %+v", last)
+	}
+	if task := l.task(); task.State != "failed" || task.Failure == nil || task.Failure.Code != "timeout" {
+		t.Fatalf("the task did not fail with the time limit: %s", task183JSON(task))
+	}
+	if parent, child := l.counts(); parent != 2 || child != 1 {
+		t.Fatalf("parent=%d child=%d: the run went on after the limit was spent", parent, child)
 	}
 	if status := l.status(); status != "running" {
 		t.Fatalf("a time-limit stop is not a person's stop; the head is %s", status)

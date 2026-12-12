@@ -60,6 +60,10 @@ type limitClock struct {
 	cancels map[int]context.CancelFunc
 	next    int
 	spent   bool
+	// holds is how many suspensions are open and held whether the clock was stopped by them: the clock resumes when the
+	// last of them ends, not the first, so overlapping host work (two callbacks, a commit under a body read) is never counted.
+	holds int
+	held  bool
 }
 
 func newLimitClock(clock Clock, limit time.Duration, preempt bool) *limitClock {
@@ -173,23 +177,26 @@ func (l *limitClock) begin(cancel context.CancelFunc) (end func()) {
 	}
 }
 
-// suspend stops the clock while the caller does host work inside an open call; the returned resume starts it again.
+// suspend stops the clock while the caller does host work inside an open call; the returned resume ends that suspension.
+// Suspensions nest and overlap: the clock starts again only when the last open one ends.
 func (l *limitClock) suspend() (resume func()) {
 	l.mu.Lock()
-	held := l.busy > 0
-	if held {
+	if l.busy > 0 && !l.held {
 		l.stopLocked()
+		l.held = true
 	}
+	l.holds++
 	l.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			if !held {
-				return
-			}
 			l.mu.Lock()
-			if !l.spent {
-				l.startLocked()
+			l.holds--
+			if l.holds == 0 && l.held {
+				l.held = false
+				if !l.spent {
+					l.startLocked()
+				}
 			}
 			l.mu.Unlock()
 		})

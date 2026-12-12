@@ -47,6 +47,8 @@ class LimitRun {
  bodies:string[]=[]
  /** Real time a child's request takes before it answers. */
  sleep=0
+ /** A provider that does not notice its request was aborted: the limit is spent while the request is in flight, but no request is cut short. */
+ unhurried=false
  constructor(public member:''|'task-fails'|'run-stops',private spends:(call:number)=>boolean=()=>false,private declared:SubagentDeclaration=nativeDeclaration as SubagentDeclaration){}
  private policy(member=this.member){return {version:2 as const,concurrency:{children:1,requests:1},...(member===''?{}:{delegation:{childTimeLimit:member}})}}
  async saved(){return JSON.parse(new TextDecoder().decode((await this.memory.load(ID))!.checkpoint!))}
@@ -57,7 +59,7 @@ class LimitRun {
     if(this.sleep)await new Promise(resolve=>setTimeout(resolve,this.sleep))
     if(this.spends(call)){
      this.clock.advance(LIMIT)
-     if(request.signal?.aborted)throw request.signal.reason??new DOMException('The operation was aborted','AbortError')
+     if(request.signal?.aborted&&!this.unhurried)throw request.signal.reason??new DOMException('The operation was aborted','AbortError')
     }
     return wire()
    }
@@ -122,6 +124,20 @@ describe('#304 a delegated child\'s time limit in a task-steps run',()=>{
   // A time-limit stop is not a person's stop: the head is as a stopped run leaves it, not complete and not stopped by a person.
   expect(await l.status()).toBe('running')
  })
+ it('run-stops: a limit spent with no request cut short stops the run with the one time-limit error, as a request aborted does',async()=>{
+  // The request ran to its end past the limit: the limit was reached between requests as far as the run can tell, and the run stops however it was reached.
+  const l=new LimitRun('run-stops',call=>call===1)
+  l.unhurried=true
+  await l.run()
+  const errors=l.errors()
+  expect(errors.map(e=>e.failure?.code),JSON.stringify(errors)).toEqual(['timeout'])
+  expect(errors[0]!.message).toBe(TIME_LIMIT)
+  noPersonsStop(l.events)
+  expect(l.events.filter(e=>e.type!=='policy_resolved'&&e.type!=='execution_checkpoint'&&e.type!=='message_progress'&&e.type!=='usage').slice(-3).map(e=>e.type==='delegated_task'?e.task.state:e.type)).toEqual(['failed','error','end'])
+  expect({code:l.task()?.failure?.code,problem:l.task()?.problem}).toEqual({code:'timeout',problem:TIME_LIMIT})
+  expect([l.parent,l.child]).toEqual([2,1])
+  expect(await l.status()).toBe('running')
+ })
  for(const member of ['task-fails','run-stops'] as const)it(`${member}: a resume after the outcome does not re-run the child, tells the parent, and a second resume asks nothing`,async()=>{
   const l=new LimitRun(member,call=>call===1)
   await l.run()
@@ -181,5 +197,20 @@ describe('#304 the provider-time clock',()=>{
    expect({aborted,exhausted:limit.exhausted(),spent:limit.spent}).toEqual({aborted:preempt?1:0,exhausted:true,spent:preempt})
    end()
   }
+ })
+ it('overlapping suspensions resume the clock only when the last one ends: time that passes during the second counts nothing',()=>{
+  const clock=new FakeClock(),limit=new LimitClock(clock,1000,false)
+  const end=limit.begin()
+  const first=limit.suspend();clock.advance(100)
+  const second=limit.suspend()
+  first() // the first callback ends while the second is still doing host work
+  clock.advance(5000)
+  expect(limit.exhausted()).toBe(false)
+  second()
+  clock.advance(200)
+  expect(limit.exhausted()).toBe(false)
+  clock.advance(800)
+  expect(limit.exhausted()).toBe(true)
+  end()
  })
 })

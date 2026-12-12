@@ -100,6 +100,8 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 	}
 	defer stop()
 	run := &childRun{}
+	// stopsRun is whether the run stops with this task's time limit (#304, run-stops), once the task's record is out.
+	stopsRun := false
 	defer func() {
 		c.shared.release(task)
 		c.taskMu.Lock()
@@ -131,6 +133,9 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 		}
 		c.edit(func() { task.FinishedAt = strPtr(now()) })
 		c.publish(task)
+		if stopsRun {
+			c.stopsRunWith(timeLimitError())
+		}
 	}()
 	c.edit(func() { task.State = "running" })
 	c.publish(task)
@@ -176,12 +181,13 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 		})
 	case spent:
 		// #304: a child of a task-steps run that spent its provider time fails its own task with the time-limit reason, and
-		// the parent carries on. Where the policy says run-stops, the request in flight was cancelled and the run closes
-		// with that one time-limit failure (the writer's), which this record matches.
+		// the parent carries on. Where the policy says run-stops the run stops however the limit was reached, a request in
+		// flight cancelled or the next one refused before dispatch, with that one time-limit failure.
 		outcome := "unknown"
 		if m.limit.refusedRequest() {
 			outcome = "not-started"
 		}
+		stopsRun = m.limit.preempt
 		c.edit(func() {
 			task.State = "failed"
 			task.Problem = strPtr(timeLimit)

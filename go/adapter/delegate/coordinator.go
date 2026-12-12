@@ -354,6 +354,9 @@ type coordinator struct {
 	parentCheckpoint *contract.Checkpoint
 	fatal            error
 	releaseFailure   error
+	// stopRun cancels the parent's own run (#304); nil on the agent capability, where fatal alone stops the response.
+	stopRun      context.CancelFunc
+	limitStopped bool
 
 	// The locks, taken in this order where more than one is held: shared.mu, batchMu, taskMu,
 	// childMu. taskMu guards every task record's members once runBatch has published it (children
@@ -604,7 +607,12 @@ func (c *coordinator) drive(ctx context.Context) error {
 	parent.Model = c.parentModel(run.Model)
 	parent.BeforeRuntimeCall = func(context.Context, string) error { return c.claimTool(nil, nil) }
 	parent.Emit = c.parentEmit
-	runErr := c.inner.Run(ctx, &parent)
+	parentCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	c.emitMu.Lock()
+	c.stopRun = stopRun
+	c.emitMu.Unlock()
+	runErr := c.inner.Run(parentCtx, &parent)
 	if run.Context != nil && run.Context.Persistence != nil && run.Context.Persistence.Writer.Checkpoint() != nil {
 		// agent#248: the invocation has closed its session and released its ledger; the
 		// coordinator's events after it belong to the root the original writer acknowledged.
@@ -628,6 +636,21 @@ func (c *coordinator) drive(ctx context.Context) error {
 	return nil
 }
 
+// stopsRunWith stops the whole run with err, the one failure it reports (#304: a child's spent time limit under run-stops).
+// The run's own error follows the task's record, which is out before this is called.
+func (c *coordinator) stopsRunWith(err error) {
+	c.emitMu.Lock()
+	if c.fatal == nil {
+		c.fatal = err
+		c.limitStopped = true
+	}
+	stop := c.stopRun
+	c.emitMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
 func (c *coordinator) failAndEnd(err error) {
 	c.deliver(failure.Event(err, "desk"))
 	c.deliver(contract.RunEvent{End: &contract.RunEventEnd{Type: "end"}})
@@ -648,8 +671,16 @@ func (c *coordinator) parentEmit(event contract.RunEvent) {
 		return
 	case event.Error != nil:
 		c.emitMu.Lock()
-		c.parentFailed = true
+		stopped := c.limitStopped
+		if !stopped {
+			c.parentFailed = true
+		}
 		c.emitMu.Unlock()
+		if stopped {
+			// A time-limit stop (#304) is the run's one error, said by the coordinator once the run has ended: what the
+			// stopped parent says of its own end (a cancelled request, the same time limit again) is not said as well.
+			return
+		}
 	case event.ExecutionCheckpoint != nil:
 		held := *event.ExecutionCheckpoint
 		if c.run.Context == nil || c.run.Context.Persistence == nil {

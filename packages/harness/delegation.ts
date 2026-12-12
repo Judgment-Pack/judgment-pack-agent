@@ -621,10 +621,14 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
              const limit=task&&meter?meter.limit:undefined,stopped=new AbortController()
              const counted=limit?{event:async(event:Parameters<typeof supplied.event>[0])=>{mark();const resume=limit.suspend();try{return await supplied.event(event)}finally{resume()}},tool:async(call:Parameters<typeof supplied.tool>[0],signal:AbortSignal)=>{mark();const resume=limit.suspend();try{return await supplied.tool(call,signal)}finally{resume()}}}:undefined
              const capability={...supplied,...(task&&meter?counted??{event:async(event:Parameters<typeof supplied.event>[0])=>{mark();return supplied.event(event)},tool:async(call:Parameters<typeof supplied.tool>[0],signal:AbortSignal)=>{mark();return supplied.tool(call,signal)}}:{}),...(limit?{signal:AbortSignal.any([supplied.signal,stopped.signal])}:{}),providerRelease:composeProviderRelease(supplied.providerRelease,release.capability)}
+             // The clock opens and closes inside the one try, so a throw from the invocation's start never leaves it running.
              const ended=limit?.begin(()=>stopped.abort())
-             const invocation=base.agent.run(named!==undefined&&named!==base.agent.model?{...given,model:named,delegated:true}:given,capability);invocations.add(invocation)
+             let invocation:ReturnType<typeof base.agent.run>|undefined
              let problem:unknown
-             try{await invocation}catch(error){problem=limit?.preempt&&limit.spent?timeLimitError():error}finally{ended?.();invocations.delete(invocation)}
+             try{
+               invocation=base.agent.run(named!==undefined&&named!==base.agent.model?{...given,model:named,delegated:true}:given,capability);invocations.add(invocation)
+               try{await invocation}catch(error){problem=limit?.preempt&&limit.spent?timeLimitError():error}
+             }finally{ended?.();if(invocation)invocations.delete(invocation)}
              const acknowledged=release.finish(),failed=problem===undefined?undefined:normalizeFailure(problem,'agent')
              if(base.context?.[durableOwner]&&base.context[durableOwner]!.writer.store.durability!=='single-writer-callback'&&!acknowledged&&(task!==undefined||callbacks.signal.aborted)&&failed?.outcome!=='not-started'&&failed?.outcome!=='refused'){releaseFailure??=new ProviderReleaseUnknown();throw releaseFailure}
              if(problem!==undefined)throw problem

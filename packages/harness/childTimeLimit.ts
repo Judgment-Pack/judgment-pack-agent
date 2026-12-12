@@ -45,6 +45,9 @@ export class LimitClock {
   private since = 0
   private timer: (() => void) | undefined
   private aborts = new Map<number, () => void>()
+  /** Open suspensions, and whether they stopped the clock: it starts again when the last ends, so overlapping host work is never counted. */
+  private holds = 0
+  private held = false
   private next = 0
   constructor(private readonly clock: DelegationClock, readonly limit: number, readonly preempt: boolean) {}
 
@@ -85,12 +88,17 @@ export class LimitClock {
     let ended = false
     return () => { if (ended) return; ended = true; this.aborts.delete(id); this.stop() }
   }
-  /** Stops the clock while the caller does host work inside an open call; the returned resume starts it again. */
+  /** Stops the clock while the caller does host work inside an open call; the returned resume ends that suspension. Suspensions nest and overlap: the clock starts again only when the last open one ends. */
   suspend(): () => void {
-    const held = this.busy > 0
-    if (held) this.stop()
+    if (this.busy > 0 && !this.held) { this.stop(); this.held = true }
+    this.holds++
     let resumed = false
-    return () => { if (resumed || !held) return; resumed = true; if (!this.spent) this.start() }
+    return () => {
+      if (resumed) return
+      resumed = true
+      this.holds--
+      if (this.holds === 0 && this.held) { this.held = false; if (!this.spent) this.start() }
+    }
   }
   /** `inner` with its time counted: the clock runs while a request is sent and while its answer's body is read, never between the two, where the caller does its own work (a durable commit among it). */
   call(inner: ModelCall): ModelCall {
