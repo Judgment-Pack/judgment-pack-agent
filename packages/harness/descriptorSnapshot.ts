@@ -225,3 +225,24 @@ export function descriptorApprovalProblem(snapshot: DescriptorSnapshot, approval
   if (tool !== undefined && (snapshot.tools[tool] === undefined || owner === undefined || canonical(snapshot.tools[tool]!.taxonomy) !== canonical(owner))) return 'selected tool taxonomy differs from approval'
   return ''
 }
+
+/**
+ * #377, ADR-0030 (*The library's descriptor digest*): the per-tool descriptor digest by the reference
+ * gateway's definition (spec RFC 0030 §2a, *Which digest `version` is*): `sha256:` and the SHA-256 of the
+ * exact bytes of the tool's descriptor object as its server's `tools/list` reported it, every member
+ * included (the ones no display shows among them), never a canonical form. `descriptor` is those bytes:
+ * one JSON object, nothing around it, strict (UTF-8, no lone surrogate, no duplicate name), at most
+ * `DESCRIPTOR_SNAPSHOT_BYTES`, whose `name` is the declared tool's. Anything else is refused.
+ */
+export async function toolDescriptorDigest(descriptor: Uint8Array, name: string): Promise<string> {
+  if (!(descriptor instanceof Uint8Array) || descriptor.byteLength < 2 || descriptor.byteLength > DESCRIPTOR_SNAPSHOT_BYTES) throw Error('tool descriptor: not 2 to 327680 bytes')
+  const bytes = Uint8Array.from(descriptor)
+  if (bytes[0] !== 0x7b || bytes[bytes.length - 1] !== 0x7d) throw Error('tool descriptor: not one JSON object with nothing around it')
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { throw Error('tool descriptor: invalid UTF-8') }
+  let value: unknown
+  try { value = readDescriptorJSON(text) } catch { throw Error('tool descriptor: not strict JSON') }
+  if (!object(value) || value.name !== name) throw Error('tool descriptor: its name is not the declared tool name')
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return `sha256:${Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')}`
+}
