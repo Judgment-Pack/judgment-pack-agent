@@ -1,0 +1,8 @@
+{
+  "description": "The reference gateway's descriptor digest vectors (spec RFC 0030 §2a, *Which digest version is*; #377), cited, not regenerated: gateway-v3.json is that file's bytes unchanged. Its descriptorTexts are tools/list descriptor objects, and its snapshotText names each one's descriptorDigest, which the gateway takes as the SHA-256 of the exact descriptor bytes (adapters/mcp/approval.go, addOwned; adapters/mcp/adapter.go, toolPage). Both readers of this package check the copy's SHA-256 against this citation and take, for each descriptor text, the digest the snapshot names.",
+  "repository": "Judgment-Pack/judgment-pack-gateway",
+  "commit": "477f23e4a7f36fd0630c946a77f960472d4a6add",
+  "path": "testdata/tool-taxonomy/v3.json",
+  "copy": "gateway-v3.json",
+  "sha256": "bfeab797e1a89127c5a9275c17d305f176c37ca20235aa6f5aa62b73adbc5b8b"
+}

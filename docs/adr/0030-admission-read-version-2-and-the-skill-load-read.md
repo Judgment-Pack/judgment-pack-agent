@@ -7,7 +7,9 @@ is a placeholder, assigned at merge. Builds on
 acceptance plan: version `"2"` admission reads and the skill-load read (RFC §2a, *The admission
 reads on the wire*, at spec commit
 [`4b51a575`](https://github.com/Judgment-Pack/judgment-pack-spec/blob/4b51a575aae13b4c549c93ea41a73872e62eb890/rfcs/0030-agent-principals-and-delegated-authority.md)).
-The RFC is a Draft; where this builds against it, it builds against a Draft.
+The RFC is a Draft; where this builds against it, it builds against a Draft. Amended 2026-12-12 by
+*The library's descriptor digest* (#377, below), which answers RFC open question 24 for a legacy MCP
+declaration.
 
 ## Context
 
@@ -77,7 +79,9 @@ arguments, the tool's answer or the host's current observation:
   `call.version` is never always `null` (ruling 6). The current observation is compared with the approved bytes as today, and a
   changed snapshot latches refusal before any read;
 - `null` for a snapshot of a version holding no `descriptorDigest`, a legacy tool-list declaration,
-  a `custom` source, a host source, an acting Runtime call (source `runtime`) and source `local`.
+  a `custom` source, a host source, an acting Runtime call (source `runtime`) and source `local`;
+  except, since #377, a legacy `mcp` declaration that carries its tool's descriptor (*The library's
+  descriptor digest*, below).
 
 For a gateway tool this is the digest the gateway names in its own read and in its tools/list
 `_meta.descriptorDigest` (gateway decision record on read `"2"`), when the approved snapshot is the
@@ -222,6 +226,57 @@ written implementations, same vendor, not a cross-vendor claim.
   question 25).
 - Reads of a version after `"2"`, and any statement of the versions a host reads (RFC open question
   26).
+
+## The library's descriptor digest (#377)
+
+RFC 0030 §2a, *Which digest `version` is*, names the library's `version` "the digest its own
+approval of the tool records, by the same definition, and `null` where its approval records none"
+(open question 24). Until #377 a legacy declaration recorded none.
+
+**The definition is the gateway's.** At gateway commit
+[`477f23e4`](https://github.com/Judgment-Pack/judgment-pack-gateway/blob/477f23e4a7f36fd0630c946a77f960472d4a6add/adapters/mcp/approval.go#L296-L301)
+the per-tool digest is `"sha256:"` and the lowercase hex SHA-256 of `tool.descriptor`, which
+`toolPage` (`adapters/mcp/adapter.go`, lines 1146 to 1174) takes as the exact bytes of one element of
+the `tools` array of `tools/list`, strictly read (no duplicate name) and holding a non-empty string
+`name`. Every member of the object is in the digest, those no display shows (`title`, `annotations`,
+`outputSchema`, `_meta`) among them; nothing around the object is; it is never canonicalized.
+`ToolDescriptorDigest` (Go, `go/context/tool_descriptor.go`) and `toolDescriptorDigest` (TypeScript,
+`descriptorSnapshot.ts`) take it so, and refuse bytes that are not one strict JSON object with
+nothing around it, at most 327680 bytes, whose `name` is the declared tool's. One departure, stricter:
+a number that overflows a double is refused, where the gateway carries its text.
+
+**Where it is recorded.** A tool of an `mcp` source in legacy list mode may declare
+`source.descriptor` (Go `Descriptor`): those bytes, for that tool. The package copies them and takes
+the digest once, when it admits the declaration, and keeps it on the source entry; a later write to
+the host's bytes changes nothing. The person's approval of the list records it: the legacy
+`toolListDigest` gains `descriptorDigest` on that tool's item (beside `taxonomy`), so a declaration
+whose pin does not cover the digest is withheld as any other unapproved list is. A resumed run, an
+approval continuation included, re-declares the source: the same bytes give the same digest under the
+same pin, and other bytes give another list digest and are withheld. No record gains a member: the
+pin is the record, and the digest itself reaches only the issuing host's read.
+
+**Where it is sent.** A version `"2"` call read of that tool carries the recorded digest as
+`call.version` (`approvedVersion`, `go/context/sources.go`; `toolSources.ts`), every read of the call
+included. A read at `"1"` is byte for byte what it was. A declaration with no descriptor, a snapshot
+declaration (its own `descriptorDigest`, above) and every other case above stay as they were.
+
+**A changed descriptor is refused, never re-approved in the run.** The gateway refuses a tool whose
+current descriptor differs from the approved one immediately before the call (`mcp-descriptor-drift`;
+RFC §2a: "so the approved digest is the descriptor of the tool called"), and a gateway repin
+(gateway ADR-0073) is the operator's new approval, under which each call is held to the snapshot its
+session listed. The library has no repin: a `descriptor` requires `currentDigest`, the host's
+observation of the list, which a changed descriptor changes; the observation is compared before the
+admission read, as today, and a change latches refusal for every tool of the source for the rest of
+the run, so no read names the approved digest once the tool has changed. Re-approval is the person's,
+as for any changed list (ADR-0006, *Legacy pins*): a new declaration whose pin covers the new digest,
+in a new run or a continuation. A `descriptor` on another kind, beside a snapshot, or without
+`currentDigest` is a configuration refusal.
+
+**Cases.** `contract/testdata/tool-descriptor/gateway-v3.json` is the gateway's
+`testdata/tool-taxonomy/v3.json` at `477f23e4`, byte for byte, cited with its SHA-256 in
+`citation.json`: each of its `descriptorTexts` digests to the `descriptorDigest` its `snapshotText`
+names. `cases.json` adds hand-written cases (bytes inside and member order counted, members no
+display shows counted, and seven refusals) and one list pin. Both languages read both files.
 
 ## Rulings on the open questions
 

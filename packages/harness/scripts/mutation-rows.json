@@ -18937,6 +18937,42 @@
    "status": "caught",
    "origin": "agent#447",
    "note": "SessionContext.skillCatalogueSection. Without it the model is shown skills it can no longer load. Caught at turnRouteSkillScope.test.ts > lists the route's skills, answers an off-route load as a tool error and keeps the route (the system text names other_style). Go twin: SessionContext.skillCatalogueSection (go/context/turn_route_owner.go), caught by hand at TestRouteSkillScopeSession."
+  },
+  {
+   "name": "#377 the descriptor digest is of the exact bytes, never a re-encoding",
+   "file": "descriptorSnapshot.ts",
+   "find": "const digest = await crypto.subtle.digest('SHA-256', bytes)",
+   "replace": "const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)))",
+   "tests": [
+    "toolDescriptor.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#377",
+   "note": "toolDescriptorDigest. A re-encoded descriptor names another digest than the gateway's for a descriptor with spaces inside. Caught at toolDescriptor.test.ts > takes each hand-written case."
+  },
+  {
+   "name": "#377 a version 2 read names the approved descriptor digest",
+   "file": "toolSources.ts",
+   "find": "if (entry.descriptorDigest !== undefined && entry.declared.source?.descriptorSnapshot === undefined) return entry.descriptorDigest",
+   "replace": "",
+   "tests": [
+    "toolDescriptor.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#377",
+   "note": "approvedVersion. Without it a legacy MCP declaration's read carries version null. Caught at toolDescriptor.test.ts > sends it as call.version at \"2\"."
+  },
+  {
+   "name": "#377 a descriptor needs the list observer",
+   "file": "toolSources.ts",
+   "find": "if (source.descriptor !== undefined && source.currentDigest === undefined) return 'its tool descriptor has no currentDigest observer, so a changed descriptor could not be refused'",
+   "replace": "",
+   "tests": [
+    "toolDescriptor.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#377",
+   "note": "declarationProblem. Without it a changed descriptor is never observed and a read names the approved digest as current. Caught at toolDescriptor.test.ts > refuses a descriptor with no observer."
   }
  ]
 }

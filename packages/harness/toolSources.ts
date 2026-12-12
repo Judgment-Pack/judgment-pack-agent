@@ -1,7 +1,7 @@
 import {gatewayTrustProblem,copyGatewayTrust,beginGatewayInvocation,verifyGatewayResult,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust,type GatewayExecutionContext} from './gatewayReceipt'
 import {taxonomyProblem, taxonomyLimitProblem, taxonomyFits, taxonomyAnnotations, defaultApproval, REHEARSAL_DESCRIPTION, rehearsalDescribed, type ToolTaxonomy} from './toolTaxonomy'
 import outputPatterns from './contract/output-patterns.json'
-import { descriptorSnapshotDigest, readDescriptorJSON, readDescriptorSnapshot, type DescriptorSnapshot, type DescriptorApproval, descriptorApprovalProblem } from './descriptorSnapshot'
+import { descriptorSnapshotDigest, readDescriptorJSON, readDescriptorSnapshot, toolDescriptorDigest, type DescriptorSnapshot, type DescriptorApproval, descriptorApprovalProblem } from './descriptorSnapshot'
 /**
  * Tool sources (ADR-0006): tools from outside the Runtime, held at the boundary.
  *
@@ -135,6 +135,14 @@ export interface ToolSource extends Omit<SourceRecord, 'tool' | 'receipt' | 'ide
   /** Current descriptors under the approved snapshot metadata; a fresh capture timestamp changes the pin. */
   currentDescriptorSnapshot?: () => Uint8Array | Promise<Uint8Array>
   /**
+   * #377, ADR-0030: for one tool of an `mcp` source declared in legacy list mode, the exact bytes of that
+   * tool's descriptor object as the server's `tools/list` reported it. The package takes its digest
+   * (`toolDescriptorDigest`) when it admits the declaration, the approved `toolListDigest` covers that
+   * digest, and a version "2" admission read names it as `call.version`. It needs `currentDigest`, so a
+   * changed descriptor is refused before any read names the approved one.
+   */
+  descriptor?: Uint8Array
+  /**
    * ADR-0029: for a source a gateway serves, the gateway's authority label (its receipts' `authority`)
    * and the source name it gives the source, which a delegated run's scope names. A delegated run
    * refuses every call of a `gateway` source declared without it (out-of-scope, source). It is the
@@ -206,18 +214,21 @@ export interface ListedTool {
   name: string
   description?: string
   inputSchema?: unknown
+  /** #377: the tool's `toolDescriptorDigest`, where its declaration carries a descriptor. */
+  descriptorDigest?: string
 }
 
 /**
  * The legacy digest of a source's tool list (`tool-offer.json#/$defs/toolListDigest`): `sha256:` and the
  * SHA-256 of the canonical JSON of its tools, each `{name, description, inputSchema}` (description
- * `''` where it has none), ordered by name in UTF-16 code units. A host computes it with this when
+ * `''` where it has none), with `taxonomy` where declared and `descriptorDigest` where the tool declares a
+ * descriptor (#377), ordered by name in UTF-16 code units. A host computes it with this when
  * the person approves a legacy registration, and again for `currentDigest`. New registrations use
  * `descriptorSnapshotDigest` over complete Gateway snapshot bytes.
  */
 export async function toolListDigest(tools: readonly ListedTool[]): Promise<string> {
   const list = tools
-    .map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema, ...(tool.taxonomy === undefined ? {} : {taxonomy: tool.taxonomy}) }))
+    .map((tool) => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema, ...(tool.taxonomy === undefined ? {} : {taxonomy: tool.taxonomy}), ...(tool.descriptorDigest === undefined ? {} : {descriptorDigest: tool.descriptorDigest}) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   return `sha256:${await contextDigest(canonicalJSON(list))}`
 }
@@ -240,6 +251,8 @@ export interface SourceEntry {
   description: string
   /** Offered as a catalogue entry: its schema is loaded by `load_tool`. */
   catalogued: boolean
+  /** #377: the digest of the tool's declared descriptor, taken once at admission; absent where it declares none. */
+  descriptorDigest?: string
 }
 
 /** A declaration the package withheld, and why: the guardrail event it earns. */
@@ -299,7 +312,7 @@ export function hostTaxonomyProblem(tool: HostTool): string {
 function declarationProblem(tool: HostTool): string {
   const source = tool.source as unknown
   if (!object(source)) return 'its source is not an object'
-  const known = ['kind', 'id', 'trust', 'version', 'toolListDigest', 'identity', 'currentIdentity', 'currentDigest', 'descriptorSnapshot', 'descriptorApproval', 'currentDescriptorSnapshot', 'gatewayReceipt', 'verifyReceipt', 'gatewayScope']
+  const known = ['kind', 'id', 'trust', 'version', 'toolListDigest', 'identity', 'currentIdentity', 'currentDigest', 'descriptorSnapshot', 'descriptorApproval', 'currentDescriptorSnapshot', 'gatewayReceipt', 'verifyReceipt', 'gatewayScope', 'descriptor']
   const extra = Object.keys(source).filter((member) => !known.includes(member))
   if (extra.length > 0) return `its source carries ${JSON.stringify(extra[0]!.slice(0, 64))}, which a source record does not name`
   if (source.kind === 'runtime') return "its source is the Runtime, whose tools come through tools/list behind the gate and are never declared"
@@ -321,6 +334,8 @@ function declarationProblem(tool: HostTool): string {
   if (source.descriptorSnapshot !== undefined && (source.currentDescriptorSnapshot === undefined || source.descriptorApproval === undefined)) return 'its V2 descriptor snapshot requires an observer and independent approval context'
   if (source.descriptorSnapshot !== undefined && source.currentDigest !== undefined) return 'its snapshot declaration also carries the legacy currentDigest observer'
   if (source.descriptorSnapshot === undefined && (source.currentDescriptorSnapshot !== undefined || source.descriptorApproval !== undefined)) return 'its current snapshot observer or approval has no approved snapshot'
+  if (source.descriptor !== undefined && (source.kind !== 'mcp' || source.descriptorSnapshot !== undefined)) return 'its tool descriptor is for one tool of an MCP source declared in legacy list mode'
+  if (source.descriptor !== undefined && source.currentDigest === undefined) return 'its tool descriptor has no currentDigest observer, so a changed descriptor could not be refused'
   if (typeof tool.name !== 'string' || tool.name.length < 1 || tool.name.length > 128) return 'its name is not 1 to 128 characters'
   if (typeof tool.description !== 'string') return 'its description is not text'
   if (!object(tool.inputSchema)) return 'its input schema is not a JSON object'
@@ -364,6 +379,7 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
   const modes = new Map<string, boolean>()
   const prepared: HostTool[] = []
   const declared: { tool: HostTool; wire: string }[] = []
+  const descriptorDigests = new Map<HostTool, string>()
   for (const given of hostTools) {
     // #278: each member is read once, so what is checked is what is kept: an accessor cannot pass the refusals and then store another value.
     const original = { ...given }
@@ -419,6 +435,18 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
         throw authoredFailure('configuration', `The source ${source.id} has a malformed or inconsistent descriptor snapshot. Nothing was sent.`, 'context')
       }
     }
+    // #377: the digest is taken once, here, from a copy; the approved list digest covers it.
+    // #377 review: the descriptor is read once, here, and the declaration checks run again on that value, so an
+    // accessor that answered undefined to declarationProblem cannot hand bytes to the digest.
+    const descriptor = source.descriptor
+    if (descriptor !== undefined && (source.kind !== 'mcp' || snapshotMode || source.currentDigest === undefined)) {
+      throw authoredFailure('configuration', `The host tool ${JSON.stringify(String(tool.name).slice(0, 64))} has a source declaration this package cannot read: its tool descriptor is for one tool of an MCP source declared in legacy list mode with a currentDigest observer. Nothing was sent.`, 'context')
+    }
+    if (!snapshotMode && descriptor !== undefined) {
+      try { descriptorDigests.set(tool, await toolDescriptorDigest(descriptor, tool.name)) } catch {
+        throw authoredFailure('configuration', `The host tool ${JSON.stringify(String(tool.name).slice(0, 64))} has a source declaration this package cannot read: its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names. Nothing was sent.`, 'context')
+      }
+    }
     prepared.push(tool)
     const identity = source.identity ?? { kind: 'connection', label: source.id }
     const record: SourceRecord = { kind: source.kind, id: source.id, trust: source.trust, ...(source.version === undefined ? {} : { version: source.version }), ...(source.toolListDigest === undefined ? {} : { toolListDigest: source.toolListDigest }), identity: { ...identity }, identityDigest: await identityDigest(identity) }
@@ -439,7 +467,7 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
       withheld.push({ tool: id, detail: `the tools ${id} declares include a name absent from the approved descriptor snapshot; none of its tools is offered` })
       continue
     }
-    const digest = snapshot?.digest ?? await toolListDigest(bySource.get(id)!)
+    const digest = snapshot?.digest ?? await toolListDigest(bySource.get(id)!.map(tool => ({ ...tool, descriptorDigest: descriptorDigests.get(tool) })))
     if (digest !== record.toolListDigest) {
       unapproved.add(id)
       withheld.push({ tool: id, detail: `the tools ${id} declares are not the list the person approved (approved ${record.toolListDigest}, declared ${digest}); none of its tools is offered until the person approves the new list` })
@@ -472,7 +500,7 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
     const { effectClass: _class, approval: _approval, approve: _approve, source: _source, ...rest } = tool
     const shown: HostTool = { ...rest, name: wire, source: { ...record }, effectClass, approval: tool.approval ?? defaultApproval(tool.taxonomy?.effect ?? 'act'), ...(EFFECT_OF[effectClass] === undefined ? {} : { effect: EFFECT_OF[effectClass] }) }
     offered.set(tool, shown)
-    entries.set(wire, { wire, record: record as SourceEntry['record'], effectClass, approval: shown.approval!, declared: tool, description: tool.description, catalogued: false })
+    entries.set(wire, { wire, record: record as SourceEntry['record'], effectClass, approval: shown.approval!, declared: tool, description: tool.description, catalogued: false, ...(descriptorDigests.has(tool) ? { descriptorDigest: descriptorDigests.get(tool)! } : {}) })
   }
   return {
     hostTools: prepared.flatMap((tool) => (tool.source === undefined ? [tool] : offered.has(tool) ? [offered.get(tool)!] : [])),
@@ -1612,8 +1640,13 @@ export class SourceGate {
   }
 }
 
-/** ADR-0030: the approved snapshot's descriptor digest for the entry's tool (versions 3 and 4), or null. */
+/**
+ * ADR-0030: the approved snapshot's descriptor digest for the entry's tool (versions 3 and 4); the digest of
+ * the descriptor a legacy MCP declaration carries, taken at admission and covered by the approved list
+ * digest (#377); or null.
+ */
 function approvedVersion(entry: SourceEntry): string | null {
+  if (entry.descriptorDigest !== undefined && entry.declared.source?.descriptorSnapshot === undefined) return entry.descriptorDigest
   const bytes = entry.declared.source?.descriptorSnapshot
   if (bytes === undefined || entry.record.tool === undefined) return null
   try { return readDescriptorSnapshot(bytes).tools[entry.record.tool]?.descriptorDigest ?? null } catch { return null }

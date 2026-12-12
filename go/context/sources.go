@@ -65,6 +65,12 @@ type ToolSource struct {
 	DescriptorSnapshot        []byte
 	DescriptorApproval        *DescriptorApproval
 	CurrentDescriptorSnapshot func(ctx context.Context) ([]byte, error)
+	// Descriptor (#377, ADR-0030) is, for one tool of an MCP source declared in legacy list mode, the
+	// exact bytes of that tool's descriptor object as the server's tools/list reported it. The package
+	// takes its digest (ToolDescriptorDigest) when it admits the declaration, the approved toolListDigest
+	// covers that digest, and a version "2" admission read names it as call.version. It needs
+	// CurrentDigest, so a changed descriptor is refused before any read names the approved one.
+	Descriptor []byte
 	// GatewayScope (ADR-0029): for a source a gateway serves, the gateway's authority label (its
 	// receipts' authority) and the source name it gives the source, which a delegated run's scope
 	// names. A delegated run refuses every call of a gateway source declared without it
@@ -342,10 +348,14 @@ type ListedTool struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage
+	// DescriptorDigest is the tool's ToolDescriptorDigest where its declaration carries a Descriptor
+	// (#377), "" otherwise.
+	DescriptorDigest string
 }
 
 // ToolListDigest is the legacy toolListDigest: sha256: and the SHA-256 of the canonical JSON of the tools,
-// each {name, description, inputSchema}, ordered by name in UTF-16 code units.
+// each {name, description, inputSchema}, with taxonomy where declared and descriptorDigest where the tool
+// declares a descriptor (#377), ordered by name in UTF-16 code units.
 // New registrations use DescriptorSnapshotDigest over complete Gateway snapshot bytes.
 func ToolListDigest(tools []ListedTool) string {
 	held := append([]ListedTool{}, tools...)
@@ -363,6 +373,9 @@ func ToolListDigest(tools []ListedTool) string {
 			taxonomy, _ := ParseJSON(raw)
 			item.Set("taxonomy", taxonomy)
 		}
+		if tool.DescriptorDigest != "" {
+			item.Set("descriptorDigest", String(tool.DescriptorDigest))
+		}
 		list.Append(item)
 	}
 	return "sha256:" + ContextDigest(CanonicalJSON(list))
@@ -378,6 +391,9 @@ type SourceEntry struct {
 	// Description is what the model may be shown of it: bounded, unframed.
 	Description string
 	Catalogued  bool
+	// DescriptorDigest is the digest of the tool's declared Descriptor, taken once at admission (#377), ""
+	// where it declares none.
+	DescriptorDigest string
 }
 
 // Withheld is a declaration the package withheld, and why: the guardrail it earns.
@@ -460,11 +476,20 @@ func declarationProblem(tool HostTool) string {
 		return "its snapshot declaration also carries the legacy currentDigest observer"
 	case s.DescriptorSnapshot == nil && (s.CurrentDescriptorSnapshot != nil || s.DescriptorApproval != nil):
 		return "its current snapshot observer has no approved snapshot"
+	case s.Descriptor != nil && (s.Kind != "mcp" || s.DescriptorSnapshot != nil):
+		return "its tool descriptor is for one tool of an MCP source declared in legacy list mode"
+	case s.Descriptor != nil && s.CurrentDigest == nil:
+		return "its tool descriptor has no currentDigest observer, so a changed descriptor could not be refused"
 	case tool.Name == "" || U16Length(tool.Name) > 128:
 		return "its name is not 1 to 128 characters"
 	}
 	if schema, err := ParseJSON(tool.InputSchema); err != nil || !schema.IsObject() {
 		return "its input schema is not a JSON object"
+	}
+	if s.Descriptor != nil {
+		if _, err := ToolDescriptorDigest(s.Descriptor, tool.Name); err != nil {
+			return "its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names"
+		}
 	}
 	switch {
 	case tool.Effect != "":
@@ -512,8 +537,9 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 	snapshots := map[string]admittedSnapshot{}
 	modes := map[string]bool{}
 	type held struct {
-		tool HostTool
-		wire string
+		tool             HostTool
+		wire             string
+		descriptorDigest string
 	}
 	var declared []held
 	for _, tool := range tools {
@@ -568,8 +594,21 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 			sources[record.ID] = *tool.Source
 			out.Sources = append(out.Sources, *tool.Source)
 		}
-		bySource[record.ID] = append(bySource[record.ID], ListedTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, Taxonomy: tool.Taxonomy})
-		declared = append(declared, held{tool: tool, wire: WireName(record.ID, tool.Name)})
+		// #377: the digest is taken once, here, from a copy; the approved list digest covers it.
+		descriptorDigest := ""
+		if !snapshotMode && tool.Source.Descriptor != nil {
+			digest, err := ToolDescriptorDigest(append([]byte(nil), tool.Source.Descriptor...), tool.Name)
+			if err != nil {
+				name := tool.Name
+				if U16Length(name) > 64 {
+					name = U16Slice(name, 0, 64)
+				}
+				return nil, failure.Authored("configuration", "The host tool "+QuoteJSON(name)+" has a source declaration this package cannot read: its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names. Nothing was sent.", "context")
+			}
+			descriptorDigest = digest
+		}
+		bySource[record.ID] = append(bySource[record.ID], ListedTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, Taxonomy: tool.Taxonomy, DescriptorDigest: descriptorDigest})
+		declared = append(declared, held{tool: tool, wire: WireName(record.ID, tool.Name), descriptorDigest: descriptorDigest})
 	}
 	unapproved := map[string]bool{}
 	for _, source := range out.Sources {
@@ -648,7 +687,7 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 		shown.Approve = nil
 		offered[at] = shown
 		out.Entries[d.wire] = &SourceEntry{Wire: d.wire, Record: d.tool.Source.Record(d.tool.Name), EffectClass: class, Approval: approval,
-			Declared: d.tool, Description: d.tool.Description}
+			Declared: d.tool, Description: d.tool.Description, DescriptorDigest: d.descriptorDigest}
 	}
 	at := 0
 	for _, tool := range tools {
@@ -1231,10 +1270,16 @@ func (g *SourceGate) PrincipalSkills() []PrincipalSkill {
 }
 
 // approvedVersion is the descriptor digest the approval of the tool records (RFC 0030 §2a): its entry's
-// descriptorDigest in the approved snapshot of a source declared in snapshot mode, of version 3 or 4;
-// nil for any other snapshot, a legacy tool list, and a source with no snapshot. Never the current
+// descriptorDigest in the approved snapshot of a source declared in snapshot mode, of version 3 or 4; the
+// digest of the Descriptor a legacy MCP declaration carries, taken at admission and covered by the
+// approved list digest (#377); nil for any other snapshot, a legacy tool list with no descriptor, and a
+// source with no snapshot. Never the current
 // observation, which drift compares with the approved bytes before any read.
 func approvedVersion(entry *SourceEntry) *string {
+	if entry.DescriptorDigest != "" && entry.Declared.Source != nil && entry.Declared.Source.DescriptorSnapshot == nil {
+		digest := entry.DescriptorDigest
+		return &digest
+	}
 	if entry.Declared.Source == nil || entry.Declared.Source.DescriptorSnapshot == nil || entry.Record.Tool == nil {
 		return nil
 	}
