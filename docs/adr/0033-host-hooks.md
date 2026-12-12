@@ -69,7 +69,8 @@ With no hooks, or hooks that pass, every request, record, digest and event is by
 earlier release. Vectors: `contract/vectors/hooks/records.json`.
 
 **Scope.** Model hooks see the model capability's requests (TypeScript `model.call`, Go eino's
-physical call), not model listings and not the agent capability's own requests. Tool hooks see the
+physical call), not model listings and not the agent capability's own requests: the Go agent route
+refuses a run that sets a model hook (configuration, nothing sent) rather than run it unhooked. Tool hooks see the
 host's declared tools, not the package's own tools.
 
 ## Resume
