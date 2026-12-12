@@ -17,6 +17,7 @@ import { eventChannel } from './engines/vercel/channel'
 import { RETRY_BACKOFF_MS, RETRY_WAIT_LIMIT_MS, waitFor } from './engines/vercel/retry'
 import { AGENT_DELEGATION_INSTRUCTIONS, DELEGATION_INSTRUCTIONS, DELEGATION_SPENT, DELEGATE_TOOL, MAX_AGENT_RUNS, MAX_BATCHES, MAX_TOOLS, REPORT_BOUNDS, TASK_PROFILES, TOKEN_MEMBERS, delegationTool, profileBudget, toolCallsRefusal, toolLimit, readDelegationRequest, readProfiles, readReport, reportInstructions, type DelegatedTask, type DelegatedTaskRequest, type DelegationRequest, type OpenQuestion, type ResultCursor, type TaskBudget, type TaskProfile, type TaskReport } from './delegationContract'
 import {holdsDelegation,requireOpenedPrincipal} from './principal'
+import {LimitClock,systemClock,childTimeLimitStopsRun,timeLimitError,timeLimitRefusal,TIME_LIMIT as CHILD_TIME_LIMIT,type DelegationClock} from './childTimeLimit'
 import { TEST_TOOL } from './toolGate'
 import { contextPolicy, encodedPrefix, utf8Bytes } from './context/policy'
 import { criticForcedOff, criticMode } from './criticSwitch'
@@ -34,6 +35,8 @@ export interface DelegationOptions {
   profiles?: readonly TaskProfile[]
   /** A host can checkpoint each transition before the next operation. */
   checkpoint?: (task: DelegatedTask, signal: AbortSignal) => Promise<void>
+  /** Where a child's time limit reads the time in a task-steps run (ADR-0032); the system's where absent. */
+  clock?: DelegationClock
 }
 export { MAX_TOOLS }
 /** The longest findings a task record carries, in characters; longer findings are kept whole in the ledger (agent#13). */
@@ -298,7 +301,7 @@ interface Planned {subagent?:Subagent;request: DelegatedTaskRequest; profile?: T
  * capability, its agent's first event), and the contexts of its runs, whose completion rows carry the
  * provider's token counts.
  */
-interface ChildMeter {started: number; firstByte?: number; contexts: SessionContext[]}
+interface ChildMeter {started: number; firstByte?: number; contexts: SessionContext[]; /** ADR-0032: the child's time limit where it counts provider time only (a task-steps run); absent, the limit is a wall clock on the child's signal. */ limit?: LimitClock}
 /** What one run of a child left: its finished messages, its prose so far, what it asked of the parent, and how it ended. */
 interface ChildRun {text: string; progress: string; questions: OpenQuestion[]; failed: string; paused: boolean; error?: unknown; streamed?: string}
 
@@ -545,6 +548,8 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
         }
       }})
       const prepare=async(kind:'model'|'agent',_role:string,recovering:boolean,atomic?:true)=>{
+       // ADR-0032: a request is not sent once the child's provider time is spent.
+       if(meter?.limit?.exhausted()){meter.limit.refused=true;throw timeLimitRefusal()}
        if(kind==='model'){if(!recovering){if(task){await chargeChild(task,budget!,atomic);if(meter)await accountChild(task,meter,atomic)}else{shared.parentRequest();parentRequests++}};return}
        if(task&&base.childDefinition&&(childRuns.get(task.id)??0)>=base.childDefinition.bounds.agentRuns&&!recovering)throw toolInputFailure('The declared sub-agent invocation bound was reached.')
        await released()
@@ -563,6 +568,8 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
       const common={...base,context:{...base.context,...(base.context?.[durableOwner]?{[prepareProviderDispatch]:prepare}:{})},signal:base.signal,hostTools:base.hostTools.map(wrapTool),callTool}
       const mark = () => { if (meter) meter.firstByte ??= Date.now() }
       if ('model' in base) {
+        // ADR-0032: a task-steps child's request counts as provider time while it is sent and its answer read.
+        const timed:ModelCall=meter?.limit?meter.limit.call(base.model.call):base.model.call
         const invoke=async(suffix:string,request:Parameters<ModelCall>[1],physical?:PhysicalModelAttempt):Promise<Response>=>{
           base.signal.throwIfAborted()
           const posted=request.method!=='GET'
@@ -571,7 +578,7 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
             else {shared.parentRequest();parentRequests++}
           }
           base.signal.throwIfAborted()
-          const send=()=>{const raw:ModelCall=(given,prepared)=>base.model.call(given,physical?prepared:{...prepared,signal:prepared.signal?AbortSignal.any([base.signal,prepared.signal]):base.signal});return physical?physical(raw):raw(suffix,request)}
+          const send=()=>{const raw:ModelCall=(given,prepared)=>timed(given,physical?prepared:{...prepared,signal:prepared.signal?AbortSignal.any([base.signal,prepared.signal]):base.signal});return physical?physical(raw):raw(suffix,request)}
           let answered=await send()
           if (task && meter && posted) {
             // agent#17: one retry of a transient refusal, before the child's first answer byte and never after.
@@ -610,10 +617,14 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
           try {
             const release=providerReleaseAttempt()
             const execute:import('./agent').AgentRun=async(given,supplied)=>{
-             const capability={...supplied,...(task&&meter?{event:async(event:Parameters<typeof supplied.event>[0])=>{mark();return supplied.event(event)},tool:async(call:Parameters<typeof supplied.tool>[0],signal:AbortSignal)=>{mark();return supplied.tool(call,signal)}}:{}),providerRelease:composeProviderRelease(supplied.providerRelease,release.capability)}
+             // ADR-0032: an invocation is provider time; the commits and tool calls it waits on are not.
+             const limit=task&&meter?meter.limit:undefined,stopped=new AbortController()
+             const counted=limit?{event:async(event:Parameters<typeof supplied.event>[0])=>{mark();const resume=limit.suspend();try{return await supplied.event(event)}finally{resume()}},tool:async(call:Parameters<typeof supplied.tool>[0],signal:AbortSignal)=>{mark();const resume=limit.suspend();try{return await supplied.tool(call,signal)}finally{resume()}}}:undefined
+             const capability={...supplied,...(task&&meter?counted??{event:async(event:Parameters<typeof supplied.event>[0])=>{mark();return supplied.event(event)},tool:async(call:Parameters<typeof supplied.tool>[0],signal:AbortSignal)=>{mark();return supplied.tool(call,signal)}}:{}),...(limit?{signal:AbortSignal.any([supplied.signal,stopped.signal])}:{}),providerRelease:composeProviderRelease(supplied.providerRelease,release.capability)}
+             const ended=limit?.begin(()=>stopped.abort())
              const invocation=base.agent.run(named!==undefined&&named!==base.agent.model?{...given,model:named,delegated:true}:given,capability);invocations.add(invocation)
              let problem:unknown
-             try{await invocation}catch(error){problem=error}finally{invocations.delete(invocation)}
+             try{await invocation}catch(error){problem=limit?.preempt&&limit.spent?timeLimitError():error}finally{ended?.();invocations.delete(invocation)}
              const acknowledged=release.finish(),failed=problem===undefined?undefined:normalizeFailure(problem,'agent')
              if(base.context?.[durableOwner]&&base.context[durableOwner]!.writer.store.durability!=='single-writer-callback'&&!acknowledged&&(task!==undefined||callbacks.signal.aborted)&&failed?.outcome!=='not-started'&&failed?.outcome!=='refused'){releaseFailure??=new ProviderReleaseUnknown();throw releaseFailure}
              if(problem!==undefined)throw problem
@@ -743,12 +754,12 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
         // ADR-0009: a child is handed no skills; it inherits none of the parent's loaded set.
         skills:planned.subagent?session.skills?.filter(s=>planned.subagent!.skills.includes(s.id)):undefined,
         subagents:undefined,childDefinition:planned.subagent,
-        ...(planned.subagent?{policy:{budget:{...Object.fromEntries(Object.entries(shared.context?.resolvedPolicy??{}).filter(([k])=>k.startsWith('budget.')).map(([k,v])=>[k.slice(7),v.value])),maxInputBytes:planned.subagent.bounds.bytes,toolResultBytes:planned.subagent.bounds.resultBytes,turnMilliseconds:planned.subagent.bounds.milliseconds},models:{author:{model:provider?.connection??model.name,...(fallback?{fallback}:{})}},critic:{default:'off'}}}:{}),
+        ...(planned.subagent?{policy:{budget:{...Object.fromEntries(Object.entries(shared.context?.resolvedPolicy??{}).filter(([k])=>k.startsWith('budget.')).map(([k,v])=>[k.slice(7),v.value])),maxInputBytes:planned.subagent.bounds.bytes,toolResultBytes:planned.subagent.bounds.resultBytes,...(persistence?.writer.hasTaskSteps?{}:{turnMilliseconds:planned.subagent.bounds.milliseconds})},models:{author:{model:provider?.connection??model.name,...(fallback?{fallback}:{})}},critic:{default:'off'}}}:{}),
         // agent#15: the gate's Runtime tools the profile names, and nothing beside them.
         tools,callTool:childCall,
         hostTools,signal:childSignal,
         ...(model.model?{model:model.model}:{})} as EngineSession
-      if(shared.context){const members=shared.context.resolvedPolicy;base.policy={...base.policy,failover:{classes:members['failover.classes']!.value as import('./policy').FailoverClass[]},outputGuard:members.outputGuard!.value as 'off'|'redact'|'refuse',outputPatterns:members.outputPatterns!.value as import('./outputGuard').OutputPattern[],outputAllow:members.outputAllow!.value as string[],...(members['guardrail.callId']===undefined?{}:{version:2 as const,guardrail:{callId:members['guardrail.callId'].value as boolean}})}}
+      if(shared.context){const members=shared.context.resolvedPolicy;base.policy={...base.policy,failover:{classes:members['failover.classes']!.value as import('./policy').FailoverClass[]},outputGuard:members.outputGuard!.value as 'off'|'redact'|'refuse',outputPatterns:members.outputPatterns!.value as import('./outputGuard').OutputPattern[],outputAllow:members.outputAllow!.value as string[],...(members['guardrail.callId']===undefined&&members['delegation.childTimeLimit']===undefined?{}:{version:2 as const,...(members['guardrail.callId']===undefined?{}:{guardrail:{callId:members['guardrail.callId'].value as boolean}}),...(members['delegation.childTimeLimit']===undefined?{}:{delegation:{childTimeLimit:members['delegation.childTimeLimit'].value as 'task-fails'|'run-stops'}})})}}
       const child=shared.context?delegatedRoleSession(base,shared.context,shared.context.delegatedRole(profile.id)):base
       for await(const event of engine.start(bind(childDurability(child,session,task.id),task,planned.budget,runtime,meter))) {
         if(event.type==='usage'){const child=meter.contexts.at(-1);if(child)shared.context?.execution.mergeChildUsage(child.execution.state.id,event.usage,shared.context.delegatedRole(profile.id))}
@@ -828,7 +839,7 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
       thread.exchanges = [...thread.exchanges, {objective:planned.request.objective,result:shown ?? report.summary,...(more?{more}:{}),...(partial?{partial:true as const}:{})}].slice(-KEPT_EXCHANGES)
       chat.keepTask([task.id], thread)
     }
-    const TIME_LIMIT='The task reached its time limit. No automatic retry was made.'
+    const TIME_LIMIT=CHILD_TIME_LIMIT
     const BATCH_LIMIT='The batch reached its time limit, its children’s time limits end to end. No automatic retry was made.'
     /** Why a child that ran out of requests stopped (review row 6): its own budget, the share it was granted, or the request kept for the parent. */
     const outOfRequests=(task: DelegatedTask, budget: TaskBudget)=>task.modelRequests>=budget.modelRequests||refusedBy.get(task.id)==='budget'
@@ -863,11 +874,16 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
       }
       const timeout=new AbortController()
       childStops.set(task.id,timeout)
-      const timer=setTimeout(()=>timeout.abort(),planned.budget.milliseconds)
-      batch.deadlines.set(task.id,{at:Date.now()+planned.budget.milliseconds,stop:timeout})
+      // ADR-0032: in a task-steps run the limit is the child's provider time (LimitClock) and nothing puts a deadline on its
+      // signal, so the limit never cuts a durable write of the child's; elsewhere it is a wall-clock deadline, as it was.
+      const providerTime=persistence?.writer.hasTaskSteps===true
+      if(providerTime)meter.limit=new LimitClock(options.clock??systemClock,planned.budget.milliseconds,childTimeLimitStopsRun(shared.context?.resolvedPolicy))
+      const timer=providerTime?undefined:setTimeout(()=>timeout.abort(),planned.budget.milliseconds)
+      if(!providerTime)batch.deadlines.set(task.id,{at:Date.now()+planned.budget.milliseconds,stop:timeout})
       const childSignal=AbortSignal.any([batch.signal,timeout.signal])
       const timedOut=()=>timeout.signal.aborted&&!handedBack.has(task.id)
       const run: ChildRun = {text:'',progress:'',questions:[],failed:'',paused:false}
+      let stopsRun=false
       try {
         task.state='running';await publish(task)
         meter.started=Date.now();childStarts.set(task.id,meter.started)
@@ -879,7 +895,14 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
         // agent#17: what a child stopped at its time limit had written: its finished messages and its prose so far.
         const written=[run.text,run.progress].filter(part=>part.trim()).join('\n\n')
         const limited=!handedBack.has(task.id)&&(timeout.signal.aborted||batch.signal.aborted)
+        // ADR-0032: a child of a task-steps run that spent its provider time fails its own task with the time-limit reason, and
+        // the parent carries on, with no partial text. Where the policy says run-stops the request in flight was aborted and
+        // the run closes with that one time-limit failure.
+        const spent=meter.limit?.exhausted()===true&&!handedBack.has(task.id)
         if(batch.parent.aborted){task.state='interrupted';task.problem='Stopped with the parent run.'}
+        else if(spent){task.state='failed';task.problem=TIME_LIMIT;task.failure=failure('timeout','desk',meter.limit!.refused?'not-started':'unknown')
+          // Under run-stops the run stops with this one failure, once the task's record is out (the finally below).
+          stopsRun=meter.limit!.preempt}
         // agent#16 (review row 7): a source call that needs the parent's research choice is a question
         // for the parent; what the child had written is kept, partial, and the task is complete.
         else if(handedBack.has(task.id)){const asked=task.problem??HANDED_BACK;await keep(planned,profile,task,written,share,childSignal,[...run.questions,{kind:'question',text:asked}],true);task.problem=problems(asked,task.problem===asked?undefined:task.problem)}
@@ -918,6 +941,7 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
         // The child's prose is cleared from under its task when it ends; its record carries what it returned.
         if(run.streamed)await deliver({type:'message_progress',text:'',taskId:task.id})
         task.finishedAt=new Date().toISOString();await publish(task)
+        if(stopsRun)stopParent(timeLimitError())
       }
     }
     /** A task's figures as the checkpoint carries them (agent#18). */
@@ -961,7 +985,9 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
       // is due when it passes is stopped by its own first, so its time limit is the one reported.
       const stop = new AbortController()
       const deadlines = new Map<string,{at:number;stop:AbortController}>()
-      const timer = setTimeout(()=>{for(const due of deadlines.values())if(Date.now()>=due.at)due.stop.abort();stop.abort()}, planned.reduce((sum,p)=>sum+p.budget.milliseconds,0))
+      // ADR-0032: in a task-steps run each child's limit bounds its provider time, so the batch's total is those limits and the
+      // batch has no deadline of its own to cut a durable write.
+      const timer = persistence?.writer.hasTaskSteps?undefined:setTimeout(()=>{for(const due of deadlines.values())if(Date.now()>=due.at)due.stop.abort();stop.abort()}, planned.reduce((sum,p)=>sum+p.budget.milliseconds,0))
       const runSignal = AbortSignal.any([batchSignal,stop.signal])
       // agent#17: as many children at once as the connection serves requests (its concurrentRequests,
       // modelsFor's answer for the run's connection; two where it names none); the provider account of

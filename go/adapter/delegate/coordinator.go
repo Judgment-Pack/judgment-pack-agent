@@ -17,6 +17,8 @@ import (
 // Options are the coordinator's: the profiles a batch may name (TASK_PROFILES where nil).
 type Options struct {
 	Profiles []turn.TaskProfile
+	// Clock is where a child's time limit reads the time in a task-steps run (#304); nil is the system's.
+	Clock Clock
 }
 
 // With is withDelegation: an adapter whose interactive, conversational runs are offered
@@ -51,7 +53,7 @@ func With(inner adapter.Adapter, options Options) adapter.Adapter {
 		if profiles == nil {
 			profiles = turn.TaskProfiles
 		}
-		c := &coordinator{inner: inner, run: run, profiles: profiles, parentRunID: newID(), storageContext: ctx, models: map[string]string{},
+		c := &coordinator{inner: inner, run: run, profiles: profiles, clock: options.Clock, parentRunID: newID(), storageContext: ctx, models: map[string]string{},
 			refusedBy: map[string]string{}, childStarts: map[string]time.Time{}, childStops: map[string]context.CancelFunc{}, handedBack: map[string]bool{},
 			runs: agentRuns{children: map[string]int{}}, account: newAccount(), criticReserve: criticReserve(run)}
 		if run.Context != nil && run.Context.Persistence != nil {
@@ -358,8 +360,10 @@ type coordinator struct {
 	// run at once and the parent's checkpoints read their figures); childMu guards the per-child maps
 	// (models, refusedBy, childStarts, childStops, handedBack).
 	taskActionMu sync.Mutex
-	taskMu       sync.Mutex
-	childMu      sync.Mutex
+	// clock is the time source of a child's time limit (#304).
+	clock   Clock
+	taskMu  sync.Mutex
+	childMu sync.Mutex
 	// childLinks is each delegated child's narrowed principal, issued once per task (ADR-0029).
 	childLinks   map[string]childPrincipalLink
 	batchMu      sync.Mutex

@@ -15201,10 +15201,11 @@ type Policy struct {
 	Version        *int64                `json:"version,omitzero"`
 	Routing        *PolicyRouting        `json:"routing,omitzero"`
 	Guardrail      *PolicyGuardrail      `json:"guardrail,omitzero"`
+	Delegation     *PolicyDelegation     `json:"delegation,omitzero"`
 	RepeatTools    *PolicyRepeatTools    `json:"repeatTools,omitzero"`
 }
 
-var policyMembers = []string{"compaction", "records", "budget", "critic", "models", "concurrency", "pace", "taskClass", "outputGuard", "outputPatterns", "outputAllow", "failover", "version", "routing", "guardrail", "repeatTools"}
+var policyMembers = []string{"compaction", "records", "budget", "critic", "models", "concurrency", "pace", "taskClass", "outputGuard", "outputPatterns", "outputAllow", "failover", "version", "routing", "guardrail", "delegation", "repeatTools"}
 
 // UnmarshalJSON decodes a Policy object and refuses a member the closed schema does not name.
 func (v *Policy) UnmarshalJSON(data []byte) error {
@@ -15350,6 +15351,34 @@ func (v *PolicyCritic) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes a PolicyCritic object.
 func (v PolicyCritic) MarshalJSON() ([]byte, error) {
 	type plain PolicyCritic
+	return encodeObject(plain(v), nil)
+}
+
+// From policy.json#/properties/delegation. ADR-0032. What a delegated child's time limit does in a
+// task-steps run. Absent, and with childTimeLimit absent, the child's task fails with a time-limit
+// reason and the parent carries on.
+type PolicyDelegation struct {
+	ChildTimeLimit *string `json:"childTimeLimit,omitzero"`
+}
+
+var policyDelegationMembers = []string{"childTimeLimit"}
+
+// UnmarshalJSON decodes a PolicyDelegation object and refuses a member the closed schema does not name.
+func (v *PolicyDelegation) UnmarshalJSON(data []byte) error {
+	type plain PolicyDelegation
+	var p plain
+	extra, err := decodeObject(data, &p, policyDelegationMembers, true)
+	if err != nil {
+		return errorf("PolicyDelegation: %w", err)
+	}
+	*v = PolicyDelegation(p)
+	_ = extra
+	return nil
+}
+
+// MarshalJSON encodes a PolicyDelegation object.
+func (v PolicyDelegation) MarshalJSON() ([]byte, error) {
+	type plain PolicyDelegation
 	return encodeObject(plain(v), nil)
 }
 

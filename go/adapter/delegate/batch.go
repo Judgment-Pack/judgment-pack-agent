@@ -276,6 +276,11 @@ func (l childLink) ParentPrincipal() *runcontext.OpenedPrincipal {
 
 func (l childLink) Attach(sc *runcontext.SessionContext) {
 	sc.TaskDispatchCharge = func(ctx context.Context, kind, role string) error {
+		// #304: a request is not sent once the child's provider time is spent.
+		if limit := l.m.limit; limit != nil && limit.exhausted() {
+			limit.refuse()
+			return timeLimitRefusal()
+		}
 		if kind == "model" {
 			return l.coordinator.chargeChild(l.task, l.budget, true)
 		}
@@ -522,7 +527,11 @@ func (c *coordinator) runChild(ctx context.Context, p *planned, profile turn.Tas
 		}
 		budget["maxInputBytes"] = float64(p.subagent.Bounds.Bytes)
 		budget["toolResultBytes"] = float64(p.subagent.Bounds.ResultBytes)
-		budget["turnMilliseconds"] = float64(p.subagent.Bounds.Milliseconds)
+		if !c.taskStepsEnabled() {
+			// #304: in a task-steps run the sub-agent's time bound is the child's provider time (limitClock), not the
+			// engine's turn wall clock, whose expiry inside a durable commit would close the whole run.
+			budget["turnMilliseconds"] = float64(p.subagent.Bounds.Milliseconds)
+		}
 		child.Policy["budget"] = budget
 	}
 	child.Context = input

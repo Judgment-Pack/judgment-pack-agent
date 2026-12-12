@@ -176,11 +176,24 @@ func (c *coordinator) tracked(run adapter.AgentRun, m *meter) adapter.AgentRun {
 			event, tool := callbacks.Event, callbacks.Tool
 			callbacks.Event = func(ctx context.Context, held adapter.AgentEvent) error {
 				m.mark()
+				if m.limit != nil {
+					defer m.limit.suspend()()
+				}
 				return event(ctx, held)
 			}
 			callbacks.Tool = func(ctx context.Context, call adapter.AgentToolCall) (adapter.AgentToolAnswer, error) {
 				m.mark()
+				if m.limit != nil {
+					defer m.limit.suspend()()
+				}
 				return tool(ctx, call)
+			}
+			if m.limit != nil {
+				// #304: an invocation is provider time; the commits and tool calls it waits on are not.
+				invoked, cancel := context.WithCancel(ctx)
+				end := m.limit.begin(cancel)
+				defer func() { end(); cancel() }()
+				ctx = invoked
 			}
 		}
 		strict := c.run.Context != nil && c.run.Context.Persistence != nil && c.run.Context.Persistence.Writer.Store.Durability() != runcontext.RunStoreSingleWriterCallback
