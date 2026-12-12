@@ -633,3 +633,25 @@ func TestHookAppliedCallIDIsTheGuardrailsRule(t *testing.T) {
 		}
 	}
 }
+
+// v0.19.0 release review LOW (#461 parity): a call holding a number out of range is refused before the hook sees it.
+func TestHookNeverSeesANumberOutOfRange(t *testing.T) {
+	var ran []string
+	calls := 0
+	ready := hookedContext(t, &HostHooks{BeforeTool: func(context.Context, HookToolCall) (HookAnswer, error) {
+		calls++
+		return HookAnswer{Args: json.RawMessage(`{"q":1e999,"trace":"t"}`)}, nil
+	}}, lookupTool(&ran))
+	for _, args := range []string{`{"q":1e999}`, `{"q":[-1e999]}`} {
+		_, err := hookedTool(t, ready, "lookup").Execute(WithCallID(context.Background(), "call_1"), json.RawMessage(args))
+		if err == nil || !strings.Contains(err.Error(), HookNumberOutOfRange) {
+			t.Fatalf("%s: %v", args, err)
+		}
+	}
+	if calls != 0 || len(ran) != 0 {
+		t.Fatalf("hook %d, ran %v", calls, ran)
+	}
+	if _, err := hookedTool(t, ready, "lookup").Execute(WithCallID(context.Background(), "call_2"), json.RawMessage(`{"q":1e308}`)); err != nil || calls != 1 {
+		t.Fatalf("an in-range number: %v, hook %d", err, calls)
+	}
+}

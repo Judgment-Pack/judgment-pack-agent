@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter/wire"
@@ -171,6 +172,38 @@ func HookDigest(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// HookNumberOutOfRange is why a call holding a number out of the float64 range is refused before a before-tool hook.
+const HookNumberOutOfRange = "the call holds a number out of range"
+
+// holdsNonFinite is whether raw JSON holds a number that reads as an infinity.
+func holdsNonFinite(raw []byte) bool {
+	value, err := ParseJSON(raw)
+	if err != nil {
+		return false
+	}
+	var walk func(*Value) bool
+	walk = func(v *Value) bool {
+		switch v.kind {
+		case KindNumber:
+			return math.IsInf(v.n, 0) || math.IsNaN(v.n)
+		case KindArray:
+			for _, item := range v.a {
+				if walk(item) {
+					return true
+				}
+			}
+		case KindObject:
+			for _, m := range v.o {
+				if walk(m.val) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(value)
+}
+
 func hookCanonical(raw []byte) ([]byte, bool) {
 	value, err := ParseJSON(raw)
 	if err != nil {
@@ -329,6 +362,13 @@ const HookRecordedWriteRefusal = "a hook may not change a write the run records"
 // claimed.
 func (c *SessionContext) hookToolCall(ctx context.Context, name string, args json.RawMessage, recorded bool) (json.RawMessage, error) {
 	callID := CallIDOf(ctx)
+	if holdsNonFinite(args) {
+		// A number out of range would reach the tool as null once a hook's change is written back (#461): refused
+		// before the hook sees it, as the TypeScript package refuses it.
+		detail := HookRefusalDetail("tool call", HookNumberOutOfRange)
+		c.hookRefused(name, detail, callID)
+		return nil, failure.Authored("permission", detail, "tool")
+	}
 	outcome, answer, detail := runHook(ctx, c.hooks().BeforeTool, HookToolCall{Name: name, CallID: callID, Args: bytes.Clone(args)}, "args")
 	if outcome == hookPass {
 		return args, nil
