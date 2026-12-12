@@ -1052,7 +1052,9 @@ export function runVercelLoop(
     const sdkCall = async (dispatch: () => Promise<Ran>, name: string, toolCallId: string, input: unknown): Promise<McpToolResult> => {
       framed.delete(toolCallId)
       // A Gemini call whose number the provider lost is refused before anything else is asked of it (#286).
-      const { result, images, framed: data } = await (lost.refused(toolCallId) ? refuseLostNumber(name, input) : dispatch())
+      // propose_pack is not: its reader already refuses every parsed document and takes only `documentJson`,
+      // a string the provider hands on as written, and its refusal tells the model to use it.
+      const { result, images, framed: data } = await (name !== PROPOSE_PACK_TOOL && lost.refused(toolCallId) ? refuseLostNumber(name, input) : dispatch())
       if (data !== undefined) framed.set(toolCallId, data)
       if (images.length > 0) imagesByCall.set(toolCallId, imageMessage(name, images))
       return result
