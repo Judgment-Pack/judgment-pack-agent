@@ -2,13 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Judgment-Pack/judgment-pack-agent/blob/main/quality/release-baseline.schema.json",
   "title": "Release-review baseline",
-  "description": "Issue #169. The final host-visible answers one release gave on the fixed release slice, with the replay's model and effort, the provider's own usage per call, and the source and build identity of the release. A later release's review compares its candidate with it. The release step writes one for the candidate it reviews; a maintainer can record one for any checkout. Closed: scripts/release-review.mjs refuses any other member.",
+  "description": "Issue #169. The final host-visible answers one release gave on the fixed release slice, with the replay's model and effort, the provider's own usage per call, and the source and build identity of the release. A later release's review compares its candidate with it. The release step writes one for the candidate it reviews; every baseline carries a digest over its content (`bodySha256`); a maintainer can record one for any checkout. Closed: scripts/release-review.mjs refuses any other member.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["kind", "version", "slice", "replay", "source", "outcomes"],
+  "required": ["kind", "version", "slice", "replay", "source", "outcomes", "bodySha256"],
   "properties": {
     "kind": {"const": "release-review-baseline"},
     "version": {"const": 1},
+    "bodySha256": {
+      "description": "The SHA-256 over the canonical JSON (object members in sorted order, no whitespace) of {slice, replay, source, outcomes}, so the outcomes cannot be changed, or taken from another release, without the digest. The reader recomputes it and refuses a baseline whose digest differs. It is an integrity check on the file, not a signature: a review also checks the baseline against the configuration (the slice, the model and effort, the previous release's commit, tag and built-artifact digest).",
+      "$ref": "#/$defs/sha256"
+    },
     "slice": {
       "description": "The slice the outcomes answer: the SHA-256 of the slice file's bytes (which pins every corpus file by digest) and the case ids, in order.",
       "type": "object",

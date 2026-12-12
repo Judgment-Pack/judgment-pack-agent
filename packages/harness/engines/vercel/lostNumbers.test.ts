@@ -328,4 +328,138 @@ describe('the Gemini provider, as pinned (#286)', () => {
     marks.called('b')
     expect([marks.refused('a'), marks.refused('b')]).toEqual([false, true])
   })
+
+  // An event the provider's own parser joins from several `data:` lines is one frame here too (#452).
+  describe('an event split over several data lines (#452)', () => {
+    const open = '{"candidates":[{"content":{"role":"model","parts":['
+    const close = ']},"index":0}]}'
+    /** One event whose frame is cut between tokens into one `data:` line per piece. */
+    const lines = (...pieces: string[]) => pieces.map((piece) => `data: ${piece}\n`).join('') + '\n'
+    const split = lines(open, call('{"q":1}') + ',', call('{"q":1e400}') + ',', call('{"q":-1e999}'), close)
+
+    it.each([
+      ['whole', undefined],
+      ['in pieces of 1 byte', 1],
+      ['in pieces of 7 bytes', 7]
+    ] as const)('gives each call of the joined frame its mark: %s', async (_label, size) => {
+      const text = split + finish
+      const marks = lostNumbers()
+      const answer: ModelCall = async () => sse(text, size)
+      const fetch = relayFetch({ family: 'gemini', call: answer, signal: new AbortController().signal, marks })
+      const got = await fetch(`${PLACEHOLDER_ORIGIN}/v1beta/models/m:streamGenerateContent?alt=sse`, { body: '{}' })
+      expect(await got.text()).toBe(text)
+      for (const id of ['a', 'b', 'c']) marks.called(id)
+      expect(['a', 'b', 'c'].map((id) => marks.refused(id))).toEqual([false, true, true])
+    })
+
+    it('is the same through the provider, whose own parser joins the lines the same way', async () => {
+      const out = await through(split + finish, true)
+      expect(out.ids).toHaveLength(3)
+      expect(out.refused).toEqual([false, true, true])
+    })
+
+    it('ends an event at the blank line, so two events are never one frame', async () => {
+      const text = lines(open, call('{"q":1e400}'), close) + lines(open, call('{"q":1}'), close) + finish
+      const out = await through(text, true)
+      expect(out.refused).toEqual([true, false])
+    })
+
+    it('joins with a newline, takes one leading space off a value, and leaves comments and other fields out', async () => {
+      const marks = lostNumbers()
+      const seen: string[] = []
+      marks.frame = (text) => { seen.push(text) }
+      const text = ': keep-alive\r\nevent: message\r\nid: 7\r\ndata:{"a":\r\ndata:  1}\r\ndata\r\n\r\ndata: {"b":2}\r\n\r\n'
+      const fetch = relayFetch({ family: 'gemini', call: async () => piecesOf(text, 1), signal: new AbortController().signal, marks })
+      await (await fetch(`${PLACEHOLDER_ORIGIN}/v1beta/models/m:streamGenerateContent?alt=sse`, { body: '{}' })).text()
+      expect(seen).toEqual(['{"a":\n 1}\n', '{"b":2}'])
+    })
+
+    it('reads a final event that has no blank line after it, as the line alone was read before', async () => {
+      const marks = lostNumbers()
+      const seen: string[] = []
+      marks.frame = (text) => { seen.push(text) }
+      const fetch = relayFetch({ family: 'gemini', call: async () => piecesOf('data: 1\ndata: 2\n\ndata: 3\ndata: 4', 2), signal: new AbortController().signal, marks })
+      await (await fetch(`${PLACEHOLDER_ORIGIN}/v1beta/models/m:streamGenerateContent?alt=sse`, { body: '{}' })).text()
+      expect(seen).toEqual(['1\n2', '3\n4'])
+    })
+
+    it('keeps a carriage return that ends a chunk for the line feed that follows it', async () => {
+      const marks = lostNumbers()
+      const seen: string[] = []
+      marks.frame = (text) => { seen.push(text) }
+      const chunks = ['data: 1\r', '\ndata: 2\r\n\r', '\n', 'data: 3\r\n\r\n']
+      const body = new ReadableStream<Uint8Array>({ start(controller) { for (const c of chunks) controller.enqueue(new TextEncoder().encode(c)); controller.close() } })
+      const fetch = relayFetch({ family: 'gemini', call: async () => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }), signal: new AbortController().signal, marks })
+      await (await fetch(`${PLACEHOLDER_ORIGIN}/v1beta/models/m:streamGenerateContent?alt=sse`, { body: '{}' })).text()
+      expect(seen).toEqual(['1\n2', '3'])
+    })
+
+    it('looks through a long line once, however many chunks it arrives in', async () => {
+      // A line of 400 000 bytes in 100-byte chunks: scanned again from its start at each chunk, it is some 800 million characters.
+      const filler = 'x'.repeat(400_000)
+      const text = `: ${filler}\n` + event(call('{"q":1e400}')) + finish
+      const marks = lostNumbers()
+      const fetch = relayFetch({ family: 'gemini', call: async () => piecesOf(text, 100), signal: new AbortController().signal, marks })
+      const started = Date.now()
+      expect(await (await fetch(`${PLACEHOLDER_ORIGIN}/v1beta/models/m:streamGenerateContent?alt=sse`, { body: '{}' })).text()).toBe(text)
+      expect(Date.now() - started).toBeLessThan(2000)
+      marks.called('a')
+      expect(marks.refused('a')).toBe(true)
+    })
+  })
+})
+
+// One counter serves the author's model and the critic's (loop.ts, `lost`), and each request begins a new answer (#452).
+describe('the author and the critic share one reader (#452)', () => {
+  const OPTIONS = { prompt: [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'go' }] }], tools: [{ type: 'function' as const, name: 'change_record', description: 'Change', inputSchema: { type: 'object' as const } }] }
+  const modelOn = (marks: ReturnType<typeof lostNumbers>, text: () => string) => wrapLanguageModel({
+    model: createGoogleGenerativeAI({ baseURL: placeholderBase('gemini'), apiKey: 'placeholder', fetch: relayFetch({ family: 'gemini', call: async () => sse(text()), signal: new AbortController().signal, marks }) })('fixture'),
+    middleware: lostNumberMiddleware(marks)
+  })
+  const idsOf = async (model: ReturnType<typeof modelOn>) => {
+    const { stream } = await model.doStream(OPTIONS)
+    const reader = stream.getReader()
+    const ids: string[] = []
+    for (;;) {
+      const { done: ended, value } = await reader.read()
+      if (ended) break
+      if (value.type === 'tool-call') ids.push(value.toolCallId)
+    }
+    return ids
+  }
+
+  // The author's answer and the critic's are read one after the other, as the loop runs them: the critic's request
+  // starts a new answer, so what the author's marked is no longer anyone's, and the critic's calls take their own marks.
+  it('keeps each answer\'s marks to its own calls while their requests never overlap', async () => {
+    const marks = lostNumbers()
+    const author = modelOn(marks, () => event(call('{"q":1e400}'), call('{"q":1}')) + finish)
+    const critic = modelOn(marks, () => event(call('{"q":2}'), call('{"q":-1e999}')) + finish)
+    const authored = await idsOf(author)
+    expect(authored.map((id) => marks.refused(id))).toEqual([true, false])
+    const criticised = await idsOf(critic)
+    expect(criticised.map((id) => marks.refused(id))).toEqual([false, true])
+    // The author's next request begins its own answer again, and the critic's marks are dropped with the old one.
+    const again = await idsOf(author)
+    expect(again.map((id) => marks.refused(id))).toEqual([true, false])
+  })
+
+  // What the shared counter cannot do, stated as the contract it has: a request that begins while another answer is
+  // still being counted drops that answer's marks, so its calls are refused rather than run on the other's marks.
+  it('refuses the calls of an answer that a second request cut off, rather than marking them from the wrong one', async () => {
+    const marks = lostNumbers()
+    const author = modelOn(marks, () => event(call('{"q":1}')) + finish)
+    const critic = modelOn(marks, () => event(call('{"q":2}')) + finish)
+    const { stream } = await author.doStream(OPTIONS)
+    // The critic's request is sent before the author's calls have been counted.
+    expect(await idsOf(critic)).toHaveLength(1)
+    const reader = stream.getReader()
+    const ids: string[] = []
+    for (;;) {
+      const { done: ended, value } = await reader.read()
+      if (ended) break
+      if (value.type === 'tool-call') ids.push(value.toolCallId)
+    }
+    expect(ids).toHaveLength(1)
+    expect(marks.refused(ids[0]!)).toBe(true)
+  })
 })

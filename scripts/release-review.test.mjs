@@ -5,18 +5,20 @@ import {readFileSync,mkdtempSync,writeFileSync,existsSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
-import {validateReviewConfig,withThreshold,validateBaseline,checkBaseline,reviewReport,validateReviewReport,reviewTransport,EFFORTS} from './release-review.mjs'
+import {validateReviewConfig,withThreshold,validateBaseline,baselineDigest,checkBaseline,reviewReport,validateReviewReport,reviewTransport,EFFORTS} from './release-review.mjs'
 import {transport} from './release-quality.mjs'
 
 const ids=['model-policy-refusal','model-recorded-tool-result']
 const slice={cases:ids.map(id=>({id}))},sliceSha='c'.repeat(64)
-const config=()=>({kind:'release-review-config',authorized:true,model:'offline-test-model',effort:'low',credentialEnv:'QUALITY_TEST_KEY',endpoint:'https://example.invalid/v1/chat/completions',priorRef:'v0.18.0',priorCommit:'a'.repeat(40),candidateCommit:'b'.repeat(40),sliceSha256:sliceSha,maxCallsPerCase:4,maxInputTokens:32768,maxOutputTokens:512,maxTotalTokens:266240,timeoutMs:1000,maxResponseBytes:10000,changeThreshold:0.5})
+const config=()=>({kind:'release-review-config',authorized:true,model:'offline-test-model',effort:'low',credentialEnv:'QUALITY_TEST_KEY',endpoint:'https://example.invalid/v1/chat/completions',priorRef:'v0.18.0',priorCommit:'a'.repeat(40),priorArtifactSha256:'d'.repeat(64),candidateCommit:'b'.repeat(40),sliceSha256:sliceSha,maxCallsPerCase:4,maxInputTokens:32768,maxOutputTokens:512,maxTotalTokens:266240,timeoutMs:1000,maxResponseBytes:10000,changeThreshold:0.5})
 const priorSource={commit:'a'.repeat(40),version:'0.18.0',artifactSha256:'d'.repeat(64)},candidateSource={commit:'b'.repeat(40),version:'0.19.0',artifactSha256:'e'.repeat(64)}
 const call={input:12,output:4,cached:0}
 const answersOf=(second='The recorded schema is recorded.')=>[['Public policy explanation.'],[second]]
 const outcomes=(answers,usage)=>ids.map((id,i)=>({id,answers:answers[i],usage:usage[i]}))
 const reported=()=>[[{...call}],[{...call},{...call}]]
-const baseline=()=>({kind:'release-review-baseline',version:1,slice:{sha256:sliceSha,cases:[...ids]},replay:{model:'offline-test-model',effort:'low'},source:{...priorSource},outcomes:outcomes(answersOf(),reported())})
+// A baseline as the tool writes it: the digest over its content last. `rebound` is a mutated copy with its digest made again, so a test of one rule is not caught by the digest first.
+const rebound=b=>({...b,bodySha256:baselineDigest(b)})
+const baseline=()=>rebound({kind:'release-review-baseline',version:1,slice:{sha256:sliceSha,cases:[...ids]},replay:{model:'offline-test-model',effort:'low'},source:{...priorSource},outcomes:outcomes(answersOf(),reported())})
 const candidate=(answers=answersOf(),usage=reported())=>({source:{...candidateSource},outcomes:outcomes(answers,usage)})
 const report=(c,cand,provenance='live')=>reviewReport(c,provenance,baseline(),cand)
 const key='offline-fixture-key'
@@ -36,7 +38,7 @@ test('the model, the effort, the budget and the threshold must each be stated, o
  for(const bad of [0,-1,1.5,NaN,'1000'])assert.throws(()=>validateReviewConfig({...c,maxTotalTokens:bad}),/budget must be stated/,String(bad))
  assert.throws(()=>validateReviewConfig(without('changeThreshold')),/threshold must be stated/)
  for(const bad of [-0.1,1.1,NaN,Infinity,'0.5'])assert.throws(()=>validateReviewConfig({...c,changeThreshold:bad}),/threshold/,String(bad))
- for(const change of [{authorized:false},{maxTotalTokens:266241},{maxCallsPerCase:5},{maxInputTokens:32769},{maxOutputTokens:513},{endpoint:'http://example.invalid/v1/chat/completions'},{endpoint:'https://u:p@example.invalid/v1/chat/completions'},{credentialEnv:'lower'},{candidateCommit:'a'.repeat(40)},{priorRef:'0.18.0'},{sliceSha256:'short'}])assert.throws(()=>validateReviewConfig({...c,...change}),undefined,JSON.stringify(change))
+ for(const change of [{authorized:false},{maxTotalTokens:266241},{maxCallsPerCase:5},{maxInputTokens:32769},{maxOutputTokens:513},{endpoint:'http://example.invalid/v1/chat/completions'},{endpoint:'https://u:p@example.invalid/v1/chat/completions'},{credentialEnv:'lower'},{candidateCommit:'a'.repeat(40)},{priorRef:'0.18.0'},{priorArtifactSha256:'short'},{priorArtifactSha256:undefined},{sliceSha256:'short'}])assert.throws(()=>validateReviewConfig({...c,...change}),undefined,JSON.stringify(change))
  assert.deepEqual(EFFORTS,['off','low','medium','high','ultra'])
  // The shipped proposal is a template, not an authorization.
  assert.throws(()=>validateReviewConfig(JSON.parse(readFileSync(new URL('../quality/release-review.proposed.json',import.meta.url)))))
@@ -68,10 +70,11 @@ test('a baseline holds exactly the members of its schema and nothing else',()=>{
   sourceCommit:b=>{b.source.commit='abc'},sourceVersion:b=>{b.source.version='v0.18.0'},sourceBuild:b=>{b.source.artifactSha256='f'},
   order:b=>{b.outcomes.reverse()},missingOutcome:b=>{b.outcomes.pop()},noAnswers:b=>{b.outcomes[0].answers=[]},blankAnswer:b=>{b.outcomes[0].answers=[' ']},
   noUsage:b=>{b.outcomes[0].usage=[]},zeroUsage:b=>{b.outcomes[0].usage=[{input:0,output:0,cached:0}]},cachedOver:b=>{b.outcomes[0].usage=[{input:2,output:1,cached:3}]},
+  digestMissing:b=>{delete b.bodySha256},digestShort:b=>{b.bodySha256='abc'},digestOther:b=>{b.bodySha256='0'.repeat(64)},
   mixedRow:b=>{b.outcomes[0].usage=[{absent:true,input:1}]},falseAbsent:b=>{b.outcomes[0].usage=[{absent:false}]},outcomeExtra:b=>{b.outcomes[0].cost=0}
  }
  for(const [name,mutate] of Object.entries(mutations)){const b=baseline();mutate(b);assert.throws(()=>validateBaseline(b),undefined,name)}
- const absent=baseline();absent.outcomes[0].usage=[{absent:true}];assert.doesNotThrow(()=>validateBaseline(absent))
+ const absent=baseline();absent.outcomes[0].usage=[{absent:true}];assert.doesNotThrow(()=>validateBaseline(rebound(absent)))
 })
 test('the schema file names the same members the reader accepts',()=>{
  const schema=JSON.parse(readFileSync(new URL('../quality/release-baseline.schema.json',import.meta.url)))
@@ -123,14 +126,14 @@ test('usage a provider did not report is absent in the report, never zero',()=>{
 test('a baseline of another slice, model, effort or release is refused before anything is spent',()=>{
  const c=config(),check=(b,s=slice,cc=c,sha=sliceSha)=>checkBaseline(cc,s,sha,b,candidateSource)
  assert.doesNotThrow(()=>check(baseline()))
- const other=baseline();other.slice.sha256='9'.repeat(64);assert.throws(()=>check(other),/another corpus slice/)
+ const other=rebound({...baseline(),slice:{...baseline().slice,sha256:'9'.repeat(64)}});assert.throws(()=>check(other),/another corpus slice/)
  assert.throws(()=>check(baseline(),slice,c,'9'.repeat(64)),/another corpus slice/)
  assert.throws(()=>check(baseline(),{cases:[{id:ids[0]}]}),/another corpus slice/)
  assert.throws(()=>check(baseline(),{cases:[{id:ids[1]},{id:ids[0]}]}),/another corpus slice/)
- const model=baseline();model.replay.model='another-model';assert.throws(()=>check(model),/another model or effort/)
- const effort=baseline();effort.replay.effort='high';assert.throws(()=>check(effort),/another model or effort/)
+ const model=rebound({...baseline(),replay:{model:'another-model',effort:'low'}});assert.throws(()=>check(model),/another model or effort/)
+ const effort=rebound({...baseline(),replay:{model:'offline-test-model',effort:'high'}});assert.throws(()=>check(effort),/another model or effort/)
  assert.throws(()=>check(baseline(),slice,{...c,priorCommit:'9'.repeat(40)}),/not the previous release/)
- const self=baseline();self.source.commit=candidateSource.commit;assert.throws(()=>checkBaseline({...c,priorCommit:candidateSource.commit},slice,sliceSha,self,candidateSource),/not the previous release/)
+ const self=rebound({...baseline(),source:{...priorSource,commit:candidateSource.commit}});assert.throws(()=>checkBaseline({...c,priorCommit:candidateSource.commit},slice,sliceSha,self,candidateSource),/not the previous release/)
 })
 test('only a live report that still follows from its rows is accepted',()=>{
  const c=config(),live=report(c,candidate(answersOf('A different schema sentence.')))
@@ -173,4 +176,43 @@ test('only a missing usage member is absent; a usage that is present is read as 
  // The older comparison keeps its refusal: the option is the review's alone.
  const strict=transport({...config(),inputNanoUsdPerToken:1,cachedInputNanoUsdPerToken:1,outputNanoUsdPerToken:1,maxNanoUsd:266240},key,{fetchImpl:async()=>response(completion())})
  await assert.rejects(strict.call(request()),/usage may be incomplete/)
+})
+
+test('a baseline carries a digest over its content, and a reader refuses one whose content differs from it',()=>{
+ // Written out by hand and hashed with sha256sum, with the members in sorted order and no whitespace.
+ const body='{"outcomes":[{"answers":["x"],"id":"a","usage":[{"absent":true}]}],"replay":{"effort":"low","model":"m"},"slice":{"cases":["a"],"sha256":"'+'1'.repeat(64)+'"},"source":{"artifactSha256":"'+'2'.repeat(64)+'","commit":"'+'3'.repeat(40)+'","version":"0.18.0"}}'
+ const known='680c0f890fd6d7687dac6f6f2161ca5f6f74b83bba5ab8f8a8de2cf1ec56b043'
+ assert.equal(baselineDigest(JSON.parse(body)),known)
+ // The digest does not depend on the order the members were written in, nor on the digest's own place.
+ const parsed=JSON.parse(body),shuffled={source:parsed.source,outcomes:parsed.outcomes,bodySha256:'x',slice:parsed.slice,replay:{model:'m',effort:'low'}}
+ assert.equal(baselineDigest(shuffled),known)
+ // An answer, a usage row, an identity or a case changed after the digest was made is refused, whatever else holds.
+ const edits={
+  answer:b=>{b.outcomes[1].answers=['Another sentence.']},usage:b=>{b.outcomes[0].usage=[{input:13,output:4,cached:0}]},
+  commit:b=>{b.source.commit='9'.repeat(40)},version:b=>{b.source.version='0.17.0'},build:b=>{b.source.artifactSha256='9'.repeat(64)},
+  model:b=>{b.replay.model='another-model'},sliceDigest:b=>{b.slice.sha256='9'.repeat(64)}
+ }
+ for(const [name,edit] of Object.entries(edits)){const b=baseline();edit(b);assert.throws(()=>validateBaseline(b),/digest differs/,name);assert.doesNotThrow(()=>validateBaseline(rebound(b)),name)}
+ // A baseline whose outcomes came from another release carries that release's digest and does not pass as this one's.
+ const spliced=baseline();spliced.outcomes=outcomes(answersOf('The schema of another release.'),reported());assert.throws(()=>validateBaseline(spliced),/digest differs/)
+})
+test('a baseline is the previous release by its commit, its tag and its built artifact, or nothing is spent',()=>{
+ const c=config(),check=(b,cc=c)=>checkBaseline(cc,slice,sliceSha,b,candidateSource)
+ assert.doesNotThrow(()=>check(baseline()))
+ // The tag the configuration names must be the version the baseline records.
+ assert.throws(()=>check(baseline(),{...c,priorRef:'v0.17.0'}),/not the previous release/)
+ assert.throws(()=>check(rebound({...baseline(),source:{...priorSource,version:'0.18.1'}})),/not the previous release/)
+ // And the artifact the maintainer states for the previous release must be the one the baseline names.
+ assert.throws(()=>check(baseline(),{...c,priorArtifactSha256:'9'.repeat(64)}),/another build/)
+ assert.throws(()=>check(rebound({...baseline(),source:{...priorSource,artifactSha256:'9'.repeat(64)}})),/another build/)
+ // A report names the baseline's build as the configuration does.
+ const live=report(c,candidate())
+ assert.equal(validateReviewReport(c,structuredClone(live)).identities.baseline.artifactSha256,'d'.repeat(64))
+ assert.throws(()=>validateReviewReport({...c,priorArtifactSha256:'9'.repeat(64)},structuredClone(live)),/live evidence/)
+})
+test('the older comparison\'s incomplete report keeps its shape: absentCalls belongs to the release review alone',()=>{
+ const older=transport({...config(),inputNanoUsdPerToken:1,cachedInputNanoUsdPerToken:1,outputNanoUsdPerToken:1,maxNanoUsd:266240},key,{fetchImpl:async()=>response(completion({prompt_tokens:12,completion_tokens:4,total_tokens:16}))})
+ assert.deepEqual(Object.keys(older.summary()),['calls','totalTokens','nanoUsd','costUsd','uncertain'])
+ const review=reviewTransport(config(),key,{fetchImpl:async()=>response(completion())})
+ assert.deepEqual(Object.keys(review.summary()),['calls','totalTokens','nanoUsd','costUsd','uncertain','absentCalls'])
 })
