@@ -33,7 +33,7 @@ export function validateReviewConfig(c){
  let url;try{url=new URL(c.endpoint)}catch{fail('explicit HTTPS chat completions endpoint required')}
  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||!url.pathname.endsWith('/chat/completions'))fail('explicit HTTPS chat completions endpoint required')
  if(!integer(c.timeoutMs,1)||!integer(c.maxResponseBytes,1)||c.timeoutMs>120000||c.maxResponseBytes>1048576)fail('bounded replay limits required')
- if(!/^v\d+\.\d+\.\d+$/.test(c.priorRef)||!commit(c.priorCommit)||!commit(c.candidateCommit)||c.priorCommit===c.candidateCommit||!hex(c.sliceSha256,64))fail('exact identities of a distinct previous release and candidate, and the slice digest, required')
+ if(!/^v\d+\.\d+\.\d+$/.test(c.priorRef)||!commit(c.priorCommit)||!commit(c.candidateCommit)||c.priorCommit===c.candidateCommit||!hex(c.sliceSha256,64)||!hex(c.priorArtifactSha256,64))fail('exact identities of a distinct previous release and candidate, the previous release\'s built artifact digest, and the slice digest, required')
  return c
 }
 /** The maintainer's threshold may come from a flag; the flag wins over the file. */
@@ -50,10 +50,14 @@ function usageProblem(u){
  if(!integer(u.input,1)||!integer(u.output,1)||!integer(u.cached)||u.cached>u.input)fail('invalid usage row')
 }
 const answersProblem=a=>{if(!Array.isArray(a)||!a.length||a.some(x=>!text(x)))fail('partial answer evidence')}
+/** The same JSON with every object's members in sorted order, so a digest does not depend on how a file was written out. */
+const canonical=v=>Array.isArray(v)?v.map(canonical):object(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v
+/** The digest a baseline records over everything it says but the digest itself: its slice, replay, source and outcomes. */
+export const baselineDigest=b=>digest(canonical({slice:b.slice,replay:b.replay,source:b.source,outcomes:b.outcomes}))
 const sourceProblem=s=>{closed(s,['commit','version','artifactSha256'],'source');if(!commit(s.commit)||!/^\d+\.\d+\.\d+$/.test(s.version)||!hex(s.artifactSha256,64))fail('source and build identity required')}
 
 export function validateBaseline(b){
- closed(b,['kind','version','slice','replay','source','outcomes'],'baseline')
+ closed(b,['kind','version','slice','replay','source','outcomes','bodySha256'],'baseline')
  if(b.kind!==BASELINE_KIND||b.version!==1)fail('not a release-review baseline of version 1')
  closed(b.slice,['sha256','cases'],'baseline slice')
  if(!hex(b.slice.sha256,64)||!Array.isArray(b.slice.cases)||!b.slice.cases.length||b.slice.cases.some(id=>!text(id)))fail('baseline slice identity required')
@@ -62,18 +66,26 @@ export function validateBaseline(b){
  sourceProblem(b.source)
  if(!Array.isArray(b.outcomes)||!same(b.outcomes.map(o=>o?.id),b.slice.cases))fail('baseline outcomes differ from its slice')
  for(const o of b.outcomes){closed(o,['id','answers','usage'],'baseline outcome');answersProblem(o.answers);if(!Array.isArray(o.usage)||!o.usage.length)fail('baseline usage rows required');o.usage.forEach(usageProblem)}
+ if(!hex(b.bodySha256,64)||b.bodySha256!==baselineDigest(b))fail('baseline digest differs from its outcomes')
  return b
 }
-/** The baseline must be this release's previous release, on this slice, under this model and effort; otherwise nothing is spent. */
+/**
+ * The baseline must be this release's previous release, on this slice, under this model and effort; otherwise nothing is spent.
+ * The previous release is named three ways, and all three must be the one release: its commit, its tag (the package version
+ * the baseline records) and the digest of its built artifact, which the maintainer states in the configuration.
+ */
 export function checkBaseline(c,slice,sliceSha256,b,candidate){
  validateBaseline(b)
  if(b.slice.sha256!==sliceSha256||!same(b.slice.cases,slice.cases.map(row=>row.id)))fail('baseline records another corpus slice')
  if(b.replay.model!==c.model||b.replay.effort!==c.effort)fail('baseline was recorded under another model or effort')
  if(b.source.commit!==c.priorCommit||b.source.commit===candidate.commit)fail('baseline is not the previous release')
+ if(`v${b.source.version}`!==c.priorRef)fail('baseline is not the previous release')
+ if(b.source.artifactSha256!==c.priorArtifactSha256)fail('baseline records another build of the previous release')
  return b
 }
 export function makeBaseline(c,slice,sliceSha256,source,cases){
- return {kind:BASELINE_KIND,version:1,slice:{sha256:sliceSha256,cases:slice.cases.map(row=>row.id)},replay:{model:c.model,effort:c.effort},source,outcomes:cases.map(({id,answers,usage})=>({id,answers,usage}))}
+ const body={slice:{sha256:sliceSha256,cases:slice.cases.map(row=>row.id)},replay:{model:c.model,effort:c.effort},source,outcomes:cases.map(({id,answers,usage})=>({id,answers,usage}))}
+ return {kind:BASELINE_KIND,version:1,...body,bodySha256:baselineDigest(body)}
 }
 /** One side's replay: the answers, and the provider's own usage per call (absent where the provider sent none). */
 export async function replaySide(root,c,slice,wire,key){
@@ -107,7 +119,7 @@ export function validateReviewReport(c,r){
  validateReviewConfig(c)
  if(r?.kind!==REPORT_KIND||r.provenance!=='live'||r.configSha256!==digest(c))fail('live evidence with exact configuration required')
  sourceProblem(r.identities?.baseline);sourceProblem(r.identities?.candidate)
- if(r.identities.baseline.commit!==c.priorCommit||r.identities.candidate.commit!==c.candidateCommit)fail('report release identities differ')
+ if(r.identities.baseline.commit!==c.priorCommit||r.identities.candidate.commit!==c.candidateCommit||r.identities.baseline.artifactSha256!==c.priorArtifactSha256)fail('report release identities differ')
  if(!Array.isArray(r.rows)||!r.rows.length)fail('partial comparison')
  if(r.slice?.sha256!==c.sliceSha256||!same(r.slice.cases,r.rows.map(row=>row.id)))fail('report records another corpus slice')
  for(const row of r.rows){
@@ -133,6 +145,8 @@ export async function review({c,root,slice,sliceSha256,baseline,source,wire,key,
 /** Replay a checkout and keep its outcomes as a baseline for a later release's review. */
 export async function record({c,root,slice,sliceSha256,source,wire,key}){
  validateReviewConfig(c)
+ // The checkout recorded is the previous release the configuration names, down to its built artifact.
+ if(source.commit!==c.priorCommit||`v${source.version}`!==c.priorRef||source.artifactSha256!==c.priorArtifactSha256)fail('the checkout is not the previous release the configuration names')
  const cases=await replaySide(root,c,slice,wire,key)
  if(wire.summary().uncertain)fail('incomplete provider usage')
  return makeBaseline(c,slice,sliceSha256,source,cases)
@@ -162,34 +176,39 @@ export async function main(args,{inspect=inspectRelease,fetchImpl,env=process.en
  if(command!=='run'&&command!=='record')fail('usage: run|record|validate')
  if(rest.length!==(command==='run'?5:3))fail(command==='run'?'usage: run CONFIG SLICE CANDIDATE_CHECKOUT BASELINE REPORT NEXT_BASELINE':'usage: record CONFIG SLICE CHECKOUT OUT')
  const c=validateReviewConfig(withThreshold(read(configPath),flags.threshold))
- const [slicePath,root,...files]=rest.map(p=>resolve(p)),key=env[c.credentialEnv]
- if(!key||key.length<8)fail('configured provider credential is absent')
+ const [slicePath,root,...files]=rest.map(p=>resolve(p))
+ const outputs=command==='run'?files.slice(1):files
+ if(command==='run'&&outputs[0]===outputs[1])fail('REPORT and NEXT_BASELINE must be different paths')
  const source=command==='run'?inspect(root,c.candidateCommit):inspect(root,c.priorCommit,c.priorRef)
  const slice=loadSlice(root,slicePath,c.sliceSha256),sliceSha256=c.sliceSha256
- const outputs=command==='run'?files.slice(1):files
  if(outputs.some(existsSync))fail('output paths must be new')
+ // A baseline that is not the previous release on this slice is refused before the credential is read, a file is made or a token is spent; review() checks it again.
+ const baseline=command==='run'?read(files[0]):undefined
+ if(baseline!==undefined)checkBaseline(c,slice,sliceSha256,baseline,source)
+ const key=env[c.credentialEnv]
+ if(!key||key.length<8)fail('configured provider credential is absent')
  const wire=reviewTransport(c,key,fetchImpl===undefined?{}:{fetchImpl})
  if(command==='record'){
-  const baseline=validateBaseline(await record({c,root,slice,sliceSha256,source,wire,key}))
-  writeFileSync(files[0],json(baseline),{flag:'wx',mode:0o600})
-  console.log(`release review: recorded ${baseline.outcomes.length} outcomes of ${source.version}`);return 0
+  const recorded=validateBaseline(await record({c,root,slice,sliceSha256,source,wire,key}))
+  writeFileSync(files[0],json(recorded),{flag:'wx',mode:0o600})
+  console.log(`release review: recorded ${recorded.outcomes.length} outcomes of ${source.version}`);return 0
  }
- const baseline=read(files[0]),[reportPath,nextPath]=files.slice(1)
- // Refuse a mismatched baseline before a file is made or a token is spent; review() checks it again.
- checkBaseline(c,slice,sliceSha256,baseline,source)
+ const [reportPath,nextPath]=outputs
  closeSync(openSync(reportPath,'wx',0o600))
  const marker=(status,more={})=>json({kind:'release-review-incomplete',provenance:'live',configSha256:digest(c),status,...more})
  writeFileSync(reportPath,marker('started'))
- let result
- try{result=await review({c,root,slice,sliceSha256,baseline,source,wire,key})}
- catch{
-  writeFileSync(reportPath,marker('incomplete',{usage:wire.rows.map(usageRow),progress:progress(wire)}))
+ // From the first send on, any failure leaves the incomplete report with the usage already spent, never the bare `started` marker.
+ try{
+  const result=await review({c,root,slice,sliceSha256,baseline,source,wire,key})
+  if(!same(source,inspect(root,c.candidateCommit)))fail('release changed during replay')
+  validateReviewReport(c,result.report)
+  writeFileSync(reportPath,json(result.report))
+  writeFileSync(nextPath,json(validateBaseline(result.next)),{flag:'wx',mode:0o600})
+  console.log(summary(result.report));return result.code
+ }catch{
+  // A report written before a later write failed is replaced too: a report without the next baseline is no evidence.
+  try{writeFileSync(reportPath,marker('incomplete',{usage:wire.rows.map(usageRow),progress:progress(wire)}))}catch{}
   fail('live replay incomplete; retained known usage; no release evidence accepted')
  }
- if(!same(source,inspect(root,c.candidateCommit)))fail('release changed during replay')
- validateReviewReport(c,result.report)
- writeFileSync(reportPath,json(result.report))
- writeFileSync(nextPath,json(validateBaseline(result.next)),{flag:'wx',mode:0o600})
- console.log(summary(result.report));return result.code
 }
 if(process.argv[1]&&resolve(process.argv[1])===resolve(new URL(import.meta.url).pathname))main(process.argv.slice(2)).then(code=>{process.exitCode=code}).catch(()=>{console.error('release review refused: invalid configuration, scope, baseline, budget, provider or evidence; no raw provider details emitted');process.exitCode=1})

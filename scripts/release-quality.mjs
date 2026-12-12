@@ -61,7 +61,8 @@ export function transport(c,key,{fetchImpl=globalThis.fetch,provenance='live',ab
  let total=0,nanoUsd=0,calls=0,uncertain=false,unknown=0,unknownNanoUsd=0
  const rows=[]
  return {
-  rows,summary:()=>({calls,totalTokens:total,nanoUsd,costUsd:usd(nanoUsd),uncertain,absentCalls:rows.filter(row=>row.absent).length}),
+  // `absentCalls` is the release review's member alone: the older comparison's incomplete report keeps the shape it had.
+  rows,summary:()=>({calls,totalTokens:total,nanoUsd,costUsd:usd(nanoUsd),uncertain,...(absentUsage?{absentCalls:rows.filter(row=>row.absent).length}:{})}),
   async call(request){
    if(uncertain)fail('earlier provider attempt is incomplete')
    if(request?.suffix!=='chat/completions')fail('unexpected endpoint suffix')
