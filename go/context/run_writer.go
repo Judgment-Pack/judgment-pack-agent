@@ -46,6 +46,16 @@ type DurableDispatch struct {
 	RepeatResultJson *string                             `json:"repeatResultJson,omitempty"`
 	Failure          *contract.Failure                   `json:"failure,omitempty"`
 	Artifacts        []ArtifactObservation               `json:"artifacts,omitempty"`
+	// HookResult is a host call's result as the host's after-tool hook replaced it (ADR-0033); Result stays the host's.
+	HookResult *DurableHookResult `json:"hookResult,omitempty"`
+}
+
+// DurableHookResult is the replacement the host's after-tool hook gave for a host call's result (ADR-0033): in the
+// form the record holds it (#343), which the model was given and a replay gives it again without running the hook,
+// and the sha256 of its canonical JSON, hook_applied's digest.
+type DurableHookResult struct {
+	Result json.RawMessage `json:"result"`
+	Digest string          `json:"digest"`
 }
 type DurableObservation struct {
 	ID         string               `json:"id"`
@@ -782,6 +792,7 @@ func (w *RunWriter) saveLocked(ctx context.Context, binding RunBinding, state *c
 		}
 		patch["UsageBudget"] = &held
 	}
+	// ADR-0033: a row holding a hook's replacement is checkpoint 7, which writeRecord selects by the member.
 	for _, row := range w.book.Dispatches {
 		if row.PlanPause != nil {
 			patch["Version"] = int64(3)
@@ -1856,6 +1867,17 @@ func invokeDurable[T any](ctx context.Context, binding *RunBinding, kind, source
 					if err != nil {
 						return zero, err
 					}
+					// ADR-0033: a replayed call is given the replacement its row holds, and its hook is not run again.
+					if hold := afterToolHoldOf(ctx); hold != nil && kind == "host" {
+						hold.replayed = true
+						if row.HookResult != nil {
+							shown, err := ParseJSON(row.HookResult.Result)
+							if err != nil || HookDigest([]byte(CanonicalJSON(shown))) != row.HookResult.Digest {
+								return zero, &ContinuationNotRecoverable{}
+							}
+							hold.keep(ReadToolResult(shown))
+						}
+					}
 					return any(ReadToolResult(parsed)).(T), nil
 				}
 				var result T
@@ -2065,11 +2087,23 @@ func invokeDurable[T any](ctx context.Context, binding *RunBinding, kind, source
 			runErr = jobCancelUnrecorded()
 		}
 	}
+	// ADR-0033: the host's after-tool hook, run once the receipt has verified and outside the writer's lock; its
+	// replacement is recorded with the result below. A refusal is the call's failure: the row holds an unknown outcome.
+	var hookHold *afterToolHold
+	if kind == "host" && jobStart == nil && jobCancel == nil {
+		hookHold = afterToolHoldOf(ctx)
+	}
+	callerCtx := ctx
 	if runErr == nil && admit != nil && ctx.Err() == nil {
 		// The execution ended within its deadline. The check has the rest of the source's deadline,
 		// and its outcome is this dispatch's whenever it ends: the time it takes is not the call's.
 		ctx = context.WithoutCancel(ctx)
 		runErr = admit(value)
+	}
+	if hookHold != nil && runErr == nil {
+		if result, ok := any(value).(ToolResult); ok {
+			hookHold.given, runErr = hookHold.run(callerCtx, result)
+		}
 	}
 	if jobStart != nil && runErr == nil {
 		composed, err := w.finishJobStart(ctx, jobStart)
@@ -2163,6 +2197,14 @@ func invokeDurable[T any](ctx context.Context, binding *RunBinding, kind, source
 						if held := receiptAdmissionOf(ctx); err == nil && admit != nil && held != nil {
 							err = held.deliver(w.recordedResultLocked)
 						}
+						// ADR-0033: the hook's replacement passes the same record guard, and the model is given that form.
+						if err == nil && hookHold != nil && hookHold.given != nil {
+							var shown ToolResult
+							if shown, err = w.recordedResultLocked(*hookHold.given); err == nil {
+								hookHold.keep(shown)
+								updated.HookResult = &DurableHookResult{Result: bytes.Clone(hookHold.shown.JSON()), Digest: hookHold.digest}
+							}
+						}
 						if err != nil {
 							w.fatal = &StorageOutcomeUnknown{cause: err}
 							return zero, w.fatal
@@ -2228,6 +2270,7 @@ func invokeDurable[T any](ctx context.Context, binding *RunBinding, kind, source
 				w.book.Dispatches[i].State = "unknown"
 				w.book.Dispatches[i].Result = nil
 				w.book.Dispatches[i].RepeatResultJson = nil
+				w.book.Dispatches[i].HookResult = nil
 				w.book.Dispatches[i].Artifacts = nil
 			}
 		}

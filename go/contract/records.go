@@ -103,7 +103,8 @@ func recordVersion(kind string, value any) (int64, error) {
 		return 0, errRecord
 	}
 	// ADR-0029: checkpoint 4 and event 3 carry a delegated run's principal. #275: checkpoints 5 and 6 carry a kept
-	// approval text, with no principal and with one.
+	// approval text, with no principal and with one. ADR-0033: checkpoint 7 is checkpoint 3 plus later members, with
+	// neither, written only where a durable row holds a host hook's replacement.
 	current := int64(1)
 	if kind == "policy" {
 		current = 2
@@ -112,7 +113,7 @@ func recordVersion(kind string, value any) (int64, error) {
 		current = 3
 	}
 	if kind == "checkpoint" {
-		current = 6
+		current = 7
 	}
 	version := int64(f)
 	if version > current {
@@ -617,9 +618,16 @@ func StampFeatureEvent(event RunEvent) RunEvent {
 }
 
 // delegatedEvent reports an event that holds what only event 3 does: a delegated run's principal, a checkpoint from
-// version 4, a kept approval text (ADR-0029, #275) or the call a guardrail refuses (ADR-0031).
+// version 4, a kept approval text (ADR-0029, #275), the call a guardrail refuses (ADR-0031) or a host hook's
+// change or refusal (ADR-0033).
 func delegatedEvent(event RunEvent) bool {
-	return event.DelegatedTask != nil && event.DelegatedTask.Principal != nil || event.ToolCall != nil && event.ToolCall.Principal != nil || event.ToolResult != nil && event.ToolResult.Principal != nil || event.Guardrail != nil && (event.Guardrail.Principal != nil || event.Guardrail.CallID != nil) || event.ExecutionCheckpoint != nil && event.ExecutionCheckpoint.Checkpoint.Version >= 4 || event.BudgetPaused != nil && event.BudgetPaused.Checkpoint.Version >= 4 || event.ApprovalRequested != nil && event.ApprovalRequested.Request != nil
+	return hookEvent(event) || event.DelegatedTask != nil && event.DelegatedTask.Principal != nil || event.ToolCall != nil && event.ToolCall.Principal != nil || event.ToolResult != nil && event.ToolResult.Principal != nil || event.Guardrail != nil && (event.Guardrail.Principal != nil || event.Guardrail.CallID != nil) || event.ExecutionCheckpoint != nil && event.ExecutionCheckpoint.Checkpoint.Version >= 4 || event.BudgetPaused != nil && event.BudgetPaused.Checkpoint.Version >= 4 || event.ApprovalRequested != nil && event.ApprovalRequested.Request != nil
+}
+
+// hookEvent reports a record only a host hook makes (ADR-0033): its change, its refusal, or the output guard's refusal
+// of a model request a hook changed. A run with no hooks makes none, and its records keep their versions.
+func hookEvent(event RunEvent) bool {
+	return event.HookApplied != nil || event.Guardrail != nil && event.Guardrail.Reason != nil && *event.Guardrail.Reason == "host hook refused" || event.OutputGuarded != nil && event.OutputGuarded.Where == "model request"
 }
 
 // stampEventVersion sets one version on the event's variant.

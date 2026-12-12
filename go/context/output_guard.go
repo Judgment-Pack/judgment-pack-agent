@@ -98,6 +98,8 @@ type outputCompiled struct {
 type OutputGuard struct {
 	DeclaredNames map[string]bool
 	mu            sync.Mutex
+	// whole (ADR-0033): a match refuses under redact too, for text that is never rewritten; set only within Whole.
+	whole         bool
 	Mode          string
 	patterns      []outputCompiled
 	emittedLabels map[string]bool
@@ -251,7 +253,7 @@ func (g *OutputGuard) text(s, where string, record bool, budget *PatternBudget, 
 				end = matches[i].end
 			}
 		}
-		if g.Mode == "refuse" {
+		if g.Mode == "refuse" || g.whole {
 			return "", g.refuse(where, m.name, record, markers...)
 		}
 		g.record(where, m.name, "redact", record, markers...)
@@ -264,6 +266,26 @@ func (g *OutputGuard) text(s, where string, record bool, budget *PatternBudget, 
 	out.WriteString(string(utf16.Decode(units[at:])))
 	return out.String(), nil
 }
+
+// Whole reads texts that are never rewritten (ADR-0033: what a host hook added to a model request): a match refuses
+// them whole under redact as under refuse, and nothing under off. One work budget covers them all, as one value's.
+func (g *OutputGuard) Whole(texts []string, where string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.Mode == "off" {
+		return nil
+	}
+	g.whole = true
+	defer func() { g.whole = false }()
+	budget := &PatternBudget{Steps: SearchSteps}
+	for _, s := range texts {
+		if _, err := g.text(s, where, true, budget, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (g *OutputGuard) Text(s, where string, record bool, markers ...*RecordMarker) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

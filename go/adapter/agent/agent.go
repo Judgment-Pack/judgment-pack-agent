@@ -97,6 +97,14 @@ func Run(ctx context.Context, run *adapter.Run) error {
 		}
 		return nil
 	}
+	// ADR-0033: model hooks see the model capability's requests; the agent capability's own requests
+	// are opaque, so a host that set one is refused rather than run unhooked.
+	if run.Hooks != nil && (run.Hooks.BeforeModel != nil || run.Hooks.AfterModel != nil) {
+		for _, event := range runcontext.FailedToOpen(failure.Authored("configuration", "The opaque native agent route cannot run model hooks; nothing was sent.", "context")) {
+			run.Emit(event)
+		}
+		return nil
+	}
 	r := &runState{run: adapter.NewRequestOperations(run)}
 	if run.Agent == nil || run.Agent.Run == nil || run.Model != nil {
 		r.emitAll(runcontext.FailedToOpen(failure.Authored("configuration", "The run is not on an agent capability alone; nothing was sent.", "desk")))
@@ -123,7 +131,7 @@ func Run(ctx context.Context, run *adapter.Run) error {
 	}
 	rawReasoning := adapter.ReadAdmissionReasoning(run)
 	session := runcontext.Session{
-		Route: run.Route, RouteFacts: run.RouteFacts,
+		Route: run.Route, RouteFacts: run.RouteFacts, Hooks: run.Hooks,
 		Prompt:            run.Prompt,
 		TestPrompt:        run.TestPrompt,
 		HostTools:         append([]runcontext.HostTool{}, run.HostTools...),

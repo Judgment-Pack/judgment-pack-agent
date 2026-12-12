@@ -573,11 +573,11 @@ func validRepeatReport(v *Value) bool {
 	return r.Get("executions").Len() > 0
 }
 
-// validReportThree is report 3's own rule: it reports a checkpoint of version 4 to 6, with a principal exactly
-// where that version holds one (ADR-0029, #275).
+// validReportThree is report 3's own rule: it reports a checkpoint of version 4 to 7, with a principal exactly
+// where that version holds one (ADR-0029, #275, ADR-0033).
 func validReportThree(v *Value) bool {
 	version := int(v.Get("checkpointVersion").Num())
-	if version < 4 || version > 6 || CheckpointHoldsPrincipal(version) != v.Has("principal") {
+	if version < 4 || version > 7 || CheckpointHoldsPrincipal(version) != v.Has("principal") {
 		return false
 	}
 	return !v.Has("principal") || validPrincipalValue(v.Get("principal"))

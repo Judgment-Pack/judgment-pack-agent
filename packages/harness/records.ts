@@ -9,7 +9,7 @@ export const EXPORT_SCHEMA='https://github.com/Judgment-Pack/judgment-pack-agent
 export const RECORD_SCHEMAS=[CHECKPOINT_SCHEMA,PROVENANCE_SCHEMA,CRITIQUE_SCHEMA] as const
 export type RecordSchema=typeof RECORD_SCHEMAS[number]
 export interface RecordsPolicy {retainDays:number;redactOnStore:boolean;exportFormat:'json'}
-export interface RecordMembers<S extends RecordSchema=RecordSchema> {schema:S;version:S extends typeof CHECKPOINT_SCHEMA ? 1|2|3|4|5|6 : 1;digest:string;retainUntil:string;records?:RecordMarker}
+export interface RecordMembers<S extends RecordSchema=RecordSchema> {schema:S;version:S extends typeof CHECKPOINT_SCHEMA ? 1|2|3|4|5|6|7 : 1;digest:string;retainUntil:string;records?:RecordMarker}
 export interface RecordGuard {declaredNames?:ReadonlySet<string>;value<T>(input:T,where:'message',record?:boolean,marker?:RecordMarker):T}
 export interface ExportEntry extends RecordMembers {bytes:number}
 export interface ExportManifest {
@@ -47,7 +47,7 @@ export function recordsPolicy(members:Record<string,{value?:unknown}>):RecordsPo
 
 // Only model-derived members enter the store guard. Each selected member has its own budget.
 const RECORD_TEXT_PATHS=[
- 'durable.dispatches.*.repeatResultJson','durable.dispatches.*.request','durable.dispatches.*.result','durable.children.*.checkpoint','handoff.answer','handoff.continuation',
+ 'durable.dispatches.*.repeatResultJson','durable.dispatches.*.request','durable.dispatches.*.result','durable.dispatches.*.hookResult.result','durable.children.*.checkpoint','handoff.answer','handoff.continuation',
  'text','explanation','reason','plan.*.step','plan.*.detail',
  'operations.*.name','operations.*.args','approval.name','approval.tool','approval.args','approval.request',
  'memories.proposed.*.text','compaction.summaries.*.summary',
@@ -188,6 +188,13 @@ function taskRecordFields(value:Record<string,unknown>):boolean{
  const plan=value.plan, state=value.planState as {taskSchedule?:unknown;taskEnvelope?:unknown;taskCoordinator?:unknown;pending?:{candidate?:{plan?:unknown}};history?:{diff?:{before?:unknown;after?:unknown}[]}[]}|undefined
  return Array.isArray(plan)&&plan.some(configured)||Array.isArray(state?.pending?.candidate?.plan)&&state.pending.candidate.plan.some(configured)||state?.taskSchedule!==undefined||state?.taskEnvelope!==undefined||state?.taskCoordinator!==undefined||state?.history?.some(row=>row.diff?.some(change=>configured(change.before)||configured(change.after)))===true
 }
+// ADR-0033: a durable row holding a host hook's replacement is checkpoint 7, where the checkpoint carries neither a principal
+// nor a kept approval text (4 to 6 name the member already). A run with no such row writes the version it wrote before; one
+// whose last such row goes returns to 3.
+function hookResultRecordFields(value:Record<string,unknown>):boolean {
+ const dispatches=(value.durable as {dispatches?:unknown}|undefined)?.dispatches
+ return Array.isArray(dispatches)&&dispatches.some(row=>!!row&&typeof row==='object'&&'hookResult'in row)
+}
 function nativePlanRecordFields(value:Record<string,unknown>):boolean {
  const book=value.durable as {dispatches?:{planPause?:unknown}[]}|undefined,state=value.planState as {decisions?:{nativeInvocation?:unknown}[]}|undefined
  return book?.dispatches?.some(row=>row.planPause!==undefined)===true||state?.decisions?.some(row=>row.nativeInvocation!==undefined)===true
@@ -197,7 +204,7 @@ export function writeRecord<S extends RecordSchema,T extends Record<string,unkno
 }
 /** writeRecord for a writer that saves the same record again and again (#415): the storage pass takes what cache holds of members it scanned before. */
 export function writeCachedRecord<S extends RecordSchema,T extends Record<string,unknown>>(cache:RecordGuardCache|undefined,schema:S,value:T,policy:RecordsPolicy,guard?:RecordGuard,now=new Date(),keepRetainUntil?:string):T&RecordMembers<S>{
- let record={...structuredClone(value),schema,version:(schema===CHECKPOINT_SCHEMA?((value as {principal?:unknown}).principal!==undefined?((value as {approval?:{request?:unknown}}).approval?.request!==undefined?6:4):(value as {approval?:{request?:unknown}}).approval?.request!==undefined?5:((value as {version?:number}).version===3||(value as {repeatTools?:unknown}).repeatTools!==undefined||(value as {usageBudget?:unknown;turnRoute?:unknown}).usageBudget!==undefined||(value as {turnRoute?:unknown}).turnRoute!==undefined||(value as {approval?:{runtime?:unknown}}).approval?.runtime!==undefined||taskRecordFields(value)||nativePlanRecordFields(value))?3:2):1),retainUntil:keepRetainUntil??retainUntil(policy,now)} as T&Omit<RecordMembers<S>,'digest'>
+ let record={...structuredClone(value),schema,version:(schema===CHECKPOINT_SCHEMA?((value as {principal?:unknown}).principal!==undefined?((value as {approval?:{request?:unknown}}).approval?.request!==undefined?6:4):(value as {approval?:{request?:unknown}}).approval?.request!==undefined?5:hookResultRecordFields(value)?7:((value as {version?:number}).version===3||(value as {version?:number}).version===7||(value as {repeatTools?:unknown}).repeatTools!==undefined||(value as {usageBudget?:unknown;turnRoute?:unknown}).usageBudget!==undefined||(value as {turnRoute?:unknown}).turnRoute!==undefined||(value as {approval?:{runtime?:unknown}}).approval?.runtime!==undefined||taskRecordFields(value)||nativePlanRecordFields(value))?3:2):1),retainUntil:keepRetainUntil??retainUntil(policy,now)} as T&Omit<RecordMembers<S>,'digest'>
  const figures:RecordMarker={redactions:{}}
  if(policy.redactOnStore&&guard){
   const pass=cache?.begin(guard,policy)?cache:undefined
@@ -210,12 +217,12 @@ export function writeCachedRecord<S extends RecordSchema,T extends Record<string
 export function validRecord(value:unknown):value is Record<string,unknown>&RecordMembers{
  if(!value||typeof value!=='object'||Array.isArray(value))return false
  const record=value as Record<string,unknown>
- return RECORD_SCHEMAS.includes(record.schema as RecordSchema)&&(record.schema===CHECKPOINT_SCHEMA?[1,2,3,4,5,6].includes(Number(record.version)):record.version===1)&&typeof record.digest==='string'&&DIGEST.test(record.digest)&&record.digest===recordDigest(record)&&typeof record.retainUntil==='string'&&record.retainUntil.length<=40&&Number.isFinite(Date.parse(record.retainUntil))
+ return RECORD_SCHEMAS.includes(record.schema as RecordSchema)&&(record.schema===CHECKPOINT_SCHEMA?[1,2,3,4,5,6,7].includes(Number(record.version)):record.version===1)&&typeof record.digest==='string'&&DIGEST.test(record.digest)&&record.digest===recordDigest(record)&&typeof record.retainUntil==='string'&&record.retainUntil.length<=40&&Number.isFinite(Date.parse(record.retainUntil))
 }
 export function validRecordHeader(value:unknown,schema:RecordSchema):value is Record<string,unknown>&RecordMembers{
  if(!value||typeof value!=='object'||Array.isArray(value))return false
  const record=value as Record<string,unknown>,until=record.retainUntil
- return record.schema===schema&&(schema===CHECKPOINT_SCHEMA?[1,2,3,4,5,6].includes(Number(record.version)):record.version===1)&&typeof record.digest==='string'&&DIGEST.test(record.digest)&&typeof until==='string'&&until.length<=40&&Number.isFinite(Date.parse(until))
+ return record.schema===schema&&(schema===CHECKPOINT_SCHEMA?[1,2,3,4,5,6,7].includes(Number(record.version)):record.version===1)&&typeof record.digest==='string'&&DIGEST.test(record.digest)&&typeof until==='string'&&until.length<=40&&Number.isFinite(Date.parse(until))
 }
 export class RecordsExpired extends Error{
  constructor(){super('records expired')}

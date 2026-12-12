@@ -457,10 +457,12 @@ type Session struct {
 	// connection: its family, and whether the host holds one). Nil holds none.
 	PolicyClassifierModel func(connection, model string) (family string, ok bool)
 
-	Prompt       string
-	TestPrompt   string
-	Tools        []RuntimeTool
-	HostTools    []HostTool
+	Prompt     string
+	TestPrompt string
+	Tools      []RuntimeTool
+	HostTools  []HostTool
+	// Hooks are the host's hooks (ADR-0033); nil, nothing changes.
+	Hooks        *HostHooks
 	RuntimeCalls *gate.Calls
 	// FramingCalls is the gate that holds the marker this session's offers are framed with (#289), set only
 	// for a host that enrolls its offers. Nil, the offers are framed with the marker this open drew.

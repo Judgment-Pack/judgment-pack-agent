@@ -163,4 +163,15 @@ for(const engine of [vercel,deepagents] as Engine[])describe(`${engine.id} reaso
    expect(events.filter(event=>event.type==='error'),one.name).toEqual([]);expect(bodies,one.name).toHaveLength(1);expect(omissionBody(bodies[0]!,family),one.name).not.toHaveProperty(one.absent)
   }
  })
+ // #375 review HIGH 1: the host's hook runs before the fallback conversion, so a reasoning member it adds is stripped again.
+ it('strips a reasoning member a host hook added while rebuilding a fallback request',async()=>{
+  for(const one of omission.cases.filter(one=>one.phase==='fallback')){
+   const record=omission.items[one.record]!,family=record.family==='openai'?'openai-compatible' as const:'gemini' as const,bodies:Record<string,any>[]=[]
+   const session=omissionSession(family,record,async()=>new Response('{}',{status:503}),{hooks:{beforeModel:(r:{body:string})=>{const body=JSON.parse(r.body);if(family==='gemini')body.generationConfig={...body.generationConfig,thinkingConfig:{thinkingBudget:2048}};else body.reasoning_effort='high';body.user_hooked=true;return {body:JSON.stringify(body)}}},model:{family,model:'primary-model',capabilities:record as Partial<import('./capabilities').ModelCapabilities>,call:async()=>new Response('{}',{status:503})},policy:{models:{author:{fallback:['backup']}}},context:{connection:{connectionId:'primary'}},policyConnections:{backup:{model:{family,model:'backup-model',capabilities:record as Partial<import('./capabilities').ModelCapabilities>,call:async(_suffix,request)=>{bodies.push(JSON.parse(request.body));return omissionAnswer(family,'Finished.')}}}}})
+   const events:AssistantEvent[]=[];for await(const event of engine.start(session))events.push(event)
+   expect(events.filter(event=>event.type==='error'),one.name).toEqual([]);expect(bodies,one.name).toHaveLength(1)
+   expect(bodies[0]!.user_hooked,one.name).toBe(true)
+   expect(bodies[0],one.name).not.toHaveProperty('reasoning_effort');expect(bodies[0]!.generationConfig?.thinkingConfig,one.name).toBeUndefined()
+  }
+ })
 })
