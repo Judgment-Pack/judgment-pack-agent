@@ -732,32 +732,67 @@ export function relayFetch(options: {
 }
 
 /**
- * A Gemini stream, its `data:` lines read for the calls whose numbers the provider will lose (#286), and
- * passed on as they came.
+ * A Gemini stream, its events read for the calls whose numbers the provider will lose (#286), and passed on
+ * as they came.
  *
- * **A line is read before the bytes that end its event go on**, so the mark for a call is made before the
- * provider can read the event that holds it. A line is whole where its line ending has arrived; the last
- * one, with none, is read when the stream ends. The bytes are never changed.
+ * **An event is read as the SSE specification reads it, and as the provider's own parser does**: its `data:`
+ * lines are joined with a newline, and the event ends at a blank line. A frame a provider split over several
+ * `data:` lines is therefore one frame here, and its calls get their marks (#452). The event is read before
+ * the bytes that end it go on, so the mark for a call is made before the provider can read the event that
+ * holds it. A line is whole where its line ending has arrived (a `\r` that ends a chunk waits for a `\n` that
+ * may follow it); the last line and the last event, with none, are read when the stream ends. The bytes are
+ * never changed.
+ *
+ * The scan for a line ending resumes where the last one stopped, so a very long line that arrives in many
+ * chunks is looked through once.
  */
 function readCalls(answered: Response, marks: LostNumbers): Response {
   if (answered.body === null) return answered
   const decoder = new TextDecoder()
   let held = ''
+  // Where the next scan for a line ending starts: nothing before it is one.
+  let scanned = 0
+  let event: string[] = []
+  const dispatch = () => {
+    if (event.length > 0) marks.frame(event.join('\n'))
+    event = []
+  }
   const read = (line: string) => {
-    if (line.startsWith('data:')) marks.frame(line.slice(5).trim())
+    if (line === '') return dispatch()
+    // `data` alone is a data line with an empty value; a value loses one leading space, as the specification has it.
+    if (line === 'data') event.push('')
+    else if (line.startsWith('data:')) event.push(line.slice(line.charCodeAt(5) === 32 ? 6 : 5))
   }
   const body = answered.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         held += decoder.decode(chunk, { stream: true })
-        const lines = held.split(/\r\n|\n|\r/)
-        held = lines.pop()!
-        for (const line of lines) read(line)
+        let start = 0
+        let at = scanned
+        while (at < held.length) {
+          const code = held.charCodeAt(at)
+          if (code === 10) {
+            read(held.slice(start, at))
+            start = ++at
+          } else if (code === 13) {
+            // A carriage return at the end of what has arrived may be the first half of `\r\n`.
+            if (at + 1 >= held.length) break
+            read(held.slice(start, at))
+            at += held.charCodeAt(at + 1) === 10 ? 2 : 1
+            start = at
+          } else {
+            at += 1
+          }
+        }
+        if (start > 0) held = held.slice(start)
+        scanned = at - start
         controller.enqueue(chunk)
       },
       flush() {
         held += decoder.decode()
-        read(held)
+        // What is left holds no line ending, bar a final `\r`.
+        if (held !== '') read(held.endsWith('\r') ? held.slice(0, -1) : held)
+        dispatch()
       }
     })
   )
