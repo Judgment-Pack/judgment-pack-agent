@@ -315,6 +315,12 @@ export interface AssistantSession {
   /** The desk's own tools, executed on the page. Empty where the desk offers none. */
   hostTools: HostTool[]
   /**
+   * ADR-0033: the host's hooks before and after a model call and a tool call of a host tool, and at an approval: the
+   * host's code, in the host's process. Absent, nothing changes. Before a call a hook may change or refuse it; after a
+   * model call and at an approval it may only refuse; after a tool call it may replace the result. A hook that throws refuses.
+   */
+  hooks?: import('./hooks').HostHooks
+  /**
    * The skills the host declares for the run (ADR-0009, `skills.ts`), beside its host tools: each a
    * bundle of instructions from a source, with the digest the person approved (`pinnedDigest`). The
    * package admits each, lists the admitted ones in the system text, and loads one on the model's
@@ -401,6 +407,8 @@ type AssistantEventBody =
    * where the model wrote nothing but the fence.
    */
   | { type: 'message'; text: string }
+  /** ADR-0033: a host hook changed what passed one of its points; the digest of what passed instead. Event 3. */
+  | { type: 'hook_applied'; point: import('./hooks').HookPoint; action: 'changed'; digest: string; tool?: string; callId?: string }
   | { type: 'output_guarded'; where: import('./outputGuard').OutputWhere; pattern: string; action: 'redact'|'refuse' }
   /**
    * The prose so far, whole each time. `taskId` (agent#16): a delegated child's prose so far, under its
@@ -421,7 +429,7 @@ type AssistantEventBody =
    * that fired — nothing was stopped — but it is the same kind of sentence: the
    * desk saying what it did rather than leaving it to be discovered.
    */
-  | { type: 'guardrail'; tool: string; action: 'rewrote' | 'refused' | 'narrowed'; detail: string; reason?: 'approval refused' | 'plan update refused' | 'approval pending' | 'approval stale' | 'skill withheld' | 'skill budget' | 'review refused' | 'policy refused' | 'pace warning' | 'subagent withheld' | 'memory refused' | 'edit refused' | 'subagent refused' | 'compaction refused' | 'output refused' | 'records expired' | 'identity changed' | 'approval downgraded' | 'steer refused' | 'failover refused' | 'record refused' | 'record version unsupported' | 'record member unsupported' | 'delegation refused'; refusal?: import('./principal').PrincipalRefusal; principal?: import('./principal').PrincipalRecord; callId?: string }
+  | { type: 'guardrail'; tool: string; action: 'rewrote' | 'refused' | 'narrowed'; detail: string; reason?: 'approval refused' | 'host hook refused' | 'plan update refused' | 'approval pending' | 'approval stale' | 'skill withheld' | 'skill budget' | 'review refused' | 'policy refused' | 'pace warning' | 'subagent withheld' | 'memory refused' | 'edit refused' | 'subagent refused' | 'compaction refused' | 'output refused' | 'records expired' | 'identity changed' | 'approval downgraded' | 'steer refused' | 'failover refused' | 'record refused' | 'record version unsupported' | 'record member unsupported' | 'delegation refused'; refusal?: import('./principal').PrincipalRefusal; principal?: import('./principal').PrincipalRecord; callId?: string }
   | { type: 'thinking_unavailable'; detail: string }
   /**
    * `cases` and `incomplete` where the host declared cases (agent#10): each

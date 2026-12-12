@@ -617,9 +617,16 @@ func StampFeatureEvent(event RunEvent) RunEvent {
 }
 
 // delegatedEvent reports an event that holds what only event 3 does: a delegated run's principal, a checkpoint from
-// version 4, a kept approval text (ADR-0029, #275) or the call a guardrail refuses (ADR-0031).
+// version 4, a kept approval text (ADR-0029, #275), the call a guardrail refuses (ADR-0031) or a host hook's
+// change or refusal (ADR-0033).
 func delegatedEvent(event RunEvent) bool {
-	return event.DelegatedTask != nil && event.DelegatedTask.Principal != nil || event.ToolCall != nil && event.ToolCall.Principal != nil || event.ToolResult != nil && event.ToolResult.Principal != nil || event.Guardrail != nil && (event.Guardrail.Principal != nil || event.Guardrail.CallID != nil) || event.ExecutionCheckpoint != nil && event.ExecutionCheckpoint.Checkpoint.Version >= 4 || event.BudgetPaused != nil && event.BudgetPaused.Checkpoint.Version >= 4 || event.ApprovalRequested != nil && event.ApprovalRequested.Request != nil
+	return hookEvent(event) || event.DelegatedTask != nil && event.DelegatedTask.Principal != nil || event.ToolCall != nil && event.ToolCall.Principal != nil || event.ToolResult != nil && event.ToolResult.Principal != nil || event.Guardrail != nil && (event.Guardrail.Principal != nil || event.Guardrail.CallID != nil) || event.ExecutionCheckpoint != nil && event.ExecutionCheckpoint.Checkpoint.Version >= 4 || event.BudgetPaused != nil && event.BudgetPaused.Checkpoint.Version >= 4 || event.ApprovalRequested != nil && event.ApprovalRequested.Request != nil
+}
+
+// hookEvent reports a record only a host hook makes (ADR-0033): its change, its refusal, or the output guard's refusal
+// of a model request a hook changed. A run with no hooks makes none, and its records keep their versions.
+func hookEvent(event RunEvent) bool {
+	return event.HookApplied != nil || event.Guardrail != nil && event.Guardrail.Reason != nil && *event.Guardrail.Reason == "host hook refused" || event.OutputGuarded != nil && event.OutputGuarded.Where == "model request"
 }
 
 // stampEventVersion sets one version on the event's variant.

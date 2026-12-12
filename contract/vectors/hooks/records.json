@@ -1,0 +1,66 @@
+{
+  "description": "ADR-0033: the records a host hook makes, each event 3. hook_applied is a change and the digest of what passed instead: a model request's changed body; a tool call's changed arguments, {\"q\":\"P-1\"} as canonical JSON (sha256 50cb30ce…); a tool result's replacement, {\"content\":[{\"text\":\"P-1\",\"type\":\"text\"}]} as canonical JSON (sha256 31422b97…), whose call's tool_result keeps the receipt verified for the original. A hook's refusal is a guardrail with reason host hook refused; the output guard's refusal of what a hook added to a model request is output_guarded with where model request. Written by hand; hooks.test.ts and go/context/hooks_test.go read every item, stamp it without its version and get it back as written.",
+  "schema": "run-event.json",
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/hooks.ts (runHook, hookDigest, changedStrings)",
+      "packages/harness/context/session.ts (hookModelRequest, hookModelAnswer, beforeToolHook, hostedExecute)",
+      "packages/harness/toolSources.ts (SourceGate.decide, SourceGate.approved)",
+      "packages/harness/recordReader.ts (hookEvent, writeRunEvent)"
+    ]
+  },
+  "items": [
+    {
+      "version": 3,
+      "type": "hook_applied",
+      "point": "model request",
+      "action": "changed",
+      "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    },
+    {
+      "version": 3,
+      "type": "hook_applied",
+      "point": "tool call",
+      "action": "changed",
+      "digest": "sha256:50cb30ce107a9ea3a95a7f3d2b9f889220e1393192e074db167a0d20c373e4c9",
+      "tool": "lookup",
+      "callId": "call_1"
+    },
+    {
+      "version": 3,
+      "type": "hook_applied",
+      "point": "tool result",
+      "action": "changed",
+      "digest": "sha256:31422b9754dcf5a50ce2a0800a3c052f51e6c3fba349b703fdaba13988878070",
+      "tool": "crm__lookup",
+      "callId": "call_2"
+    },
+    {
+      "version": 3,
+      "type": "guardrail",
+      "tool": "lookup",
+      "action": "refused",
+      "reason": "host hook refused",
+      "detail": "The host's hook refused the tool call: not for this project. Nothing refused was sent or run."
+    },
+    {
+      "version": 3,
+      "type": "guardrail",
+      "tool": "model request",
+      "action": "refused",
+      "reason": "host hook refused",
+      "detail": "The host's hook refused the model request: the hook failed. Nothing refused was sent or run."
+    },
+    {
+      "version": 3,
+      "type": "output_guarded",
+      "where": "model request",
+      "pattern": "provider-key",
+      "action": "refuse"
+    }
+  ]
+}

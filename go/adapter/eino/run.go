@@ -328,6 +328,11 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 			if err != nil {
 				return nil, err
 			}
+			// ADR-0033: the host's hook sees the request as the adapter built it; a change is checked below as the
+			// adapter's own request is, and recorded and replayed as what was sent.
+			if request.Body, err = r.sc.HookModelRequest(ctx, role, suffix, request.Method, request.Body); err != nil {
+				return nil, err
+			}
 			if err = r.sc.CheckPhysicalRequest(request.Body); err != nil {
 				return nil, err
 			}
@@ -383,14 +388,21 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 				return send(runcontext.WithDurableDispatchScope(ctx, r.sc.Persistence(dispatchRole)), prepared.Suffix, relay.Request{Method: prepared.Method, Headers: request.Headers, Body: []byte(prepared.Body)})
 			}, func(response *http.Response) error { return wire.QuarantineDurableResponse(ctx, r.family, response) })
 		}
+		// ADR-0033: the host's hook reads each answer whole and may refuse it; it never changes what the model wrote.
+		answered := func(response *http.Response, err error) (*http.Response, error) {
+			if err != nil || request.Method == http.MethodGet {
+				return response, err
+			}
+			return r.sc.HookModelAnswer(ctx, role, response)
+		}
 		if r.sc.RouteClassifying() {
-			return r.run.DispatchSinglePhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, physical)
+			return answered(r.run.DispatchSinglePhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, physical))
 		}
 		binding := r.sc.Persistence(dispatchRole)
 		if r.sc.UsageBudgetEnabled() || binding != nil && binding.Writer.TaskStepsEnabled() {
-			return r.run.DispatchPhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, suffix, relay.Request{Method: request.Method, Headers: request.Headers, Body: request.Body}, physical)
+			return answered(r.run.DispatchPhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, suffix, relay.Request{Method: request.Method, Headers: request.Headers, Body: request.Body}, physical))
 		}
-		return physical(r.run.CallModel)
+		return answered(physical(r.run.CallModel))
 	}
 	if r.observation != nil || r.sc.RouteClassifying() {
 		return claimed

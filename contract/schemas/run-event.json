@@ -50,7 +50,8 @@
         "plan_drift_decided",
         "route_decided",
         "route_widened",
-        "repeat_detected"
+        "repeat_detected",
+        "hook_applied"
       ]
     },
     "version": {
@@ -59,7 +60,7 @@
         2,
         3
       ],
-      "description": "Feature-free producers retain published defaults; feature-bearing usage budget records select checkpoint 3 / event 2; a delegated run's records that carry its principal select checkpoint 4 / event 3 (ADR-0029)."
+      "description": "Feature-free producers retain published defaults; feature-bearing usage budget records select checkpoint 3 / event 2; a delegated run's records that carry its principal select checkpoint 4 / event 3 (ADR-0029); a host hook's records select event 3 (ADR-0033)."
     }
   },
   "oneOf": [
@@ -185,6 +186,9 @@
     },
     {
       "$ref": "#/$defs/repeat_detected"
+    },
+    {
+      "$ref": "#/$defs/hook_applied"
     }
   ],
   "$defs": {
@@ -702,7 +706,7 @@
       "additionalProperties": false
     },
     "guardrail": {
-      "description": "The host saying what it did. rewrote and refused are the tool gate's, emitted by the host as the call's frame leaves the page, so they arrive between that call's tool_call and tool_result. narrowed is the adapter's notice, before the model is asked anything, that a tool's served schema lost a keyword on this family's wire. Also refused, with tool proposal, where the host withholds a proposal (Plan mode, or a conversation without artifact proposals). reason (ADR-0008), on a refusal of an act call of a tool with a source: approval refused, the host's approval policy answered refuse; approval pending, the call came while another act call of the run waits for the person's decision (at most one approval is pending); approval stale, the gate's own refusal of a call whose decision no longer holds for it (its arguments not those its approval was decided for, a call that reaches its run without an allow, or, on the continued run, its tool no longer offered as the person decided). None of these calls is run. skill withheld (ADR-0009), on a skill the package did not catalogue or restore, tool its name (or, for the catalogue's bounds, its source's id): its tools[] names a tool the host did not declare, its bytes pass skillBytes, its bundle does not hash to the digest the person approved, the catalogue's bounds left it out, or a skill the checkpoint had loaded is no longer declared as it was; skill budget, on a load_skill call refused past skillsPerRun, between that call and its failed result. Nothing of a withheld skill reaches the model. review refused (ADR-0010), on a request_review call refused: a second ask of the run, an ask under off or on, or one outside the author's phase; nothing is recorded and no review is asked. delegation refused (ADR-0029), on a call of a tool with a source that the delegated run's chain does not admit, refused before dispatch (or before its approval is asked): refusal names it, and principal names the run's actor and subject; the call is not run.",
+      "description": "The host saying what it did. rewrote and refused are the tool gate's, emitted by the host as the call's frame leaves the page, so they arrive between that call's tool_call and tool_result. narrowed is the adapter's notice, before the model is asked anything, that a tool's served schema lost a keyword on this family's wire. Also refused, with tool proposal, where the host withholds a proposal (Plan mode, or a conversation without artifact proposals). reason (ADR-0008), on a refusal of an act call of a tool with a source: approval refused, the host's approval policy answered refuse; approval pending, the call came while another act call of the run waits for the person's decision (at most one approval is pending); approval stale, the gate's own refusal of a call whose decision no longer holds for it (its arguments not those its approval was decided for, a call that reaches its run without an allow, or, on the continued run, its tool no longer offered as the person decided). None of these calls is run. skill withheld (ADR-0009), on a skill the package did not catalogue or restore, tool its name (or, for the catalogue's bounds, its source's id): its tools[] names a tool the host did not declare, its bytes pass skillBytes, its bundle does not hash to the digest the person approved, the catalogue's bounds left it out, or a skill the checkpoint had loaded is no longer declared as it was; skill budget, on a load_skill call refused past skillsPerRun, between that call and its failed result. Nothing of a withheld skill reaches the model. review refused (ADR-0010), on a request_review call refused: a second ask of the run, an ask under off or on, or one outside the author's phase; nothing is recorded and no review is asked. delegation refused (ADR-0029), on a call of a tool with a source that the delegated run's chain does not admit, refused before dispatch (or before its approval is asked): refusal names it, and principal names the run's actor and subject; the call is not run. host hook refused (ADR-0033), the host's own hook refused the call, the model request or answer, or the approval at that point (tool names the call's tool, or model request or model answer); run event 3 only. Nothing refused is sent or run.",
       "type": "object",
       "required": [
         "type",
@@ -752,7 +756,8 @@
             "record version unsupported",
             "record member unsupported",
             "plan update refused",
-            "delegation refused"
+            "delegation refused",
+            "host hook refused"
           ]
         },
         "version": {
@@ -760,7 +765,7 @@
             1,
             3
           ],
-          "description": "Event wire format version. Absent only on historical records; current writers emit 1, and 3 where the event carries a delegated run's principal (ADR-0029) or the call it refuses (callId, ADR-0031)."
+          "description": "Event wire format version. Absent only on historical records; current writers emit 1, and 3 where the event carries a delegated run's principal (ADR-0029) or the call it refuses (callId, ADR-0031), or where its reason is host hook refused (ADR-0033)."
         },
         "callId": {
           "description": "ADR-0031, run event 3 only, and only where the host turned guardrail.callId on: the id of the one call this event refuses, the same id that call's tool_call or tool_result carries. A refusal that is not of one call (a run-level refusal, or a call the run's events carry no id for) never holds it.",
@@ -1361,7 +1366,8 @@
             "proposal",
             "tool argument",
             "memory proposal",
-            "draft edit"
+            "draft edit",
+            "model request"
           ]
         },
         "pattern": {
@@ -1377,8 +1383,11 @@
           ]
         },
         "version": {
-          "const": 1,
-          "description": "Event wire format version. Absent only on historical records; current writers emit 1."
+          "enum": [
+            1,
+            3
+          ],
+          "description": "Event wire format version. Absent only on historical records; current writers emit 1, and 3 where where is model request (ADR-0033): a host hook's change to a model request, which the guard refuses whole rather than redacting."
         }
       },
       "required": [
@@ -1793,6 +1802,50 @@
           "type": "boolean"
         }
       }
+    },
+    "hook_applied": {
+      "description": "ADR-0033: a host hook changed what passes one of its points, and the digest of what passed instead. point model request: the request the adapter built, changed before it was sent (digest of the changed body); tool call: the call the model proposed, changed before the host ran it (digest of the canonical JSON of the changed arguments; callId and tool name the call); tool result: the result the host returned, replaced before the model read it (digest of the canonical JSON of the replacement, which is what the model was shown before framing; a receipt on the call's tool_result.source.receipt stays the one verified for the original). Run event 3 only; a host with no hooks never emits it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "hook_applied"
+        },
+        "point": {
+          "enum": [
+            "model request",
+            "tool call",
+            "tool result"
+          ]
+        },
+        "action": {
+          "const": "changed"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "callId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "version": {
+          "const": 3,
+          "description": "Event wire format version: always 3 (ADR-0033)."
+        }
+      },
+      "required": [
+        "type",
+        "point",
+        "action",
+        "digest"
+      ],
+      "additionalProperties": false
     }
   }
 }

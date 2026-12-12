@@ -33,7 +33,7 @@ HARNESS_ENGINE_ADDITIONS = ["deepagents", "eino"]
 # Event kinds the harness emits beyond the Desk's (contract/desk/inventory.json): the approval pause
 # (docs/adr/0008-the-approval-pause.md) and a skill's load and unload (docs/adr/0009-skills.md), on
 # the host's stream; and the critic's decision (docs/adr/0010-the-critics-switch.md).
-HARNESS_EVENT_ADDITIONS = ["approval_requested", "skill_loaded", "skill_unloaded", "critic_decided", "policy_resolved", "memory_proposed", "memory_recalled", "edit_applied", "edit_refused", "compacted", "output_guarded", "export_written", "steered", "connection_switched", "usage", "recorded", "plan_revised", "plan_departed", "plan_completion_refused", "plan_drift_decided", "repeat_detected", "route_decided", "route_widened"]
+HARNESS_EVENT_ADDITIONS = ["approval_requested", "skill_loaded", "skill_unloaded", "critic_decided", "policy_resolved", "memory_proposed", "memory_recalled", "edit_applied", "edit_refused", "compacted", "output_guarded", "export_written", "steered", "connection_switched", "usage", "recorded", "plan_revised", "plan_departed", "plan_completion_refused", "plan_drift_decided", "repeat_detected", "route_decided", "route_widened", "hook_applied"]
 
 EXPECTED_SCHEMAS = {
     "run-event.json",

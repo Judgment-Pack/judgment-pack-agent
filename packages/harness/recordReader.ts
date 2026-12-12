@@ -103,9 +103,11 @@ export function readRunEvent(value:unknown):AssistantEvent{checkRecord('event',v
 export function checkRecordVersion(kind:RecordKind,value:unknown):void{versionOf(kind,value)}
 export function readPolicyLayer(value:unknown):PolicyLayer{checkRecord('policy',value);return structuredClone(value) as PolicyLayer}
 /** Internal unversioned event bodies become current records at the delivery boundary. */
+/** ADR-0033: a record only a host hook makes (its change, its refusal, or the guard's refusal of a model request a hook changed) is event 3. */
+export const hookEvent=(event:AssistantEvent):boolean=>event.type==='hook_applied'||event.type==='guardrail'&&event.reason==='host hook refused'||event.type==='output_guarded'&&event.where==='model request'
 export function writeRunEvent<T extends AssistantEvent>(event:T):T&{version:1|2|3}{
  // ADR-0029, #275: an event that holds a delegated run's principal, a checkpoint from version 4 or a kept approval text is event 3.
- if(event.version===3||'principal'in event&&event.principal!==undefined||event.type==='guardrail'&&event.callId!==undefined||(event.type==='execution_checkpoint'||event.type==='budget_paused')&&event.checkpoint.version>=4||event.type==='approval_requested'&&'request'in event&&event.request!==undefined)return {...event,version:3}
+ if(event.version===3||hookEvent(event)||'principal'in event&&event.principal!==undefined||event.type==='guardrail'&&event.callId!==undefined||(event.type==='execution_checkpoint'||event.type==='budget_paused')&&event.checkpoint.version>=4||event.type==='approval_requested'&&'request'in event&&event.request!==undefined)return {...event,version:3}
  return {...event,version:event.version===2||event.type==='plan_drift_decided'&&event.nativeInvocation!==undefined||event.type==='repeat_detected'||event.type==='route_decided'||event.type==='route_widened'||event.type==='approval_requested'&&'runtime'in event&&event.runtime!==undefined||event.type==='execution_checkpoint'&&event.checkpoint.version===3||event.type==='budget_paused'&&event.checkpoint.version===3?2:1}}
 export function versionEvents(events:AsyncIterable<AssistantEvent>):AsyncIterable<AssistantEvent>{
  return {[Symbol.asyncIterator](){

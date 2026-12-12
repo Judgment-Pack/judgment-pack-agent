@@ -281,6 +281,7 @@ var Registry = map[string]func() any{
 	"run-event.json#/$defs/route_decided":           func() any { return new(RunEventRouteDecided) },
 	"run-event.json#/$defs/route_widened":           func() any { return new(RunEventRouteWidened) },
 	"run-event.json#/$defs/repeat_detected":         func() any { return new(RunEventRepeatDetected) },
+	"run-event.json#/$defs/hook_applied":            func() any { return new(RunEventHookApplied) },
 	"run-goal.json":                                 func() any { return new(RunGoal) },
 	"run-goal.json#/$defs/id":                       func() any { return new(string) },
 	"run-goal.json#/$defs/digest":                   func() any { return new(string) },
@@ -17814,6 +17815,8 @@ type RunEvent struct {
 	RouteWidened *RunEventRouteWidened
 	// RepeatDetected is set where type is "repeat_detected".
 	RepeatDetected *RunEventRepeatDetected
+	// HookApplied is set where type is "hook_applied".
+	HookApplied *RunEventHookApplied
 }
 
 // UnmarshalJSON sets the one member the value decodes as.
@@ -17954,6 +17957,9 @@ func (v *RunEvent) UnmarshalJSON(data []byte) error {
 		case "repeat_detected":
 			v.RepeatDetected = new(RunEventRepeatDetected)
 			return json.Unmarshal(data, v.RepeatDetected)
+		case "hook_applied":
+			v.HookApplied = new(RunEventHookApplied)
+			return json.Unmarshal(data, v.HookApplied)
 		}
 		return errorf("RunEvent: no member has type %q", tag)
 	}
@@ -18085,6 +18091,9 @@ func (v RunEvent) MarshalJSON() ([]byte, error) {
 	}
 	if v.RepeatDetected != nil {
 		set = append(set, v.RepeatDetected)
+	}
+	if v.HookApplied != nil {
+		set = append(set, v.HookApplied)
 	}
 	if len(set) != 1 {
 		return nil, errorf("RunEvent: %d members are set; a union holds exactly one", len(set))
@@ -18920,7 +18929,10 @@ func (v RunEventExportWritten) MarshalJSON() ([]byte, error) {
 // or on, or one outside the author's phase; nothing is recorded and no review is asked. delegation
 // refused (ADR-0029), on a call of a tool with a source that the delegated run's chain does not
 // admit, refused before dispatch (or before its approval is asked): refusal names it, and
-// principal names the run's actor and subject; the call is not run.
+// principal names the run's actor and subject; the call is not run. host hook refused (ADR-0033),
+// the host's own hook refused the call, the model request or answer, or the approval at that point
+// (tool names the call's tool, or model request or model answer); run event 3 only. Nothing
+// refused is sent or run.
 type RunEventGuardrail struct {
 	Type      string               `json:"type"`
 	Tool      string               `json:"tool"`
@@ -18951,6 +18963,45 @@ func (v *RunEventGuardrail) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes a RunEventGuardrail object.
 func (v RunEventGuardrail) MarshalJSON() ([]byte, error) {
 	type plain RunEventGuardrail
+	return encodeObject(plain(v), nil)
+}
+
+// From run-event.json#/$defs/hook_applied. ADR-0033: a host hook changed what passes one of its
+// points, and the digest of what passed instead. point model request: the request the adapter
+// built, changed before it was sent (digest of the changed body); tool call: the call the model
+// proposed, changed before the host ran it (digest of the canonical JSON of the changed arguments;
+// callId and tool name the call); tool result: the result the host returned, replaced before the
+// model read it (digest of the canonical JSON of the replacement, which is what the model was
+// shown before framing; a receipt on the call's tool_result.source.receipt stays the one verified
+// for the original). Run event 3 only; a host with no hooks never emits it.
+type RunEventHookApplied struct {
+	Type    string  `json:"type"`
+	Point   string  `json:"point"`
+	Action  string  `json:"action"`
+	Digest  string  `json:"digest"`
+	Tool    *string `json:"tool,omitzero"`
+	CallID  *string `json:"callId,omitzero"`
+	Version *int64  `json:"version,omitzero"`
+}
+
+var runEventHookAppliedMembers = []string{"type", "point", "action", "digest", "tool", "callId", "version"}
+
+// UnmarshalJSON decodes a RunEventHookApplied object and refuses a member the closed schema does not name.
+func (v *RunEventHookApplied) UnmarshalJSON(data []byte) error {
+	type plain RunEventHookApplied
+	var p plain
+	extra, err := decodeObject(data, &p, runEventHookAppliedMembers, true)
+	if err != nil {
+		return errorf("RunEventHookApplied: %w", err)
+	}
+	*v = RunEventHookApplied(p)
+	_ = extra
+	return nil
+}
+
+// MarshalJSON encodes a RunEventHookApplied object.
+func (v RunEventHookApplied) MarshalJSON() ([]byte, error) {
+	type plain RunEventHookApplied
 	return encodeObject(plain(v), nil)
 }
 

@@ -1172,6 +1172,8 @@ func OfferedSkillTools(tools []HostTool, served []string, skills []Skill, policy
 // as the turn's test-call cap is shared; a child's own gate keeps what is its own, the schemas it
 // loaded and the marks of its calls' events.
 type SourceGate struct {
+	// approvalHook is the host's approval hook (ADR-0033), which observes or refuses an approval and never grants one.
+	approvalHook func(context.Context, HookApproval) (HookAnswer, error)
 	// beforeAsking (#229) is a refusal to answer with, in place of asking anyone; "" for none.
 	beforeAsking func(ctx context.Context, entry *SourceEntry, args json.RawMessage) string
 	Entries      map[string]*SourceEntry
@@ -1625,6 +1627,15 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 			g.callIDOn.stamp(downgraded, callID)
 			g.notices = append(g.notices, contract.RunEvent{Guardrail: downgraded})
 		}
+		// ADR-0033: the host's hook sees the policy's answer and may refuse it; whatever else it answers, nothing it
+		// answers is a grant, so a held or refused approval never becomes an allowed one here.
+		hookRefused := false
+		if g.approvalHook != nil {
+			if outcome, _, detail := runHook(ctx, g.approvalHook, HookApproval{Name: name, Tool: *entry.Record.Tool, CallID: callID, Args: append(json.RawMessage(nil), args...), Answer: answer, By: "policy"}, ""); outcome != hookPass {
+				g.refuse(callID, name, HookRefusalDetail("approval", detail), "host hook refused")
+				answer, hookRefused = "refuse", true
+			}
+		}
 		// A run with nowhere to write the pause cannot ask: its call is refused.
 		if answer == "ask" && g.book == nil {
 			answer = "refuse"
@@ -1632,6 +1643,9 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 		held = decision{answer: answer}
 		if answer == "refuse" {
 			held.detail = name + " acts on " + id + ", and the host's approval policy refused this call; it was not run and nothing was changed"
+			if hookRefused {
+				held.detail = name + " acts on " + id + ", and the host's approval hook refused this call; it was not run and nothing was changed"
+			}
 		}
 		// What the record cannot hold would be refused once it was approved, so nobody is asked (#275).
 		if answer == "ask" {
@@ -1782,6 +1796,16 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
+	}
+	// ADR-0033: the person's allow is shown to the host's hook, which may refuse it and never widens it.
+	if g.approvalHook != nil {
+		if outcome, _, detail := runHook(ctx, g.approvalHook, HookApproval{Name: record.Name, Tool: *entry.Record.Tool, CallID: record.CallID, Args: append(json.RawMessage(nil), args...), Answer: "allow", By: "person"}, ""); outcome != hookPass {
+			g.mu.Lock()
+			err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, HookRefusalDetail("approval", detail), "host hook refused"))
+			g.publishLocked()
+			g.mu.Unlock()
+			return refusedWith(err)
+		}
 	}
 	g.mu.Lock()
 	if g.changed[id] {

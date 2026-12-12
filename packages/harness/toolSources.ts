@@ -1,4 +1,5 @@
 import {gatewayTrustProblem,copyGatewayTrust,beginGatewayInvocation,verifyGatewayResult,GATEWAY_RECEIPT_ENVELOPE_BYTES,type GatewayReceiptTrust,type GatewayExecutionContext} from './gatewayReceipt'
+import { runHook, hookRefusalDetail, HOOK_ANSWER_UNREADABLE } from './hooks'
 import {taxonomyProblem, taxonomyLimitProblem, taxonomyFits, taxonomyAnnotations, defaultApproval, REHEARSAL_DESCRIPTION, rehearsalDescribed, type ToolTaxonomy} from './toolTaxonomy'
 import outputPatterns from './contract/output-patterns.json'
 import { descriptorSnapshotDigest, readDescriptorJSON, readDescriptorSnapshot, type DescriptorSnapshot, type DescriptorApproval, descriptorApprovalProblem } from './descriptorSnapshot'
@@ -907,7 +908,7 @@ interface Mark {
  * The words of a refusal that also earns a guardrail event; `reason` (ADR-0008) names an approval's
  * refusal on the event (`run-event.json#/$defs/guardrail`).
  */
-export type SourceGuardrailReason = 'approval refused' | 'approval pending' | 'approval stale' | 'identity changed' | 'approval downgraded' | 'delegation refused'
+export type SourceGuardrailReason = 'approval refused' | 'approval pending' | 'approval stale' | 'identity changed' | 'approval downgraded' | 'delegation refused' | 'host hook refused'
 export type Refuse = (tool: string, detail: string, reason?: SourceGuardrailReason, refusal?: PrincipalRefusal, callId?: string) => Error
 export type SourceNotice = (event: Extract<AssistantEvent, { type: 'guardrail' }>) => void
 
@@ -979,6 +980,8 @@ export class SourceGate {
   private readonly queuedDecisions = new Map<string, HeldDecision[]>()
   /** ADR-0029: the delegated run's principal, whose chain admits each call before dispatch; a child's gate holds its parent's. */
   private ownPrincipal?: OpenedPrincipal
+  /** ADR-0033: the host's approval hook, which observes or refuses an approval and never grants one. */
+  approvalHook?: import('./hooks').HostHooks['approval']
   /** #229: a refusal to answer with, in place of asking anyone; '' for none. */
   beforeAsking?: (entry: SourceEntry, args: Record<string, unknown>) => Promise<string>
   constructor(
@@ -1248,9 +1251,20 @@ export class SourceGate {
         const detail = `${name} acts as service identity ${entry.record.identity.label}; the first act call of this source in a run is asked even though the host policy allowed it.`
         this.notify?.({ type: 'guardrail', tool: name, action: 'rewrote', detail, reason: 'approval downgraded', ...(this.callIds && callId !== undefined && callId !== '' && callId.length <= 256 ? { callId } : {}) })
       }
+      // ADR-0033: the host's hook sees the policy's answer and may refuse it; whatever else it answers, nothing it
+      // answers is a grant, so a held or refused approval never becomes an allowed one here.
+      let hookRefused = false
+      if (this.approvalHook !== undefined) {
+        const hooked = await runHook(this.approvalHook, { name, tool: entry.record.tool!, ...(callId === undefined ? {} : { callId }), args: structuredClone(args), answer: answer as 'allow' | 'ask' | 'refuse', by: 'policy' as const })
+        if (hooked.kind !== 'pass') {
+          this.refuseCall(callId, name, hookRefusalDetail('approval', hooked.kind === 'refuse' ? hooked.detail : HOOK_ANSWER_UNREADABLE), 'host hook refused')
+          answer = 'refuse'
+          hookRefused = true
+        }
+      }
       // A run with nowhere to write the pause cannot ask: its call is refused.
       if (answer === 'ask' && this.book === undefined) answer = 'refuse'
-      if (answer === 'refuse') detail = `${name} acts on ${id}, and the host's approval policy refused this call; it was not run and nothing was changed`
+      if (answer === 'refuse') detail = hookRefused ? `${name} acts on ${id}, and the host's approval hook refused this call; it was not run and nothing was changed` : `${name} acts on ${id}, and the host's approval policy refused this call; it was not run and nothing was changed`
       // What was read here cannot be what the model wrote, or the record cannot hold it: the person would approve
       // one call and another would run, or none would, so nobody is asked (#275).
       if (answer === 'ask' && !heldForApproval(args)) {
@@ -1315,6 +1329,11 @@ export class SourceGate {
     if (entry.declared.source?.gatewayReceipt !== undefined) return refusedWith(this.refused(entry,this.refuseCall(record.callId, record.name,'Gateway acquisition verification cannot execute an approved action; this call was not run'),record.callId))
     const args = approvedArguments(record)
     if (args === undefined) return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, `${record.name}'s approval holds only a form of the call that may not be what the person saw; the call was not run and nothing was changed. Call it again to be asked again.`, 'approval stale'), record.callId))
+    // ADR-0033: the person's allow is shown to the host's hook, which may refuse it and never widens it.
+    if (this.approvalHook !== undefined) {
+      const hooked = await runHook(this.approvalHook, { name: record.name, tool: entry.record.tool!, callId: record.callId, args: structuredClone(args), answer: 'allow' as const, by: 'person' as const })
+      if (hooked.kind !== 'pass') return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, hookRefusalDetail('approval', hooked.kind === 'refuse' ? hooked.detail : HOOK_ANSWER_UNREADABLE), 'host hook refused'), record.callId))
+    }
     const id = entry.record.id
     const row = this.row(id)
     if (this.alteredSources.has(id)) return refusedWith(this.refused(entry, this.refuseCall(record.callId, record.name, this.changedDetail(entry), this.alteredIdentities.has(id) ? 'identity changed' : undefined), record.callId))

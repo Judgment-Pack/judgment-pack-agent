@@ -23,7 +23,8 @@ const WRITE={name:'write_note',description:'write_note',inputSchema:{type:'objec
 
 interface Scene{store:MemoryRunStore;asked:number;ran:number;children:number;prompts:string[];events:AssistantEvent[];extra?:HostTool[];seen?:(event:AssistantEvent)=>Promise<void>
  /** Runs as the person is first asked, before the ask is saved. */approving?:()=>void;link?:ExecutionLink;runtime?:{tools:McpTool[];callTool:AgentAssistantSession['callTool']}
- /** How many calls the person is asked about (1 where unset), and context members the run adds (#309, #317). */asks?:number;context?:Record<string,unknown>}
+ /** How many calls the person is asked about (1 where unset), and context members the run adds (#309, #317). */asks?:number;context?:Record<string,unknown>
+ /** ADR-0033: the host's hooks, on both runs. */hooks?:import('./hooks').HostHooks}
 const scene=():Scene=>({store:new MemoryRunStore(),asked:0,ran:0,children:0,prompts:[],events:[]})
 async function writeTool(s:Scene):Promise<HostTool>{
  return {...WRITE,effectClass:'act',source:{kind:'custom',id:'writes',trust:'person',version:'1',toolListDigest:await toolListDigest([WRITE] as never)},approve:()=>{s.asked++;if(s.asked===1)s.approving?.();return s.asked<=(s.asks??1)?'ask':'allow'},execute:async()=>{s.ran++;return {content:[{type:'text',text:ANSWER}]}}} as unknown as HostTool
@@ -43,7 +44,7 @@ async function drive(s:Scene,engine:Engine,on:RunStore,resume:boolean,decision:u
    await callbacks.event({type:'message',id:'final',text:'Done.',phase:'final'})
   }finally{callbacks.providerRelease?.acknowledge(callbacks.providerRelease.invocation)}
  }
- const session={prompt:'Write the note.',testPrompt:'',tools:s.runtime?.tools??[],callTool:s.runtime?.callTool??vi.fn(async()=>({content:[]})),hostTools:[await writeTool(s),...(s.extra??[])],signal:abort.signal,allowConversation:true,interactive:true,critic:'off',agent:{model:'fixture',run},context:{...(s.link?{link:s.link}:{}),currentRequest:{message:'Write the note.',input:'note'},runStore:{store:on,id:'run-c',...(resume?{resume:true}:{})},...(decision?{approval:decision}:{}),...s.context}} as unknown as AgentAssistantSession
+ const session={prompt:'Write the note.',testPrompt:'',tools:s.runtime?.tools??[],callTool:s.runtime?.callTool??vi.fn(async()=>({content:[]})),hostTools:[await writeTool(s),...(s.extra??[])],signal:abort.signal,allowConversation:true,interactive:true,critic:'off',agent:{model:'fixture',run},...(s.hooks?{hooks:s.hooks}:{}),context:{...(s.link?{link:s.link}:{}),currentRequest:{message:'Write the note.',input:'note'},runStore:{store:on,id:'run-c',...(resume?{resume:true}:{})},...(decision?{approval:decision}:{}),...s.context}} as unknown as AgentAssistantSession
  for await(const event of engine.start(session)){s.events.push(event);await s.seen?.(event)}
 }
 async function paused(s:Scene,engine:Engine){
@@ -399,4 +400,29 @@ describe('a Plan decision\u2019s continuation goes on (#317, #312\u2019s MEDIUM-
   await drive(s,engine,dead.store,true,undefined).catch(()=>undefined)
   expect([s.prompts.length-sent,errors(s).length,String(errors(s)[0]).includes('HostOutcomeUnknown'),s.ran]).toEqual([0,1,true,1])
  },60_000)
+})
+
+describe('host hooks across an approval and its continuation (ADR-0033)',()=>{
+ it('the person’s allow is shown to the approval hook, which may refuse it: the call is not run',async()=>{
+  const seen:unknown[]=[]
+  const s=scene();s.hooks={approval:a=>{seen.push([a.by,a.answer]);return a.by==='person'?{refuse:'the host withdrew it'}:undefined}}
+  const decision=await paused(s,codex)
+  s.events.length=0
+  await drive(s,codex,s.store,true,decision)
+  expect(s.ran).toBe(0)
+  expect(seen).toEqual([['policy','ask'],['person','allow']])
+  expect(s.events.some(e=>e.type==='guardrail'&&e.reason==='host hook refused'&&e.detail.includes('the host withdrew it'))).toBe(true)
+ },30_000)
+ it('a resumed approved call runs once, its before-tool hook is not run again, and its replaced result is recorded',async()=>{
+  let before=0
+  const s=scene();s.hooks={beforeTool:()=>{before++},afterTool:()=>({result:{content:[{type:'text',text:'SHOWN'}]}})}
+  const decision=await paused(s,codex)
+  const first=before
+  s.events.length=0
+  await drive(s,codex,s.store,true,decision)
+  expect(s.ran).toBe(1)
+  expect(first).toBeLessThanOrEqual(1)
+  expect(before).toBe(first)
+  expect(s.events.filter(e=>e.type==='hook_applied')).toMatchObject([{point:'tool result',tool:'writes__write_note'}])
+ },30_000)
 })
