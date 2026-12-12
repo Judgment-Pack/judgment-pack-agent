@@ -10,7 +10,8 @@ import type {UsageBudgetInput,UsageDispatchFacts} from '../storage/usageJournal'
 import {StoredChatScope} from './storedChat'
 import {ContextTurnBindingInvalid} from './chatSnapshot'
 import {runtimeTaxonomyProblem, taxonomyAnnotations} from '../toolTaxonomy'
-import {ContinuationNotRecoverable,ContinuationIdentityChanged} from '../storage/writer'
+import {ContinuationNotRecoverable,ContinuationIdentityChanged,DurableRequestUnrecordable} from '../storage/writer'
+import {holdsInfinity} from '../engines/vercel/lostNumbers'
 import {JobCapabilityRefused,JobRefused,jobCancelInput,jobCancelRefusal,jobCancelUnrecorded,jobSeamOf,readJobCancelArgument,readRunJob,type JobCancelSeam,type JobRefusalReason,type RunJob} from '../storage/job'
 import {quarantineModelResponse} from '../storage/model'
 import {copyTaskDelegationTool,normalizeTaskDelegation,durableOwner,questionAnswers,durableSession,legacyCheckpointIdentity,prepareProviderDispatch,scopeFor,hostSucceeded as resultSucceeded,durableReadingTool,exactlyHeld,type DurableBinding,type DurableRunInput} from '../storage/writer'
@@ -1127,6 +1128,10 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  // ADR-0009: load_skill and unload_skill beside them where any skill is catalogued, in every phase but a child's (which is handed no skills).
  // #242: an external read's result is recorded only once its receipt verifies (`admission`, the source gate's check).
  const executeHost=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string,admission?:ReceiptAdmission,afterTool?:AfterToolHold)=>{
+  // #461: JSON.parse read a number past a double as an infinity, and the canonical form below writes it as null, so a read or a write
+  // with no store would run the tool with a null the model did not write. Refused whatever the engine and the kind of call, with the
+  // refusal a write the record cannot hold gets, before anything is asked, claimed or run.
+  if(holdsInfinity(args))throw new DurableRequestUnrecordable()
   const binding=session.context?.[durableOwner]
   const source=declared.entries.get(tool.name)?.record
   // #229: a job tool's rows are never plan evidence; a start runs the row's own bytes under its job's identity. What a start

@@ -191,10 +191,10 @@ describe('the other families are read as they always were (#286)', () => {
     }
   })
 
-  // The host tool is run with the canonical JSON of what was read, which writes an infinity as null on every wire
-  // and every engine: not changed here. Only a write under a run store, and a call held for approval, are refused
-  // for it, and those are the refusals the Gemini call now takes too.
-  it.each([['openai-compatible'], ['anthropic']] as const)('%s, through vercel: a read of a number past a double runs as it did, with the canonical JSON null', async (family) => {
+  // These wires hand the harness the model's text, so the number is read by the harness itself. The canonical JSON of what
+  // was read would write an infinity as null, so executeHost refuses the call on every engine and kind of call (#461), with
+  // the refusal the Gemini call takes and a write the record cannot hold gets: the tool is never run with a null.
+  it.each([['openai-compatible'], ['anthropic']] as const)('%s, through vercel: a read of a number past a double is refused, never run as null', async (family) => {
     const executed: unknown[] = []
     const tool: HostTool = { name: 'change_record', taxonomy: { operation: 'read', effect: 'read' }, effect: 'read', description: 'Change one record', inputSchema: { type: 'object' }, execute: async (args) => { executed.push(args); return { content: [{ type: 'text', text: 'ran' }] } } }
     let requests = 0
@@ -204,13 +204,14 @@ describe('the other families are read as they always were (#286)', () => {
         + (text === undefined ? sent('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) + sent('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Done.' } }) : sent('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'c1', name: 'change_record', input: {} } }) + sent('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: text } }))
         + sent('content_block_stop', { index: 0 }) + sent('message_delta', { delta: { stop_reason: text === undefined ? 'end_turn' : 'tool_use' }, usage: { output_tokens: 1 } }) + sent('message_stop', {})
     }
-    await vercelTurn({
+    const record = await vercelTurn({
       engine: vercel,
       hostTools: [tool],
       answer: (request: EndpointRequest) => streamed(request.number === 1 ? sseTurn({ tool: { name: 'change_record', args: { placeholder: true }, id: 'c1' } }).replace(JSON.stringify(JSON.stringify({ placeholder: true })), JSON.stringify('{"q":1e400}')) : sseTurn({ text: 'Done.' })),
       session: family === 'openai-compatible' ? {} : { model: { family, model: 'fixture', call: async () => new Response(anthropic(++requests === 1 ? '{"q":1e400}' : undefined), { status: 200, headers: { 'content-type': 'text/event-stream' } }) } as never }
     })
-    expect(executed).toEqual([{ q: null }])
+    expect(executed).toEqual([])
+    expect(ofType(record.events, 'tool_result').map((event) => event.text)[0]).toContain(REFUSED)
   })
 })
 
