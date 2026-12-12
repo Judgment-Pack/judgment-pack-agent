@@ -32,10 +32,12 @@ export function cost(c,u){
  if(!integer(n))fail('cost overflow')
  return n
 }
-export function parseCompletion(c,body){
+export function parseCompletion(c,body,{absentUsage=false}={}){
  if(body?.model!==c.model||!Array.isArray(body.choices)||body.choices.length!==1)fail('response model or choice scope differs')
  const choice=body.choices[0],u=body.usage
  if(!['stop','tool_calls'].includes(choice.finish_reason)||!choice.message)fail('truncated or incomplete answer')
+ // The release review reports a provider that sends no usage as absent; a usage object that is present is read as strictly as ever.
+ if(absentUsage&&(u===undefined||u===null))return null
  const input=u?.prompt_tokens,output=u?.completion_tokens,cached=u?.prompt_tokens_details?.cached_tokens??0
  if(!integer(input,1)||!integer(output,1)||!integer(cached)||cached>input||u.total_tokens!==input+output||input>c.maxInputTokens||output>c.maxOutputTokens)fail('absent, invalid or out-of-bounds usage')
  // Every admitted detail count is included in an existing headline total. Known
@@ -55,11 +57,11 @@ export function parseCompletion(c,body){
  if((prompt.audio_tokens??0)!==0||(completion.audio_tokens??0)!==0||(completion.accepted_prediction_tokens??0)!==0||(completion.rejected_prediction_tokens??0)!==0)fail('unsupported token billing class')
  return {input,output,cached}
 }
-export function transport(c,key,{fetchImpl=globalThis.fetch,provenance='live'}={}){
- let total=0,nanoUsd=0,calls=0,uncertain=false
+export function transport(c,key,{fetchImpl=globalThis.fetch,provenance='live',absentUsage=false}={}){
+ let total=0,nanoUsd=0,calls=0,uncertain=false,unknown=0,unknownNanoUsd=0
  const rows=[]
  return {
-  rows,summary:()=>({calls,totalTokens:total,nanoUsd,costUsd:usd(nanoUsd),uncertain}),
+  rows,summary:()=>({calls,totalTokens:total,nanoUsd,costUsd:usd(nanoUsd),uncertain,absentCalls:rows.filter(row=>row.absent).length}),
   async call(request){
    if(uncertain)fail('earlier provider attempt is incomplete')
    if(request?.suffix!=='chat/completions')fail('unexpected endpoint suffix')
@@ -72,7 +74,7 @@ export function transport(c,key,{fetchImpl=globalThis.fetch,provenance='live'}={
    const wire=JSON.stringify(body)
    if(/"(?:image_url|input_audio|audio|file)"\s*:/.test(wire)||Buffer.byteLength(wire)+1024>c.maxInputTokens)fail('input token upper bound exceeded or nontext input')
    const reserve=c.maxInputTokens+c.maxOutputTokens,reserveCost=c.maxInputTokens*c.inputNanoUsdPerToken+c.maxOutputTokens*c.outputNanoUsdPerToken
-   if(total+reserve>c.maxTotalTokens||nanoUsd+reserveCost>c.maxNanoUsd)fail('remaining global token or cost budget cannot reserve this request')
+   if(total+unknown+reserve>c.maxTotalTokens||nanoUsd+unknownNanoUsd+reserveCost>c.maxNanoUsd)fail('remaining global token or cost budget cannot reserve this request')
    calls++;uncertain=true
    try{
     const response=await fetchImpl(c.endpoint,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${key}`},body:wire,redirect:'error',signal:AbortSignal.timeout(c.timeoutMs)})
@@ -80,10 +82,12 @@ export function transport(c,key,{fetchImpl=globalThis.fetch,provenance='live'}={
     const reader=response.body?.getReader();if(!reader)fail('missing provider body')
     let bytes=0;const chunks=[]
     try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>c.maxResponseBytes)fail('provider body exceeds bound');chunks.push(Buffer.from(value))}}finally{await reader.cancel().catch(()=>{})}
-    const raw=Buffer.concat(chunks).toString('utf8'),parsed=JSON.parse(raw),usage=parseCompletion(c,parsed)
+    const raw=Buffer.concat(chunks).toString('utf8'),parsed=JSON.parse(raw),usage=parseCompletion(c,parsed,{absentUsage})
     if(raw.includes(key))fail('credential reflected by provider')
-    total+=usage.input+usage.output;nanoUsd+=cost(c,usage)
-    rows.push({...usage,nanoUsd:cost(c,usage),provenance});uncertain=false
+    // A call whose usage the provider did not report holds its whole reservation against the budget and is a row of its own, never a zero.
+    if(usage===null){unknown+=reserve;unknownNanoUsd+=reserveCost;rows.push({absent:true,provenance})}
+    else{total+=usage.input+usage.output;nanoUsd+=cost(c,usage);rows.push({...usage,nanoUsd:cost(c,usage),provenance})}
+    uncertain=false
     return new Response(raw,{headers:{'content-type':'application/json'}})
    }catch{fail('provider attempt failed; usage may be incomplete; raw provider details withheld')}
   }
@@ -117,6 +121,8 @@ export function loadSlice(root,path,expected){
 }
 export async function replayRelease(root,c,slice,wire,key){
  const {configureHarness}=await import(pathToFileURL(join(root,'packages/harness/dist/host.js')))
+ // The release review names the replay's effort; the older comparison names none and keeps the engine's default.
+ const thinking=c.effort===undefined?{}:{thinking:(await import(pathToFileURL(join(root,'packages/harness/dist/thinking.js')))).normalize(c.effort,'openai-compatible')}
  // This host owns only the reviewed public corpus and the in-memory driver.
  // Its synthetic relay session never authenticates with the live provider;
  // the separately bounded transport owns the explicitly authorized API key.
@@ -143,7 +149,7 @@ export async function replayRelease(root,c,slice,wire,key){
   const result=await runOnModelEngine(async request=>{
    if(++calls>c.maxCallsPerCase)fail('case call bound exceeded')
    return wire.call({suffix:'chat/completions',body:request.body})
-  },{session:{prompt:row.prompt,critic:'off',model:{model:c.model}},handle:call=>{
+  },{session:{prompt:row.prompt,critic:'off',model:{model:c.model},...thinking},handle:call=>{
    const fixture=fixtures[fixtureAt++]
    if(!fixture||call.name!==fixture.name||!same(call.args,fixture.args)){toolFailure=true;fail('tool call outside recorded scope')}
    return structuredClone(fixture.result)
