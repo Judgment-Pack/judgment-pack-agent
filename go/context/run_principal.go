@@ -10,10 +10,16 @@ package runcontext
 // SPEC.md §11.1 reads them (VerifyPrincipalChain), the run's principal and its record member
 // (OpenPrincipal), and one admission at the host's time with the host admission port's answer read
 // afresh (AdmitPrincipalCall). The model never chooses, sees the bytes of, or changes the chain.
+//
+// RFC 0030's amendment (agent #379, the twin of #373): a link is signed with Ed25519 where it holds no
+// alg and with ES256 where it holds alg "ES256", each verified only under a key pinned with that
+// algorithm; and a chain's root may bind it to one scope identifier (scope.scopeId), which clause 9
+// holds every link to and the request check holds every gateway call to (scope-id-mismatch).
 
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +30,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
@@ -256,12 +264,18 @@ type PrincipalAdmissionPort func(ctx context.Context, read PrincipalAdmissionRea
 
 // RunPrincipal is what the host supplies for a delegated run (Input.Principal): the chain's JSON
 // text, root first; the issuing hosts' pinned Ed25519 public keys (64 lowercase hexadecimal
-// characters) by host; the software the host states the run runs; the flat token this host
+// characters) by host, and their keys pinned with an algorithm (Pins); the software the host states the run runs; the flat token this host
 // declares for the host sources it serves; the admission port; and the host's authoritative time
 // (the system clock where nil).
 type RunPrincipal struct {
-	Chain     []byte
-	Keys      map[string][]string
+	Chain []byte
+	Keys  map[string][]string
+	// Pins are the issuing hosts' keys pinned with their algorithm, in the gateway's pin form, keyed by
+	// host as Keys is (RFC 0030 §2, Signing with a P-256 key): Alg "ES256" and Key a P-256 key's
+	// compressed point, 66 lowercase hexadecimal characters. A host's keys are those of both members, 1
+	// to 16 in all. The algorithm is the pin's, never read from a key's length or form: a key in Keys is
+	// an Ed25519 key, and a pin of another Alg is refused. Nil pins none, as before.
+	Pins      map[string][]PrincipalKeyPin
 	Software  PrincipalSoftware
 	Audience  string
 	Admission PrincipalAdmissionPort
@@ -457,47 +471,192 @@ func PrincipalKeyProblem(key string) string {
 }
 
 // PrincipalKeyID is a key's identifier: the first 32 characters of the hex SHA-256 of its bytes.
-func PrincipalKeyID(key ed25519.PublicKey) string {
+func PrincipalKeyID(key ed25519.PublicKey) string { return principalKeyID(key) }
+
+// principalKeyID is the identifier of a key's bytes: 32 for Ed25519, the compressed point's 33 for P-256.
+func principalKeyID(key []byte) string {
 	sum := sha256.Sum256(key)
 	return hex.EncodeToString(sum[:])[:32]
 }
 
-// PrincipalPinnedKeys are the pinned keys, by host, by key identifier.
-type PrincipalPinnedKeys map[string]map[string]ed25519.PublicKey
+// The algorithms a statement is signed with (RFC 0030 §2): Ed25519 where a link holds no alg, ES256
+// (ECDSA over P-256 with SHA-256) where it holds alg "ES256".
+const (
+	PrincipalAlgEd25519 = "Ed25519"
+	PrincipalAlgES256   = "ES256"
+)
 
-// PinPrincipalKeys reads each host's keys, holding every key to the key rule; a key that fails it
-// is refused, never pinned.
+// PrincipalKeyPin is one key pinned with its algorithm, in the gateway's pin form: Alg "ES256" and
+// Key a P-256 key's compressed point (66 lowercase hexadecimal characters).
+type PrincipalKeyPin struct {
+	Alg string `json:"alg"`
+	Key string `json:"key"`
+}
+
+// PrincipalPinnedKey is a pinned key with the algorithm it was pinned with: only a link of that
+// algorithm is verified under it. Key is its bytes: 32 for Ed25519, the compressed point's 33 for ES256.
+type PrincipalPinnedKey struct {
+	Alg string
+	Key []byte
+}
+
+// PrincipalPinnedKeys are the pinned keys, by host, by key identifier, each with its algorithm.
+type PrincipalPinnedKeys map[string]map[string]PrincipalPinnedKey
+
+// PinPrincipalKeys reads each host's Ed25519 keys: PinPrincipalKeyPins with no pins.
 func PinPrincipalKeys(keys map[string][]string) (PrincipalPinnedKeys, error) {
-	if keys == nil {
+	return PinPrincipalKeyPins(keys, nil)
+}
+
+// PinPrincipalKeyPins reads each host's keys, holding every key to its algorithm's key rule; a key
+// that fails it is refused, never pinned. The algorithm is the pin's: a key in keys is an Ed25519
+// key, a pin {Alg: "ES256", Key} a P-256 key. A key's length or form is held to that algorithm and
+// never read as one.
+func PinPrincipalKeyPins(keys map[string][]string, pins map[string][]PrincipalKeyPin) (PrincipalPinnedKeys, error) {
+	if keys == nil && pins == nil {
 		return nil, fmt.Errorf("%w keys names no host", ErrPrincipalInputInvalid)
 	}
+	hosts := map[string]bool{}
+	for host := range keys {
+		hosts[host] = true
+	}
+	for host := range pins {
+		hosts[host] = true
+	}
 	out := PrincipalPinnedKeys{}
-	for host, list := range keys {
-		if !PrincipalFlatToken(host) || len(list) == 0 || len(list) > 16 {
+	for host := range hosts {
+		if count := len(keys[host]) + len(pins[host]); !PrincipalFlatToken(host) || count == 0 || count > 16 {
 			return nil, fmt.Errorf("%w keys names a host that is not a flat token, or a host with no keys", ErrPrincipalInputInvalid)
 		}
-		held := map[string]ed25519.PublicKey{}
-		for _, key := range list {
-			if problem := PrincipalKeyProblem(key); problem != "" {
-				return nil, fmt.Errorf("%w a pinned key is refused (%s)", ErrPrincipalInputInvalid, problem)
+		held := map[string]PrincipalPinnedKey{}
+		hold := func(alg, key, problem string) error {
+			if problem != "" {
+				return fmt.Errorf("%w a pinned key is refused (%s)", ErrPrincipalInputInvalid, problem)
 			}
 			b, _ := hex.DecodeString(key)
-			held[PrincipalKeyID(b)] = ed25519.PublicKey(b)
+			id := principalKeyID(b)
+			if was, present := held[id]; present && was.Alg != alg {
+				return fmt.Errorf("%w two pinned keys of a host share a key identifier", ErrPrincipalInputInvalid)
+			}
+			held[id] = PrincipalPinnedKey{Alg: alg, Key: b}
+			return nil
+		}
+		for _, key := range keys[host] {
+			if err := hold(PrincipalAlgEd25519, key, PrincipalKeyProblem(key)); err != nil {
+				return nil, err
+			}
+		}
+		for _, pin := range pins[host] {
+			problem := "key-malformed"
+			if pin.Alg == PrincipalAlgES256 {
+				_, problem = PrincipalP256Point(pin.Key)
+			}
+			if err := hold(PrincipalAlgES256, pin.Key, problem); err != nil {
+				return nil, err
+			}
 		}
 		out[host] = held
 	}
 	return out, nil
 }
 
-func principalVerifies(key ed25519.PublicKey, signature string, message []byte) bool {
+// ES256 (RFC 0030 §2, Signing with a P-256 key; the gateway's §1.5): ECDSA over P-256 with SHA-256, cofactor 1.
+var (
+	principalP256P          = elliptic.P256().Params().P
+	principalP256B          = elliptic.P256().Params().B
+	principalP256Compressed = regexp.MustCompile(`^0[23][0-9a-f]{64}$`)
+)
+
+// PrincipalP256Point is a P-256 key's uncompressed point (04, x, y) from its compressed one, or why
+// it is not a key a reader may pin: 33 bytes (66 lowercase hexadecimal characters), the first 02 (y
+// even) or 03 (y odd), x below p, and x³ − 3x + b a square modulo p, so the point exists. The
+// uncompressed form and every other length are refused. p ≡ 3 (mod 4), so the square root is a power.
+func PrincipalP256Point(key string) ([]byte, string) {
+	if !principalP256Compressed.MatchString(key) {
+		return nil, "key-malformed"
+	}
+	b, _ := hex.DecodeString(key)
+	x := new(big.Int).SetBytes(b[1:])
+	if x.Cmp(principalP256P) >= 0 {
+		return nil, "key-not-canonical"
+	}
+	rhs := new(big.Int).Mul(x, x)
+	rhs.Mul(rhs, x)
+	rhs.Sub(rhs, new(big.Int).Mul(big.NewInt(3), x))
+	rhs.Add(rhs, principalP256B)
+	rhs.Mod(rhs, principalP256P)
+	root := new(big.Int).Add(principalP256P, big.NewInt(1))
+	y := new(big.Int).Exp(rhs, root.Rsh(root, 2), principalP256P)
+	if new(big.Int).Exp(y, big.NewInt(2), principalP256P).Cmp(rhs) != 0 {
+		return nil, "key-not-on-curve"
+	}
+	if y.Bit(0) != uint(b[0]&1) {
+		y.Sub(principalP256P, y).Mod(y, principalP256P)
+	}
+	point := make([]byte, 65)
+	point[0] = 4
+	x.FillBytes(point[1:33])
+	y.FillBytes(point[33:])
+	return point, ""
+}
+
+// principalVerifies is whether signature is alg's signature of message under key: only where key
+// was pinned with alg. Ed25519 holds S below the group order; ES256 is r||s with 1 ≤ r ≤ n − 1 and
+// 1 ≤ s ≤ (n − 1)/2 (low S, which plain ECDSA does not hold), verified over SHA-256 of message, the
+// rule a gateway receipt's ES256 signature is held to (gatewayVerifies).
+func principalVerifies(alg string, key PrincipalPinnedKey, signature string, message []byte) bool {
 	b, err := hex.DecodeString(signature)
-	if err != nil || len(b) != ed25519.SignatureSize {
+	if err != nil || key.Alg != alg {
 		return false
 	}
-	if principalLittleEndian(b[32:]).Cmp(principalL) >= 0 {
+	switch alg {
+	case PrincipalAlgEd25519:
+		if len(b) != ed25519.SignatureSize || len(key.Key) != ed25519.PublicKeySize {
+			return false
+		}
+		if principalLittleEndian(b[32:]).Cmp(principalL) >= 0 {
+			return false
+		}
+		return ed25519.Verify(ed25519.PublicKey(key.Key), message, b)
+	case PrincipalAlgES256:
+		return gatewayVerifies(GatewayAlgES256, gatewayKey{alg: GatewayAlgES256, key: key.Key}, message, b)
+	}
+	return false
+}
+
+// PrincipalScopeIdentifier is whether s is a scope identifier in the gateway's §1.2a form, never the
+// marker unscoped (RFC 0030 §2, Binding a chain to one scope identifier): 1 to 128 bytes of UTF-8,
+// one line, holding no code point display policy 1 refuses (Cc, Bidi_Control,
+// Default_Ignorable_Code_Point, Co, Cn, Noncharacter_Code_Point, Unicode 15.0.0). It is opaque:
+// compared as written, never folded, trimmed or normalized. Cn is read from the package's own Unicode
+// 15.0.0 table (a graphic code point is assigned), with the format and separator classes, whose
+// members are assigned too, so a code point a later Unicode assigns is still refused.
+func PrincipalScopeIdentifier(s string) bool {
+	if s == "unscoped" || len(s) < 1 || len(s) > 128 || !utf8.ValidString(s) {
 		return false
 	}
-	return ed25519.Verify(key, message, b)
+	for _, r := range s {
+		if unicode.In(r, unicode.Cc, unicode.Bidi_Control, unicode.Co, unicode.Noncharacter_Code_Point) || principalDefaultIgnorable(r) {
+			return false
+		}
+		if !descriptorGraphic(r) && !unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return false
+		}
+	}
+	return true
+}
+
+// principalDefaultIgnorable is Default_Ignorable_Code_Point as Unicode's DerivedCoreProperties
+// derives it: Other_Default_Ignorable_Code_Point, Cf and Variation_Selector, less White_Space,
+// U+FFF9..U+FFFB, U+13430..U+1343F and Prepended_Concatenation_Mark.
+func principalDefaultIgnorable(r rune) bool {
+	switch {
+	case unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
+		return true
+	case !unicode.Is(unicode.Cf, r), unicode.Is(unicode.White_Space, r), r >= 0xfff9 && r <= 0xfffb, r >= 0x13430 && r <= 0x1343f, unicode.Is(unicode.Prepended_Concatenation_Mark, r):
+		return false
+	}
+	return true
 }
 
 type principalEntry struct {
@@ -510,7 +669,11 @@ type principalEntry struct {
 
 // PrincipalLink is one link as verified.
 type PrincipalLink struct {
-	value       map[string]any
+	value map[string]any
+	// Alg is the signature's algorithm: ES256 where the link holds alg, Ed25519 where it holds none.
+	Alg string
+	// ScopeID is the scope identifier the link is bound to (scope.scopeId), or "" for an unbound link.
+	ScopeID     string
 	ID, Host    string
 	KeyID       string
 	Sub         PrincipalReference
@@ -527,10 +690,12 @@ type PrincipalLink struct {
 	Digest      string
 }
 
-// PrincipalChain is a chain that passed steps 1 to 7, root first.
+// PrincipalChain is a chain that passed steps 1 to 7, root first; ScopeID the scope identifier it is
+// bound to, the root's, which clause 9 holds every link to, or "" for an unbound chain.
 type PrincipalChain struct {
 	Links   []*PrincipalLink
 	Digests []string
+	ScopeID string
 }
 
 func principalOnly(v any, members ...string) (map[string]any, bool) {
@@ -685,9 +850,21 @@ func principalParseLink(obj map[string]any) (*PrincipalLink, string) {
 	if l.Software, ok = principalSoftware(act["software"]); !ok {
 		return nil, "act.software is not a software identity"
 	}
+	l.Alg = PrincipalAlgEd25519
+	if alg, present := obj["alg"]; present {
+		if alg != PrincipalAlgES256 {
+			return nil, `alg is not the string "ES256"`
+		}
+		l.Alg = PrincipalAlgES256
+	}
 	scope, ok := principalOnly(obj["scope"], "sources")
 	if !ok {
-		return nil, "scope is not {sources}"
+		if scope, ok = principalOnly(obj["scope"], "sources", "scopeId"); !ok {
+			return nil, "scope is not {sources} or {sources, scopeId}"
+		}
+		if l.ScopeID, ok = scope["scopeId"].(string); !ok || !PrincipalScopeIdentifier(l.ScopeID) {
+			return nil, "scope.scopeId is not a scope identifier"
+		}
 	}
 	sources, ok := scope["sources"].([]any)
 	if !ok || len(sources) == 0 || len(sources) > principalMaxEntries {
@@ -801,6 +978,16 @@ func PrincipalWidening(c, p *PrincipalLink) string {
 	if !p.MayDelegate {
 		return "is below a link that permits no child"
 	}
+	// Clause 9: the binding is the root's, and each child repeats it; a bound link under an unbound one is refused too.
+	if c.ScopeID != p.ScopeID {
+		switch {
+		case p.ScopeID == "":
+			return "is bound under an unbound parent"
+		case c.ScopeID == "":
+			return "is unbound under a bound parent"
+		}
+		return "is bound to another scope identifier than its parent"
+	}
 	return ""
 }
 
@@ -843,15 +1030,16 @@ func VerifyPrincipalChain(text []byte, keys PrincipalPinnedKeys) (*PrincipalChai
 		chain.Links = append(chain.Links, l)
 		chain.Digests = append(chain.Digests, l.Digest)
 	}
-	// Step 4.
+	// Step 4: the key the link names among those pinned for its host with the link's algorithm; one of
+	// the other algorithm is not it.
 	for i, l := range chain.Links {
-		if _, pinned := keys[l.Host][l.KeyID]; !pinned {
-			return nil, principalRefuse("key-mismatch", "link %d is signed by a key not pinned for its host", i)
+		if pinned, ok := keys[l.Host][l.KeyID]; !ok || pinned.Alg != l.Alg {
+			return nil, principalRefuse("key-mismatch", "link %d is signed by a key not pinned for its host with its algorithm", i)
 		}
 	}
-	// Step 5.
+	// Step 5: by the link's algorithm, which step 4 held to the pin's.
 	for i, l := range chain.Links {
-		if !principalVerifies(keys[l.Host][l.KeyID], l.Signature, l.signingInput()) {
+		if !principalVerifies(l.Alg, keys[l.Host][l.KeyID], l.Signature, l.signingInput()) {
 			return nil, principalRefuse("signature-mismatch", "link %d's signature does not verify", i)
 		}
 	}
@@ -876,6 +1064,7 @@ func VerifyPrincipalChain(text []byte, keys PrincipalPinnedKeys) (*PrincipalChai
 			return nil, principalRefuse("widened", "link %d %s", k, why)
 		}
 	}
+	chain.ScopeID = chain.Links[0].ScopeID
 	return chain, nil
 }
 
@@ -930,7 +1119,7 @@ func OpenPrincipal(input *RunPrincipal) (*OpenedPrincipal, error) {
 	if (software.Harness == "") == (software.Package == "" && software.Version == "") || software.Harness != "" && !principalDigest.MatchString(software.Harness) || software.Harness == "" && (software.Package == "" || software.Version == "") {
 		return nil, fmt.Errorf("%w software is neither {package, version} nor {harness}", ErrPrincipalInputInvalid)
 	}
-	keys, err := PinPrincipalKeys(input.Keys)
+	keys, err := PinPrincipalKeyPins(input.Keys, input.Pins)
 	if err != nil {
 		return nil, err
 	}
@@ -1051,6 +1240,24 @@ type PrincipalCall struct {
 	Effect   string
 	Version  *string
 	Skills   PrincipalSkills
+	// Gateway marks a call to a gateway source (RFC 0030 §2, Binding a chain to one scope identifier),
+	// and ScopeID is the scope identifier the host's mapping fixes that source to, "" where it fixes
+	// none. A host source has neither.
+	Gateway bool
+	ScopeID string
+}
+
+// PrincipalScopeIDRefusal is the request check of the chain's binding (RFC 0030 §2), made before
+// step 8 and any admission read: a call to a gateway source is sent with the chain's scope
+// identifier, or with none under an unbound chain, so a gateway source the host's mapping fixes to
+// another scope identifier, to none under a bound chain, or to one under an unbound chain, is refused
+// (scope-id-mismatch) before the call leaves the package. A host source is unaffected. It reads no
+// issuing host, counts nothing and dispatches nothing.
+func (c *PrincipalChain) PrincipalScopeIDRefusal(call PrincipalCall) *PrincipalRefusal {
+	if call.Gateway && call.ScopeID != c.ScopeID {
+		return &PrincipalRefusal{Name: "scope-id-mismatch"}
+	}
+	return nil
 }
 
 // PrincipalScopeReason is the package's own part of step 11 over every link: the first failing
@@ -1215,10 +1422,14 @@ func principalAsk(ctx context.Context, ask func(context.Context) ([]byte, error)
 // step 8, the package's own part of step 11, and the port's answer for steps 9, 10, the calls
 // limit and 12, read afresh. count asks the issuing host to count this dispatch: only the admission
 // immediately before a dispatch this package is the enforcing host of, and only when its own checks
-// held. A refusal of steps 8 to 10 the port answers, or a read that cannot be made, is reported
+// held. The request check of the chain's binding (PrincipalScopeIDRefusal) is made first, before the
+// host's time is read and before any read. A refusal of steps 8 to 10 the port answers, or a read that cannot be made, is reported
 // before the package's own, and the package's own before the port's step 11 or 12. It returns nil
 // where the call is admitted; a call whose ctx ends while it waits returns ctx's error.
 func (p *OpenedPrincipal) AdmitPrincipalCall(ctx context.Context, call PrincipalCall, count bool) (*PrincipalRefusal, error) {
+	if refusal := p.Chain.PrincipalScopeIDRefusal(call); refusal != nil {
+		return refusal, nil
+	}
 	at, ok := p.hostTime()
 	if !ok {
 		return &PrincipalRefusal{Name: "admission-unknown"}, nil

@@ -279,6 +279,14 @@ sends none; and a receipt the package verifies that carries a scope is withheld.
 fixed to none, including one whose receipts only the host verifies, is admitted as before. A run
 with no delegation behaves as before.
 
-The TypeScript reader carries this amendment. The Go reader (`go/context/run_principal.go`) does not
-yet: it refuses an ES256 link (`key-mismatch`) and a bound one (`malformed`), so it fails closed
-until its twin is built.
+Both readers carry this amendment. The Go reader (`go/context/run_principal.go`, agent #379) takes
+a P-256 key in `RunPrincipal.Pins`, `{Alg: "ES256", Key}`, beside the unchanged Ed25519 strings of
+`RunPrincipal.Keys`; a host's keys are those of both, 1 to 16 in all. It decompresses the point by
+the same rules (`PrincipalP256Point`) and verifies an ES256 signature by the low-S rule its gateway
+receipts are held to. The mapping's scope identifier is `GatewayScope.Scope` (`""` for none); a call
+to a gateway source is admitted with `PrincipalCall.Gateway` and `ScopeID`, and the request check is
+`PrincipalScopeIDRefusal`, made first in `AdmitPrincipalCall`. The executor reads the scope as
+`GatewayInvocation(ctx)`: `Delegated` and `Scope` (`""` under an unbound chain, so it sends none),
+and a receipt the package verifies that is not of it is withheld (`GatewayCheckScope`). Both readers
+read the specification's frozen cases, the scope-binding statement cases among them, and the
+library's scope-binding vectors.

@@ -1,0 +1,92 @@
+{
+ "description": "Hand-written cases of the per-tool descriptor digest the package takes of a legacy MCP declaration's descriptor (#377, ADR-0030, *The library's descriptor digest*), beside the gateway's own vectors (citation.json): each digest is the SHA-256 of the descriptor text's UTF-8 bytes, null where the declaration is refused; and one tool-list pin that covers a descriptor digest. Synthetic data only.",
+ "items": [
+  {
+   "name": "whitespace-inside-counts",
+   "note": "the gateway's search descriptor with spaces inside: exact bytes, so another digest",
+   "tool": "search",
+   "descriptor": "{ \"name\": \"search\", \"annotations\": {\"readOnlyHint\": true} }",
+   "digest": "sha256:ae4fb2d80f3499f1528d7c86f3c1c622b93cae18f2e8b525c11434cdb4aa0c83"
+  },
+  {
+   "name": "member-order-counts",
+   "note": "the same members in another order: another digest",
+   "tool": "search",
+   "descriptor": "{\"annotations\":{\"readOnlyHint\":true},\"name\":\"search\"}",
+   "digest": "sha256:bcd3b58a9708f8343453542e08255e720bcfce1025ec8c352e1c239938899f21"
+  },
+  {
+   "name": "display-omitted-members-count",
+   "note": "title, _meta and outputSchema, which no display shows, and a number as spelled, all in the digest",
+   "tool": "search",
+   "descriptor": "{\"name\":\"search\",\"title\":\"Search\",\"_meta\":{\"k\":\"v\"},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\",\"maxLength\":1.5e2}}},\"outputSchema\":{\"type\":\"object\"}}",
+   "digest": "sha256:a0dcd52d846358c365fac50a89b4d4a2107bd1e802f174c3d81ccd679bf9915f"
+  },
+  {
+   "name": "whitespace-around",
+   "note": "bytes around the object are not the descriptor's",
+   "tool": "search",
+   "descriptor": " {\"name\":\"search\"}",
+   "digest": null
+  },
+  {
+   "name": "duplicate-member",
+   "note": "a duplicate name",
+   "tool": "search",
+   "descriptor": "{\"name\":\"search\",\"name\":\"search\"}",
+   "digest": null
+  },
+  {
+   "name": "another-name",
+   "note": "the descriptor of another tool",
+   "tool": "search",
+   "descriptor": "{\"name\":\"lookup\"}",
+   "digest": null
+  },
+  {
+   "name": "name-not-text",
+   "note": "a name that is not a string",
+   "tool": "search",
+   "descriptor": "{\"name\":1}",
+   "digest": null
+  },
+  {
+   "name": "not-an-object",
+   "note": "an array",
+   "tool": "search",
+   "descriptor": "[\"search\"]",
+   "digest": null
+  },
+  {
+   "name": "trailing-text",
+   "note": "text after the object",
+   "tool": "search",
+   "descriptor": "{\"name\":\"search\"}{}",
+   "digest": null
+  },
+  {
+   "name": "lone-surrogate",
+   "note": "a lone surrogate escape",
+   "tool": "search",
+   "descriptor": "{\"name\":\"search\",\"description\":\"\\ud800\"}",
+   "digest": null
+  }
+ ],
+ "pin": {
+  "tools": [
+   {
+    "name": "search",
+    "description": "Search tickets.",
+    "inputSchema": {
+     "type": "object"
+    },
+    "taxonomy": {
+     "operation": "discover",
+     "effect": "read-external"
+    },
+    "descriptorDigest": "sha256:56aa9fb722d9f2d81e3c147ee32a61f38f98dcd41f0279c909003b1eee7a8d50"
+   }
+  ],
+  "toolListDigest": "sha256:552d75ba19a1f831739b2407821f2887eabf4ca1c205c3a44cc4e45bc0792110"
+ }
+}

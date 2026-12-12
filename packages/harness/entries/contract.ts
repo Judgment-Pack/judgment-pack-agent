@@ -35,7 +35,7 @@ export { EDIT_TOOLS, editSchema } from '../edits'
 export {readRunEvent,readPolicyLayer,RECORD_VERSIONS,UnsupportedRecordVersion,UnknownRecordMember} from '../recordReader'
 
 // Shared Gateway descriptor snapshot pins (agent#168).
-export { DESCRIPTOR_SNAPSHOT_BYTES, descriptorSnapshotDigest, readDescriptorSnapshot } from '../descriptorSnapshot'
+export { DESCRIPTOR_SNAPSHOT_BYTES, descriptorSnapshotDigest, readDescriptorSnapshot, toolDescriptorDigest } from '../descriptorSnapshot'
 export type { DescriptorSnapshot, DescriptorTool } from '../descriptorSnapshot'
 export * from '../storage/run'
 export * from '../storage/common'

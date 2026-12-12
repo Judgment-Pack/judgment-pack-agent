@@ -17,8 +17,9 @@ describe('the specification cases, copied byte for byte',()=>{
  for(const file of citation.files)it(file.copy+' is the bytes the specification states',()=>{
   const bytes=copy(file.copy)
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(file.sha256)
-  const parsed=JSON.parse(bytes.toString('utf8')) as {cases?:unknown[];vectors?:unknown[]}
-  expect((parsed.cases??parsed.vectors)!.length).toBe(file.cases)
+  // A scope-binding copy holds no cases member: its cases are its statements, its requests and its row unbound.
+  const parsed=JSON.parse(bytes.toString('utf8')) as {cases?:unknown[];vectors?:unknown[];statements?:unknown[];requests?:unknown[];unbound?:unknown}
+  expect((parsed.cases??parsed.vectors??[...parsed.statements!,...parsed.requests??[],...parsed.unbound!==undefined?[parsed.unbound]:[]]).length).toBe(file.cases)
  })
 })
 
@@ -70,6 +71,17 @@ describe('the scope binding: statements (step 3, clause 9)',()=>{
   for(const v of ['scope-a','Scope-A é','s'.repeat(128),'é'.repeat(64)])expect(scopeIdentifier(v)).toBe(true)
   for(const v of ['','unscoped','é'.repeat(65),'a\tb','a\nb','a​b','a‮b','ab','a﷐b','a͸b','a\u{2ebf0}b','\ud800',7,null])expect(scopeIdentifier(v)).toBe(false)
  })
+})
+
+describe('the scope binding: the specification\'s statement cases (table 3, and its ES256 counterparts)',()=>{
+ for(const file of ['spec-scope-binding.json','spec-scope-binding-es256.json']){
+  const spec=JSON.parse(copy(file).toString('utf8')) as {keys:Record<string,unknown[]>;statements:Case[]}
+  for(const c of spec.statements)it(`${file}: ${c.name}`,async()=>{
+   const got=await outcome(c.chain,spec.keys)
+   expect(got.name).toBe(c.expect)
+   if(c.link!==undefined)expect(got.message).toMatch(new RegExp(`link ${c.link}[ :]`))
+  })
+ }
 })
 
 describe('the scope binding: requests (before step 8 and any admission read)',()=>{

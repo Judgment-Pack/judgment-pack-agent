@@ -67,8 +67,8 @@ export const GATEWAY_DESCRIPTOR_PAIRS_PER_BINDING=4
 export type GatewayDescriptorReason='descriptor-binding-not-pinned'|'descriptor-provenance-absent'|'descriptor-pair-not-approved'|'descriptor-pair-not-run'|'descriptor-run-not-approved'|'descriptor-statement-differs'|'descriptor-statement-customer'
 /**
  * The checks `verifyGatewayResult` names, in the order it makes them (#403), the `check` of a `GatewayReceiptRefusal`.
- * The Go verifier names the same checks with the same strings (Go's `GatewayCheck` constants), except `scope`, which
- * Go's execution context does not carry; where Go names `cancelled`, this verifier throws the signal's reason.
+ * The Go verifier names the same checks with the same strings (Go's `GatewayCheck` constants), `scope` included; where
+ * Go names `cancelled`, this verifier throws the signal's reason.
  * - `input`: the verification input: the limit, the invocation's session and scope, the approval, the tool's name, and
  *   the arguments, an object within its bound of values the gateway's canonical form holds;
  * - `trust`: the receipt trust is not a valid pin (`gatewayTrustProblem`), for any reason but

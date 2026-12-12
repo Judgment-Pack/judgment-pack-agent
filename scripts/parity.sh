@@ -331,6 +331,7 @@ $pkg/hooks.ts
 $pkg/hooks.test.ts
 $pkg/childTimeLimit.ts
 $pkg/childTimeLimit.test.ts
+$pkg/toolDescriptor.test.ts
 $pkg/contract/record-shapes-v012.json
 $pkg/contract/run-report-v3.json
 $pkg/history/archive.test.ts

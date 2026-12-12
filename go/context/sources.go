@@ -65,10 +65,20 @@ type ToolSource struct {
 	DescriptorSnapshot        []byte
 	DescriptorApproval        *DescriptorApproval
 	CurrentDescriptorSnapshot func(ctx context.Context) ([]byte, error)
+	// Descriptor (#377, ADR-0030) is, for one tool of an MCP source declared in legacy list mode, the
+	// exact bytes of that tool's descriptor object as the server's tools/list reported it. The package
+	// takes its digest (ToolDescriptorDigest) when it admits the declaration, the approved toolListDigest
+	// covers that digest, and a version "2" admission read names it as call.version. It needs
+	// CurrentDigest, so a changed descriptor is refused before any read names the approved one.
+	Descriptor []byte
 	// GatewayScope (ADR-0029): for a source a gateway serves, the gateway's authority label (its
 	// receipts' authority) and the source name it gives the source, which a delegated run's scope
 	// names. A delegated run refuses every call of a gateway source declared without it
 	// (out-of-scope, source). It is the host's declaration, never carried on the source record.
+	// Its Scope is the scope identifier the gateway's configuration fixes the source to, where it fixes
+	// one: under a chain bound to one scope identifier (spec RFC 0030 §2) a source fixed to another, or
+	// to none, is refused scope-id-mismatch before the call leaves the package, and under an unbound
+	// chain a source fixed to one is.
 	GatewayScope *GatewayScope
 }
 
@@ -78,10 +88,12 @@ func gatewayScopeForm(scope *GatewayScope) bool {
 	return gatewayScopeAuthority.MatchString(scope.Authority) && U16Length(scope.Source) >= 1 && U16Length(scope.Source) <= 256
 }
 
-// GatewayScope maps a gateway source to its delegation scope entry (ADR-0029).
+// GatewayScope maps a gateway source to its delegation scope entry (ADR-0029), and Scope names the
+// scope identifier the gateway fixes it to, "" where it fixes none (RFC 0030 §2).
 type GatewayScope struct {
 	Authority string
 	Source    string
+	Scope     string
 }
 
 // Record is the source as the contract's sourceRecord carries it, with the tool's own name.
@@ -336,10 +348,14 @@ type ListedTool struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage
+	// DescriptorDigest is the tool's ToolDescriptorDigest where its declaration carries a Descriptor
+	// (#377), "" otherwise.
+	DescriptorDigest string
 }
 
 // ToolListDigest is the legacy toolListDigest: sha256: and the SHA-256 of the canonical JSON of the tools,
-// each {name, description, inputSchema}, ordered by name in UTF-16 code units.
+// each {name, description, inputSchema}, with taxonomy where declared and descriptorDigest where the tool
+// declares a descriptor (#377), ordered by name in UTF-16 code units.
 // New registrations use DescriptorSnapshotDigest over complete Gateway snapshot bytes.
 func ToolListDigest(tools []ListedTool) string {
 	held := append([]ListedTool{}, tools...)
@@ -357,6 +373,9 @@ func ToolListDigest(tools []ListedTool) string {
 			taxonomy, _ := ParseJSON(raw)
 			item.Set("taxonomy", taxonomy)
 		}
+		if tool.DescriptorDigest != "" {
+			item.Set("descriptorDigest", String(tool.DescriptorDigest))
+		}
 		list.Append(item)
 	}
 	return "sha256:" + ContextDigest(CanonicalJSON(list))
@@ -372,6 +391,9 @@ type SourceEntry struct {
 	// Description is what the model may be shown of it: bounded, unframed.
 	Description string
 	Catalogued  bool
+	// DescriptorDigest is the digest of the tool's declared Descriptor, taken once at admission (#377), ""
+	// where it declares none.
+	DescriptorDigest string
 }
 
 // Withheld is a declaration the package withheld, and why: the guardrail it earns.
@@ -440,6 +462,8 @@ func declarationProblem(tool HostTool) string {
 	// other kind cannot name one; it has its form, and it names the gateway the receipts pin.
 	case s.GatewayScope != nil && !gatewayScopeForm(s.GatewayScope):
 		return "its gatewayScope is not an authority label and a source name of 1 to 256 characters"
+	case s.GatewayScope != nil && s.GatewayScope.Scope != "" && !PrincipalScopeIdentifier(s.GatewayScope.Scope):
+		return "its gatewayScope's scope is not a scope identifier"
 	case s.GatewayScope != nil && s.Kind != "gateway":
 		return "its gatewayScope is for a source a gateway serves, and it is not one"
 	case s.GatewayScope != nil && s.GatewayReceipt != nil && s.GatewayScope.Authority != s.GatewayReceipt.Authority:
@@ -452,11 +476,20 @@ func declarationProblem(tool HostTool) string {
 		return "its snapshot declaration also carries the legacy currentDigest observer"
 	case s.DescriptorSnapshot == nil && (s.CurrentDescriptorSnapshot != nil || s.DescriptorApproval != nil):
 		return "its current snapshot observer has no approved snapshot"
+	case s.Descriptor != nil && (s.Kind != "mcp" || s.DescriptorSnapshot != nil):
+		return "its tool descriptor is for one tool of an MCP source declared in legacy list mode"
+	case s.Descriptor != nil && s.CurrentDigest == nil:
+		return "its tool descriptor has no currentDigest observer, so a changed descriptor could not be refused"
 	case tool.Name == "" || U16Length(tool.Name) > 128:
 		return "its name is not 1 to 128 characters"
 	}
 	if schema, err := ParseJSON(tool.InputSchema); err != nil || !schema.IsObject() {
 		return "its input schema is not a JSON object"
+	}
+	if s.Descriptor != nil {
+		if _, err := ToolDescriptorDigest(s.Descriptor, tool.Name); err != nil {
+			return "its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names"
+		}
 	}
 	switch {
 	case tool.Effect != "":
@@ -504,8 +537,9 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 	snapshots := map[string]admittedSnapshot{}
 	modes := map[string]bool{}
 	type held struct {
-		tool HostTool
-		wire string
+		tool             HostTool
+		wire             string
+		descriptorDigest string
 	}
 	var declared []held
 	for _, tool := range tools {
@@ -560,8 +594,21 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 			sources[record.ID] = *tool.Source
 			out.Sources = append(out.Sources, *tool.Source)
 		}
-		bySource[record.ID] = append(bySource[record.ID], ListedTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, Taxonomy: tool.Taxonomy})
-		declared = append(declared, held{tool: tool, wire: WireName(record.ID, tool.Name)})
+		// #377: the digest is taken once, here, from a copy; the approved list digest covers it.
+		descriptorDigest := ""
+		if !snapshotMode && tool.Source.Descriptor != nil {
+			digest, err := ToolDescriptorDigest(append([]byte(nil), tool.Source.Descriptor...), tool.Name)
+			if err != nil {
+				name := tool.Name
+				if U16Length(name) > 64 {
+					name = U16Slice(name, 0, 64)
+				}
+				return nil, failure.Authored("configuration", "The host tool "+QuoteJSON(name)+" has a source declaration this package cannot read: its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names. Nothing was sent.", "context")
+			}
+			descriptorDigest = digest
+		}
+		bySource[record.ID] = append(bySource[record.ID], ListedTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, Taxonomy: tool.Taxonomy, DescriptorDigest: descriptorDigest})
+		declared = append(declared, held{tool: tool, wire: WireName(record.ID, tool.Name), descriptorDigest: descriptorDigest})
 	}
 	unapproved := map[string]bool{}
 	for _, source := range out.Sources {
@@ -640,7 +687,7 @@ func DeclareSources(tools []HostTool, served []string) (*Declared, error) {
 		shown.Approve = nil
 		offered[at] = shown
 		out.Entries[d.wire] = &SourceEntry{Wire: d.wire, Record: d.tool.Source.Record(d.tool.Name), EffectClass: class, Approval: approval,
-			Declared: d.tool, Description: d.tool.Description}
+			Declared: d.tool, Description: d.tool.Description, DescriptorDigest: d.descriptorDigest}
 	}
 	at := 0
 	for _, tool := range tools {
@@ -1225,10 +1272,16 @@ func (g *SourceGate) PrincipalSkills() []PrincipalSkill {
 }
 
 // approvedVersion is the descriptor digest the approval of the tool records (RFC 0030 §2a): its entry's
-// descriptorDigest in the approved snapshot of a source declared in snapshot mode, of version 3 or 4;
-// nil for any other snapshot, a legacy tool list, and a source with no snapshot. Never the current
+// descriptorDigest in the approved snapshot of a source declared in snapshot mode, of version 3 or 4; the
+// digest of the Descriptor a legacy MCP declaration carries, taken at admission and covered by the
+// approved list digest (#377); nil for any other snapshot, a legacy tool list with no descriptor, and a
+// source with no snapshot. Never the current
 // observation, which drift compares with the approved bytes before any read.
 func approvedVersion(entry *SourceEntry) *string {
+	if entry.DescriptorDigest != "" && entry.Declared.Source != nil && entry.Declared.Source.DescriptorSnapshot == nil {
+		digest := entry.DescriptorDigest
+		return &digest
+	}
 	if entry.Declared.Source == nil || entry.Declared.Source.DescriptorSnapshot == nil || entry.Record.Tool == nil {
 		return nil
 	}
@@ -1314,8 +1367,65 @@ func NewSourceGate(declared *Declared, policy *Policy, marker, schemas string, r
 // UseCallIDs turns on the call id of every guardrail this gate writes about one call (ADR-0031).
 func (g *SourceGate) UseCallIDs(on GuardrailCallIDs) { g.callIDOn = on }
 
-// UsePrincipal hands the gate a delegated run's principal (ADR-0029), once, before any call.
-func (g *SourceGate) UsePrincipal(principal *OpenedPrincipal) { g.principal = principal }
+// UsePrincipal hands the gate a delegated run's principal (ADR-0029), once, before any call. Every
+// gateway source the run cannot hold to the chain's binding (spec RFC 0030 §2: one scope identifier,
+// or none under an unbound chain) is refused here, at binding, with a guardrail (delegation refused,
+// scope-id-mismatch), and every call of it is refused before it leaves.
+func (g *SourceGate) UsePrincipal(principal *OpenedPrincipal) {
+	g.principal = principal
+	if principal == nil {
+		return
+	}
+	names := make([]string, 0, len(g.Entries))
+	for name := range g.Entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if problem := g.unboundSource(g.Entries[name]); problem != "" {
+			_ = g.refuseDelegationWith("", name, name+" is refused: "+problem+". None of its calls is sent.", PrincipalRefusal{Name: "scope-id-mismatch"})
+		}
+	}
+}
+
+// unboundSource is why a gateway source cannot be used under the run's chain, or "". Under an unbound
+// chain: the host's mapping fixes it to a scope identifier. Under a bound chain: the mapping fixes it
+// to another scope identifier, or to none; or the package does not verify its receipts (no pinned
+// GatewayReceipt), so the scope of its answers could not be checked, which a host-verified receipt
+// does not show the package.
+func (g *SourceGate) unboundSource(entry *SourceEntry) string {
+	principal := g.Principal()
+	if principal == nil || entry == nil || entry.Record.Kind != "gateway" || entry.Declared.Source == nil {
+		return ""
+	}
+	bound, fixed := principal.Chain.ScopeID, ""
+	if mapped := entry.Declared.Source.GatewayScope; mapped != nil {
+		fixed = mapped.Scope
+	}
+	switch {
+	case bound == "" && fixed != "":
+		return "the delegation is bound to no scope identifier, and the source is fixed to one"
+	case bound == "":
+		return ""
+	case fixed == "":
+		return "the delegation is bound to a scope identifier, and the source is fixed to no scope identifier"
+	case fixed != bound:
+		return "the delegation is bound to another scope identifier than the one the source is fixed to"
+	case entry.Declared.Source.GatewayReceipt == nil:
+		return "the delegation is bound to a scope identifier, and the package does not verify the receipts of this source, so the scope of its answers cannot be checked"
+	}
+	return ""
+}
+
+// receiptScope is the scope a gateway source's receipts are held to under the run's delegation (RFC
+// 0030 §2): delegated, and the chain's scope identifier, "" for none. A run with no delegation, and a
+// source no gateway serves, hold none.
+func (g *SourceGate) receiptScope(entry *SourceEntry) (bool, string) {
+	if principal := g.Principal(); principal != nil && entry.Record.Kind == "gateway" {
+		return true, principal.Chain.ScopeID
+	}
+	return false, ""
+}
 
 // Principal is the principal this gate admits calls under: its own, or its delegating run's.
 func (g *SourceGate) Principal() *OpenedPrincipal {
@@ -1338,7 +1448,12 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 	if principal == nil {
 		return nil, nil
 	}
-	call := PrincipalCall{Source: entry.Record.ID, Version: approvedVersion(entry), Skills: g.PrincipalSkills}
+	// At a call, the package's unverified receipts are refused here under a bound chain, and the scope
+	// the call would be sent with is checked by the request check (PrincipalScopeIDRefusal), before any read.
+	if principal.Chain.ScopeID != "" && entry.Record.Kind == "gateway" && entry.Declared.Source.GatewayReceipt == nil {
+		return &PrincipalRefusal{Name: "scope-id-mismatch"}, nil
+	}
+	call := PrincipalCall{Source: entry.Record.ID, Version: approvedVersion(entry), Skills: g.PrincipalSkills, Gateway: entry.Record.Kind == "gateway"}
 	if entry.Record.Tool != nil {
 		call.Tool = *entry.Record.Tool
 	}
@@ -1349,6 +1464,9 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 	case mapped != nil:
 		call.Audience = &PrincipalAudience{Kind: "gateway", Name: mapped.Authority}
 		call.Source = mapped.Source
+		if call.Gateway {
+			call.ScopeID = mapped.Scope
+		}
 		count = false
 	case entry.Record.Kind == "gateway":
 		count = false
@@ -1361,7 +1479,11 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 // refuseDelegation is a delegation refusal (ADR-0029): its guardrail names the refusal and the run's
 // actor and subject, never a credential. The caller holds the lock.
 func (g *SourceGate) refuseDelegation(callID, name string, refusal PrincipalRefusal) error {
-	detail := PrincipalRefusalDetail(name, refusal)
+	return g.refuseDelegationWith(callID, name, PrincipalRefusalDetail(name, refusal), refusal)
+}
+
+// refuseDelegationWith is refuseDelegation with its detail.
+func (g *SourceGate) refuseDelegationWith(callID, name, detail string, refusal PrincipalRefusal) error {
 	reason := "delegation refused"
 	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Detail: detail, Reason: &reason, Refusal: refusal.Contract()}
 	if principal := g.Principal(); principal != nil {
@@ -1915,7 +2037,8 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 	result, err := withSourceDeadline(ctx, limit, func(bounded context.Context) (ToolResult, error) {
 		if entry.Declared.Source.GatewayReceipt != nil {
 			var err error
-			bounded, invocation, err = beginGatewayInvocation(bounded)
+			delegated, scope := g.receiptScope(entry)
+			bounded, invocation, err = beginGatewayInvocation(bounded, delegated, scope)
 			if err != nil {
 				return ToolResult{}, err
 			}
@@ -2399,7 +2522,8 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 	result, err := withSourceDeadline(ctx, limit, func(bounded context.Context) (ToolResult, error) {
 		if entry.Declared.Source.GatewayReceipt != nil {
 			var err error
-			bounded, invocation, err = beginGatewayInvocation(bounded)
+			delegated, scope := g.receiptScope(entry)
+			bounded, invocation, err = beginGatewayInvocation(bounded, delegated, scope)
 			if err != nil {
 				return ToolResult{}, err
 			}
