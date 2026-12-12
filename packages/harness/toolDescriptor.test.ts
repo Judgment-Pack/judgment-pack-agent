@@ -75,6 +75,13 @@ describe('a host source approves, sends and refuses its descriptor digest (#377)
   for(const tool of [await noteTool(DESCRIPTOR,WANT),await noteTool('{"name":"read_note"}',WANT,{digest:''}),await noteTool(` ${DESCRIPTOR}`,WANT,{digest:''})])
    await expect(declareSources([tool],[])).rejects.toThrow(/tool descriptor/)
  })
+ it('reads the descriptor once: an accessor that hides it from the declaration checks is refused',async()=>{
+  const tool=await noteTool(DESCRIPTOR,WANT)
+  const bytes=(tool.source as {descriptor?:Uint8Array}).descriptor
+  let reads=0
+  Object.defineProperty(tool.source!,'descriptor',{enumerable:true,configurable:true,get:()=>(reads++<2?undefined:bytes)})
+  await expect(declareSources([tool],[])).rejects.toThrow(/tool descriptor/)
+ })
  it('sends it as call.version at "2", and a read at "1" is the bytes it was',async()=>{
   const reads:AdmissionRead[]=[]
   const tool=await noteTool(DESCRIPTOR,WANT,{digest:''})

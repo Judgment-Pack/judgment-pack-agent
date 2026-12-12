@@ -385,8 +385,7 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
     const original = { ...given }
     const taxonomyError = hostTaxonomyProblem(original)
     if (taxonomyError) throw authoredFailure('configuration', `Tool taxonomy refused: ${taxonomyError}. Nothing was sent.`, 'context')
-    // The source too is read once (#377 review): a getter cannot pass declarationProblem and then hand other bytes to the digest.
-    let tool = {...original, ...(original.source === undefined || original.source === null || typeof original.source !== 'object' ? {} : { source: { ...original.source } }), taxonomy: structuredClone(original.taxonomy!), annotations: taxonomyAnnotations(original.taxonomy!.effect)}
+    let tool = {...original, taxonomy: structuredClone(original.taxonomy!), annotations: taxonomyAnnotations(original.taxonomy!.effect)}
     if (tool.source === undefined) { if(taxonomyFits(tool.taxonomy!,tool.taxonomyLimit)) prepared.push(tool); else withheld.push({tool:'taxonomy',detail:'The host taxonomy limit withholds this tool.'}); continue }
     if (credentialLabel(tool.source?.identity?.label)) {
       withheld.push({ tool: 'source', detail: 'A source identity label carries a credential; its declaration was withheld before publication.' })
@@ -437,8 +436,14 @@ export async function declareSources(hostTools: readonly HostTool[], served: rea
       }
     }
     // #377: the digest is taken once, here, from a copy; the approved list digest covers it.
-    if (!snapshotMode && source.descriptor !== undefined) {
-      try { descriptorDigests.set(tool, await toolDescriptorDigest(source.descriptor, tool.name)) } catch {
+    // #377 review: the descriptor is read once, here, and the declaration checks run again on that value, so an
+    // accessor that answered undefined to declarationProblem cannot hand bytes to the digest.
+    const descriptor = source.descriptor
+    if (descriptor !== undefined && (source.kind !== 'mcp' || snapshotMode || source.currentDigest === undefined)) {
+      throw authoredFailure('configuration', `The host tool ${JSON.stringify(String(tool.name).slice(0, 64))} has a source declaration this package cannot read: its tool descriptor is for one tool of an MCP source declared in legacy list mode with a currentDigest observer. Nothing was sent.`, 'context')
+    }
+    if (!snapshotMode && descriptor !== undefined) {
+      try { descriptorDigests.set(tool, await toolDescriptorDigest(descriptor, tool.name)) } catch {
         throw authoredFailure('configuration', `The host tool ${JSON.stringify(String(tool.name).slice(0, 64))} has a source declaration this package cannot read: its tool descriptor is not the strict JSON object, at most 327680 bytes, of the tool it names. Nothing was sent.`, 'context')
       }
     }
