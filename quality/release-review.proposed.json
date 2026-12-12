@@ -1,0 +1,19 @@
+{
+  "kind": "release-review-config",
+  "authorized": false,
+  "model": "SET_EXACT_MODEL",
+  "effort": "SET_EFFORT",
+  "endpoint": "https://SET_PROVIDER/v1/chat/completions",
+  "credentialEnv": "QUALITY_REPLAY_API_KEY",
+  "priorRef": "SET_PREVIOUS_RELEASE_TAG",
+  "priorCommit": "SET_PREVIOUS_RELEASE_COMMIT",
+  "candidateCommit": "SET_FINAL_CANDIDATE_COMMIT",
+  "sliceSha256": "SET_DIGEST_OF_QUALITY_RELEASE_SLICE_JSON",
+  "maxCallsPerCase": 4,
+  "maxInputTokens": 32768,
+  "maxOutputTokens": 512,
+  "maxTotalTokens": "SET_BUDGET_IN_TOKENS",
+  "timeoutMs": 60000,
+  "maxResponseBytes": 1048576,
+  "changeThreshold": "SET_SHARE_FROM_0_TO_1"
+}

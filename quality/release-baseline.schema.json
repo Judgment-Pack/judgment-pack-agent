@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Judgment-Pack/judgment-pack-agent/blob/main/quality/release-baseline.schema.json",
+  "title": "Release-review baseline",
+  "description": "Issue #169. The final host-visible answers one release gave on the fixed release slice, with the replay's model and effort, the provider's own usage per call, and the source and build identity of the release. A later release's review compares its candidate with it. The release step writes one for the candidate it reviews; a maintainer can record one for any checkout. Closed: scripts/release-review.mjs refuses any other member.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "version", "slice", "replay", "source", "outcomes"],
+  "properties": {
+    "kind": {"const": "release-review-baseline"},
+    "version": {"const": 1},
+    "slice": {
+      "description": "The slice the outcomes answer: the SHA-256 of the slice file's bytes (which pins every corpus file by digest) and the case ids, in order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "cases"],
+      "properties": {
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "cases": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "replay": {
+      "description": "The model and effort the answers were obtained under. A review compares only answers obtained under the same pair.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "effort"],
+      "properties": {
+        "model": {"type": "string", "minLength": 1},
+        "effort": {"enum": ["off", "low", "medium", "high", "ultra"]}
+      }
+    },
+    "source": {
+      "description": "The release the answers came from: its commit, its package version, and the SHA-256 over its built dist tree.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "version", "artifactSha256"],
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+        "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+        "artifactSha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "outcomes": {
+      "description": "One entry per slice case, in the slice's order.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "answers", "usage"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "answers": {"description": "Every final host-visible message of the run, in order, after the output guard.", "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "usage": {"description": "One row per provider call, in order.", "type": "array", "minItems": 1, "items": {"oneOf": [{"$ref": "#/$defs/reported"}, {"$ref": "#/$defs/absent"}]}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "reported": {
+      "description": "Tokens the provider reported for one call; cached is part of input.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cached"],
+      "properties": {
+        "input": {"type": "integer", "minimum": 1},
+        "output": {"type": "integer", "minimum": 1},
+        "cached": {"type": "integer", "minimum": 0}
+      }
+    },
+    "absent": {
+      "description": "The provider reported no usage for the call. Never a zero.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["absent"],
+      "properties": {"absent": {"const": true}}
+    }
+  }
+}
