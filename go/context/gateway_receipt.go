@@ -55,20 +55,28 @@ type GatewayAdapterIdentity struct {
 }
 type gatewayInvocationKey struct{}
 
-// GatewayExecutionContext is the package-created per-acquisition receipt session.
-type GatewayExecutionContext struct{ ReceiptSession string }
+// GatewayExecutionContext is the package-created per-acquisition receipt session. Under a run's
+// delegation (Delegated), Scope is the scope identifier of its chain (spec RFC 0030 §2): under a chain
+// bound to one, that identifier, which the executor sends as the request's scope, and a receipt whose
+// scope is not it is withheld; under an unbound chain, "", so the executor sends no scope and a
+// receipt that carries one is withheld. A run with no delegation holds its receipts to no scope.
+type GatewayExecutionContext struct {
+	ReceiptSession string
+	Delegated      bool
+	Scope          string
+}
 
 // GatewayInvocation returns a detached executor context, or false outside an admitted Gateway call.
 func GatewayInvocation(ctx context.Context) (GatewayExecutionContext, bool) {
 	v, ok := ctx.Value(gatewayInvocationKey{}).(GatewayExecutionContext)
 	return v, ok
 }
-func beginGatewayInvocation(ctx context.Context) (context.Context, GatewayExecutionContext, error) {
+func beginGatewayInvocation(ctx context.Context, delegated bool, scope string) (context.Context, GatewayExecutionContext, error) {
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		return ctx, GatewayExecutionContext{}, err
 	}
-	v := GatewayExecutionContext{ReceiptSession: "agent-" + hex.EncodeToString(nonce)}
+	v := GatewayExecutionContext{ReceiptSession: "agent-" + hex.EncodeToString(nonce), Delegated: delegated, Scope: scope}
 	return context.WithValue(ctx, gatewayInvocationKey{}, v), v, nil
 }
 func GatewayTrustProblem(trust *GatewayReceiptTrust) string {
@@ -115,7 +123,7 @@ type GatewayReceiptRefusal struct{ Check string }
 func (e *GatewayReceiptRefusal) Error() string { return "Gateway receipt verification failed" }
 
 // The checks VerifyGatewayResult names, in the order it makes them (#403). The TypeScript verifier names the
-// same with the same strings, and also "scope", which Go's execution context does not carry.
+// same with the same strings.
 const (
 	// GatewayCheckInput: the verification input: the context, the approval, the invocation's session, the
 	// limit, the tool's name, and the arguments, a JSON object within its bound of the gateway's integers.
@@ -144,6 +152,9 @@ const (
 	// GatewayCheckSource: the receipt is not a version 3 acquisition of the pinned authority and the approved
 	// source, or it carries an action.
 	GatewayCheckSource = "source"
+	// GatewayCheckScope: under a run's delegation, the receipt is not of the chain's scope identifier
+	// (GatewayExecutionContext.Scope), or carries one under an unbound chain (spec RFC 0030 §2).
+	GatewayCheckScope = "scope"
 	// GatewayCheckSignature: the signature is not 128 lowercase hex characters, or does not verify.
 	GatewayCheckSignature = "signature"
 	// GatewayCheckAlgorithm: the receipt's alg member is neither absent nor "ES256".
@@ -292,6 +303,11 @@ func VerifyGatewayResult(ctx context.Context, raw ToolResult, trust *GatewayRece
 	}
 	if _, present := receipt["action"]; present {
 		return refuse(GatewayCheckSource)
+	}
+	// RFC 0030 §2: under a delegation, a receipt of another scope identifier than the chain's, of none
+	// under a bound chain, or of any under an unbound chain, is not this call's answer.
+	if scope, present := receipt["scope"]; invocation.Delegated && (invocation.Scope == "" && present || invocation.Scope != "" && scope != invocation.Scope) {
+		return refuse(GatewayCheckScope)
 	}
 	signature, ok := receipt["signature"].(string)
 	if !ok || !gatewayHex(signature, 64) {
