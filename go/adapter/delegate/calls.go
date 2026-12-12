@@ -25,6 +25,9 @@ type meter struct {
 	started   time.Time
 	firstByte *time.Time
 	contexts  []*runcontext.SessionContext
+	// limit is the child's time limit where it counts provider time only (task-steps runs, #304); nil is a wall clock
+	// the child's context carries.
+	limit *limitClock
 }
 
 func (m *meter) mark() {
@@ -206,6 +209,9 @@ func (c *coordinator) childModel(task *contract.DelegatedTask, budget turn.TaskB
 	return c.childPhysicalModel(task, budget, m, call).Call
 }
 func (c *coordinator) childPhysicalModel(task *contract.DelegatedTask, budget turn.TaskBudget, m *meter, call relay.Call) *physicaldispatch.Model {
+	if m.limit != nil {
+		call = m.limit.call(call)
+	}
 	invoke := func(ctx context.Context, suffix string, request relay.Request, physical physicaldispatch.Attempt) (*http.Response, error) {
 		send := func() (*http.Response, error) {
 			if physical != nil {

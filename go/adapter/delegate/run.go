@@ -88,9 +88,20 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 		}
 	}
 	timeout := time.Duration(p.budget.Milliseconds) * time.Millisecond
-	childCtx, stop := context.WithTimeout(batch.ctx, timeout)
+	// #304: in a task-steps run the limit is the child's provider time and its context has no deadline, so the limit
+	// never cuts a durable write of the child's; elsewhere it is the child's context's deadline, as it was.
+	var childCtx context.Context
+	var stop context.CancelFunc
+	if c.taskStepsEnabled() {
+		m.limit = newLimitClock(c.clock, timeout, runcontext.ChildTimeLimitStopsRun(c.parentPolicy()))
+		childCtx, stop = context.WithCancel(batch.ctx)
+	} else {
+		childCtx, stop = context.WithTimeout(batch.ctx, timeout)
+	}
 	defer stop()
 	run := &childRun{}
+	// stopsRun is whether the run stops with this task's time limit (#304, run-stops), once the task's record is out.
+	stopsRun := false
 	defer func() {
 		c.shared.release(task)
 		c.taskMu.Lock()
@@ -122,6 +133,9 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 		}
 		c.edit(func() { task.FinishedAt = strPtr(now()) })
 		c.publish(task)
+		if stopsRun {
+			c.stopsRunWith(timeLimitError())
+		}
 	}()
 	c.edit(func() { task.State = "running" })
 	c.publish(task)
@@ -155,6 +169,7 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 	c.childMu.Unlock()
 	timedOut := errors.Is(childCtx.Err(), context.DeadlineExceeded) && batch.ctx.Err() == nil && !handedBack
 	limited := childCtx.Err() != nil && !handedBack
+	spent := m.limit != nil && m.limit.exhausted() && !handedBack
 	c.taskMu.Lock()
 	problem := task.Problem
 	c.taskMu.Unlock()
@@ -163,6 +178,20 @@ func (c *coordinator) child(p *planned, task *contract.DelegatedTask, batch *bat
 		c.edit(func() {
 			task.State = "interrupted"
 			task.Problem = strPtr("Stopped with the parent run.")
+		})
+	case spent:
+		// #304: a child of a task-steps run that spent its provider time fails its own task with the time-limit reason, and
+		// the parent carries on. Where the policy says run-stops the run stops however the limit was reached, a request in
+		// flight cancelled or the next one refused before dispatch, with that one time-limit failure.
+		outcome := "unknown"
+		if m.limit.refusedRequest() {
+			outcome = "not-started"
+		}
+		stopsRun = m.limit.preempt
+		c.edit(func() {
+			task.State = "failed"
+			task.Problem = strPtr(timeLimit)
+			task.Failure = failureOf("timeout", "desk", outcome)
 		})
 	case handedBack:
 		// A source call that needs the parent's research choice is a question for the parent; what
@@ -357,7 +386,15 @@ func (c *coordinator) runBatch(ctx context.Context, request contract.DelegatedTa
 	for _, p := range plans {
 		total += time.Duration(p.budget.Milliseconds) * time.Millisecond
 	}
-	batchCtx, stop := context.WithTimeout(ctx, total)
+	// #304: in a task-steps run each child's limit bounds its provider time, so the batch's total is those limits; the
+	// batch has no deadline of its own to cut a durable write.
+	var batchCtx context.Context
+	var stop context.CancelFunc
+	if c.taskStepsEnabled() {
+		batchCtx, stop = context.WithCancel(ctx)
+	} else {
+		batchCtx, stop = context.WithTimeout(ctx, total)
+	}
 	defer stop()
 	concurrency := c.concurrency()
 	var mu sync.Mutex

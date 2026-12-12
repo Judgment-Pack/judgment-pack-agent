@@ -75,7 +75,9 @@ func (c *coordinator) childBinding(profile turn.TaskProfile) (adapter.PolicyConn
 	if provider, ok := members["models."+role+".provider"].Value.(string); ok {
 		id = provider
 	}
-	policy := runcontext.PolicyLayer{}
+	// The parent's resolved members are inherited whole, and the members a format-2 layer alone may carry (ADR-0031,
+	// ADR-0032) are among them: the child's layer is the current format, which the format-1 members it also holds are valid in.
+	policy := runcontext.PolicyLayer{"version": 2}
 	// Inherit effective limits, without reinterpreting the parent's other roles
 	// against this child's (possibly lower) author tier.
 	for name, member := range members {

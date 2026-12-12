@@ -20,6 +20,8 @@ export interface PolicyLayer {
   repeatTools?:{mode?:'off'|'on';remindAt?:number;stopAt?:number}
   /** ADR-0031: true makes a guardrail that refuses one call hold that call's id (run event 3). No default. */
   guardrail?:{callId?:boolean}
+  /** ADR-0032: what a delegated child's time limit does in a task-steps run (task-fails, the default, or run-stops). No default. */
+  delegation?:{childTimeLimit?:'task-fails'|'run-stops'}
   routing?:Partial<RoutingPolicy>
   compaction?: 'index' | 'summary'
   outputGuard?: 'off' | 'redact' | 'refuse'

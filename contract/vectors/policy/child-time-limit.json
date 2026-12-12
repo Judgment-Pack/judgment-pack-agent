@@ -1,0 +1,27 @@
+{
+  "source": {
+    "harness": {
+      "repository": "Judgment-Pack/judgment-pack-agent",
+      "package": "packages/harness"
+    },
+    "files": [
+      "packages/harness/policy.ts"
+    ]
+  },
+  "schema": "policy.json",
+  "description": "Handwritten policy layers setting delegation.childTimeLimit (#304, ADR-0032): task-fails, a delegated child that spends its time limit in a task-steps run fails its own task with the time-limit reason and the parent carries on (also the behaviour where the member is unset); run-stops, the whole run stops with one error that names the time limit. The member is read from a format-2 layer only.",
+  "items": [
+    {
+      "version": 2,
+      "delegation": {
+        "childTimeLimit": "task-fails"
+      }
+    },
+    {
+      "version": 2,
+      "delegation": {
+        "childTimeLimit": "run-stops"
+      }
+    }
+  ]
+}
