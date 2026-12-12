@@ -1219,6 +1219,8 @@ func OfferedSkillTools(tools []HostTool, served []string, skills []Skill, policy
 // as the turn's test-call cap is shared; a child's own gate keeps what is its own, the schemas it
 // loaded and the marks of its calls' events.
 type SourceGate struct {
+	// approvalHook is the host's approval hook (ADR-0033), which observes or refuses an approval and never grants one.
+	approvalHook func(context.Context, HookApproval) (HookAnswer, error)
 	// beforeAsking (#229) is a refusal to answer with, in place of asking anyone; "" for none.
 	beforeAsking func(ctx context.Context, entry *SourceEntry, args json.RawMessage) string
 	Entries      map[string]*SourceEntry
@@ -1711,6 +1713,31 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 			delegationRefused = err != nil || refusal != nil
 		}
 	}
+	// ADR-0033: the host's approval hook runs outside the gate's lock, so a hook that calls back into the gate does not
+	// wait on it. It is asked where the policy is about to be (the lock's default case), with the policy's answer, which
+	// is asked once; under the lock the decision is then made once, and the hook's refusal refuses it there.
+	policyAnswer, hookDetail, hookAsked := "", "", false
+	if g.approvalHook != nil && !claimPending && closed == "" && !delegationRefused {
+		g.mu.Lock()
+		asks := !checked(g.row(id)) && !(g.book != nil && g.book.Current() != nil && g.book.Current().State == "asked")
+		firstService := entry.Record.Identity != nil && entry.Record.Identity.Kind == "service" && !g.serviceActs[entry.Record.ID+"\x00"+*entry.Record.IdentityDigest]
+		g.mu.Unlock()
+		if asks {
+			policyAnswer, hookAsked = "ask", true
+			if entry.Approval == "none" {
+				policyAnswer = "allow"
+			} else if policy := entry.Declared.Approve; policy != nil {
+				policyAnswer = askPolicy(policy, ApprovalRequest{Name: name, Tool: *entry.Record.Tool, Source: copyRecord(entry.Record), Args: append(json.RawMessage(nil), args...)})
+			}
+			shown := policyAnswer
+			if firstService && shown == "allow" {
+				shown = "ask"
+			}
+			if outcome, _, detail := runHook(ctx, g.approvalHook, HookApproval{Name: name, Tool: *entry.Record.Tool, CallID: callID, Args: append(json.RawMessage(nil), args...), Answer: shown, By: "policy"}, ""); outcome != hookPass {
+				hookDetail = detail
+			}
+		}
+	}
 	g.mu.Lock()
 	defer func() { g.publishLocked(); g.mu.Unlock() }()
 	held := decision{}
@@ -1732,7 +1759,9 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 		g.mark(name, callID, mark{})
 	default:
 		answer := "ask"
-		if entry.Approval == "none" {
+		if hookAsked {
+			answer = policyAnswer
+		} else if entry.Approval == "none" {
 			answer = "allow"
 		} else if policy := entry.Declared.Approve; policy != nil {
 			answer = askPolicy(policy, ApprovalRequest{Name: name, Tool: *entry.Record.Tool, Source: copyRecord(entry.Record), Args: append(json.RawMessage(nil), args...)})
@@ -1747,6 +1776,17 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 			g.callIDOn.stamp(downgraded, callID)
 			g.notices = append(g.notices, contract.RunEvent{Guardrail: downgraded})
 		}
+		// ADR-0033: the host's hook sees the policy's answer and may refuse it; whatever else it answers, nothing it
+		// answers is a grant, so a held or refused approval never becomes an allowed one here.
+		// A hook not asked, because the gate's state changed after it looked, refuses: nothing reaches here unseen.
+		if g.approvalHook != nil && !hookAsked {
+			hookDetail = "the call's approval changed before the hook was asked; call it again"
+		}
+		hookRefused := false
+		if g.approvalHook != nil && hookDetail != "" {
+			g.refuse(callID, name, HookRefusalDetail("approval", hookDetail), "host hook refused")
+			answer, hookRefused = "refuse", true
+		}
 		// A run with nowhere to write the pause cannot ask: its call is refused.
 		if answer == "ask" && g.book == nil {
 			answer = "refuse"
@@ -1754,6 +1794,9 @@ func (g *SourceGate) Decide(ctx context.Context, name string, args json.RawMessa
 		held = decision{answer: answer}
 		if answer == "refuse" {
 			held.detail = name + " acts on " + id + ", and the host's approval policy refused this call; it was not run and nothing was changed"
+			if hookRefused {
+				held.detail = name + " acts on " + id + ", and the host's approval hook refused this call; it was not run and nothing was changed"
+			}
 		}
 		// What the record cannot hold would be refused once it was approved, so nobody is asked (#275).
 		if answer == "ask" {
@@ -1904,6 +1947,16 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 		g.publishLocked()
 		g.mu.Unlock()
 		return refusedWith(err)
+	}
+	// ADR-0033: the person's allow is shown to the host's hook, which may refuse it and never widens it.
+	if g.approvalHook != nil {
+		if outcome, _, detail := runHook(ctx, g.approvalHook, HookApproval{Name: record.Name, Tool: *entry.Record.Tool, CallID: record.CallID, Args: append(json.RawMessage(nil), args...), Answer: "allow", By: "person"}, ""); outcome != hookPass {
+			g.mu.Lock()
+			err := g.refused(entry, record.CallID, g.refuse(record.CallID, record.Name, HookRefusalDetail("approval", detail), "host hook refused"))
+			g.publishLocked()
+			g.mu.Unlock()
+			return refusedWith(err)
+		}
 	}
 	g.mu.Lock()
 	if g.changed[id] {
@@ -2598,6 +2651,10 @@ func withoutJobDispatch(ctx context.Context) context.Context {
 func withoutReceiptAdmission(ctx context.Context) context.Context {
 	// #229 (M-7): nor a start's dispatch: a nested run on this context is no start itself.
 	ctx = withoutJobDispatch(ctx)
+	// ADR-0033: nor the call's after-tool hook: the hook is this call's, not a nested one's.
+	if afterToolHoldOf(ctx) != nil {
+		ctx = context.WithValue(ctx, afterToolKey{}, (*afterToolHold)(nil))
+	}
 	if receiptAdmissionOf(ctx) == nil {
 		return ctx
 	}

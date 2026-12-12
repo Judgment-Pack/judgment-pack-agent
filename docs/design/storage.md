@@ -144,7 +144,8 @@ browser that parses and writes it again shows another number, and the digest of 
 keeps its text needs that digest as the decision's `shownDigest`, so a host that has not moved is refused by name and
 nothing runs; a call with no text kept runs the canonical form that is shown and digested, and needs none. The checkpoint's
 format says what it holds (ADR-0024, ADR-0029): `principal` on 4 and 6, `approval.request` on 5 and 6, and a
-reader refuses any other combination. A record with no
+reader refuses any other combination. Checkpoint 7 holds neither: it is checkpoint 3 plus later members, written only
+where a durable row holds a host hook's replacement in `hookResult` (ADR-0033). A record with no
 `request` runs from `args` only where the parsed form cannot have changed what the model wrote; otherwise
 it is refused as stale, because a checkpoint a published release wrote holds nothing else. Text the record
 cannot hold is refused before anyone is asked.

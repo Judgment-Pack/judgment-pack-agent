@@ -77,7 +77,7 @@ func RecordRetainUntil(policy RecordsPolicy, now time.Time) string {
 
 // recordTextPaths names only model-derived members. Each member gets its own work budget.
 var recordTextPaths = []string{
-	"durable.dispatches.*.repeatResultJson", "durable.dispatches.*.request", "durable.dispatches.*.result", "durable.children.*.checkpoint", "handoff.answer", "handoff.continuation",
+	"durable.dispatches.*.repeatResultJson", "durable.dispatches.*.request", "durable.dispatches.*.result", "durable.dispatches.*.hookResult.result", "durable.children.*.checkpoint", "handoff.answer", "handoff.continuation",
 	"text", "explanation", "reason", "plan.*.step", "plan.*.detail",
 	"operations.*.name", "operations.*.args", "approval.name", "approval.tool", "approval.args", "approval.request",
 	"memories.proposed.*.text", "compaction.summaries.*.summary",
@@ -186,7 +186,10 @@ func writeRecord(schema string, value *Value, policy RecordsPolicy, guard Record
 			version = 4
 		} else if kept {
 			version = 5
-		} else if out.Get("version") != nil && out.Get("version").Num() == 3 || out.Has("repeatTools") || out.Has("turnRoute") || out.Has("usageBudget") || out.Get("approval").Has("runtime") || taskRecordFields(out) || nativePlanRecordFields(out) {
+		} else if hookResultRecordFields(out) {
+			// ADR-0033: a durable row holding a host hook's replacement, a member only the current schemas name.
+			version = 7
+		} else if out.Get("version") != nil && (out.Get("version").Num() == 3 || out.Get("version").Num() == 7) || out.Has("repeatTools") || out.Has("turnRoute") || out.Has("usageBudget") || out.Get("approval").Has("runtime") || taskRecordFields(out) || nativePlanRecordFields(out) {
 			version = 3
 		}
 	}
@@ -337,7 +340,19 @@ func supportedRecordVersion(v *Value) bool {
 	if n == nil || n.Kind() != KindNumber {
 		return false
 	}
-	return n.Num() == 1 || planText(v.Get("schema")) == CheckpointSchema && n.Num() >= 2 && n.Num() <= 6 && n.Num() == float64(int(n.Num()))
+	return n.Num() == 1 || planText(v.Get("schema")) == CheckpointSchema && n.Num() >= 2 && n.Num() <= 7 && n.Num() == float64(int(n.Num()))
+}
+
+// hookResultRecordFields reports a durable row holding a host hook's replacement (ADR-0033): checkpoint 7, where the
+// checkpoint carries neither a principal nor a kept approval text (4 to 6 name the member already). A run with no
+// such row writes the version it wrote before; one whose last such row goes returns to 3.
+func hookResultRecordFields(value *Value) bool {
+	for _, row := range value.Get("durable").Get("dispatches").Items() {
+		if row.Has("hookResult") {
+			return true
+		}
+	}
+	return false
 }
 
 func nativePlanRecordFields(value *Value) bool {

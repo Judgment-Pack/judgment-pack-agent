@@ -20,6 +20,16 @@ for(const engine of [vercel,deepagents])describe(`${engine.id} actual routed con
 })
 it('pinned admitted route restores without classifier or provider dispatch during bootstrap',async()=>{const store=new MemoryRunStore(),call=vi.fn(async()=>response()),session=fixture(store,call);const first=await contextualSession(session,'vercel');const retained=await saved(store);const firstTools=first.session.values.hostTools.map(t=>t.name);first.context.close();const resumed=fixture(store,call);resumed.context!.runStore!.resume=true;const second=await contextualSession(resumed,'vercel');expect(second.context.execution.state.turnRoute).toEqual(retained.turnRoute);expect(second.session.values.hostTools.map(t=>t.name)).toEqual(firstTools);expect(call).not.toHaveBeenCalled();second.context.close()})
 it('opaque native direct route records refusal and uses eligible agent default',async()=>{const store=new MemoryRunStore(),base=fixture(store,vi.fn()),{model:_,...session}=base;const run=vi.fn(async(_request,callbacks)=>{await callbacks.event({type:'message',id:'done',text:'Done.',phase:'final'})});const events=await consume(codex.start({...session,route:{...selection,route:'direct',tier:'low'},policy:{version:2,routing:{mode:'rules',tiers:['low']}},agent:{model:'native',run}}));expect(events.filter(e=>e.type==='error')).toEqual([]);expect(run).toHaveBeenCalledOnce();expect((await saved(store)).turnRoute).toMatchObject({decidedBy:'default',route:'agent',refusals:[{stage:'host',reason:'native-direct-unsupported'}]})})
+// #375 review HIGH 1: the host's hook runs before the classifier's output ceiling, so a hook that raises the limit is clamped.
+it('a hook raising the classifier request\'s output limit is clamped to its ceiling',async()=>{
+ const store=new MemoryRunStore(),bodies:string[]=[]
+ const session=fixture(store,async(_suffix,r)=>{bodies.push(r.body);return bodies.length===1?response(JSON.stringify({label:'cheap'})):response()})
+ delete session.route
+ session.policy={version:2,routing:{mode:'auto',tiers:['off','on'],classifier:{labels:{cheap:selection},maxOutputTokens:32,timeoutMilliseconds:1000}}}
+ session.hooks={beforeModel:r=>({body:JSON.stringify({...JSON.parse(r.body),max_tokens:4096,max_completion_tokens:4096})})}
+ const events=await consume(vercel.start(session));expect(events.filter(e=>e.type==='error')).toEqual([])
+ const request=JSON.parse(bodies[0]!);expect(bodies[0]).toContain('choose_turn_route');expect(request.max_tokens).toBe(32);expect(request.max_completion_tokens).toBe(32)
+})
 for(const engine of [vercel,deepagents])describe(`${engine.id} actual classifier stage`,()=>{
  for(const outcome of ['label','unknown','refusal'] as const)it(`uses one bounded physical classification then ${outcome} selection`,async()=>{
   const store=new MemoryRunStore(),bodies:string[]=[]

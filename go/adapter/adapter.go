@@ -37,6 +37,8 @@ type Run struct {
 	// RequestOutputCeiling bounds one encoded model request without changing context policy.
 	// Zero is absent. Opaque native agent routes refuse this control.
 	RequestOutputCeiling int
+	// Hooks are the host's hooks (ADR-0033, runcontext.HostHooks); nil, nothing changes.
+	Hooks *runcontext.HostHooks
 	// OpeningProjection preserves a structured opening, reducing only declared source previews.
 	OpeningProjection *runcontext.OpeningProjection
 

@@ -27,7 +27,7 @@ Closed: a member the schema does not name is refused.
 | Member | Required | Type | Description |
 | --- | --- | --- | --- |
 | `schema` |  | const (see schema) |  |
-| `version` | yes | enum `1`, `2`, `3`, `4`, `5`, `6` | Feature-free producers retain published defaults; feature-bearing usage budget records select checkpoint 3 / event 2; a delegated run's checkpoint is version 4 and carries its principal (ADR-0029). Version 5 carries approval.request and no principal, version 6 carries both (#275): each version states exactly which of the two it holds, and a reader refuses any other combination. |
+| `version` | yes | enum `1`, `2`, `3`, `4`, `5`, `6`, `7` | Feature-free producers retain published defaults; feature-bearing usage budget records select checkpoint 3 / event 2; a delegated run's checkpoint is version 4 and carries its principal (ADR-0029). Version 5 carries approval.request and no principal, version 6 carries both (#275): each version states exactly which of the two it holds, and a reader refuses any other combination. Version 7 is version 3 plus later members, with neither principal nor approval.request, read against the current schemas: a run writes it only where a durable row holds hookResult (ADR-0033), and every other run writes the version it wrote before. |
 | `digest` |  | `provenance.json $defs/recordDigest` |  |
 | `retainUntil` |  | `provenance.json $defs/retainUntil` |  |
 | `id` | yes | string (min length 1, max length 100) |  |
@@ -276,6 +276,9 @@ Closed: a member the schema does not name is refused.
 | `failure` |  | `failure.json` |  |
 | `artifacts` |  | array of `$defs/artifactObservation` (max items 32) |  |
 | `repeatResultJson` |  | string (min length 1, max length 4194304) | Enabled repeat detection only: exact original acknowledged result encoding, retained by its original writer before legacy result projection. |
+| `hookResult` |  | object | ADR-0033: only a host call whose result the host's after-tool hook replaced. result is the replacement in the form the record guard leaves of it (#343), which the model was given and a replay or resume gives it again without running the hook; digest is the sha256 of its canonical JSON, the call's hook_applied digest. The row's own result stays the host's original, the one its receipt was verified for. A checkpoint whose rows hold it is version 7, or 4, 5 or 6 where it carries a principal or a kept approval text. A v0.18.0 reader refuses it: version 7 by its version, 4 to 6 by the member its closed schema does not name. |
+| `hookResult.result` | yes | any |  |
+| `hookResult.digest` | yes | string (pattern `^sha256:[a-f0-9]{64}$`) |  |
 | `planPause` |  | `$defs/nativePlanPause` |  |
 
 ### `checkpoint.json $defs/durableObservation`

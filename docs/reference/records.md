@@ -27,13 +27,13 @@ Feature-free writer defaults remain checkpoint 2 and event/policy 1. Feature-bea
 
 | Record | Feature-free writer default | Current schema version |
 | --- | --- | --- |
-| checkpoint | `2` | `6` |
+| checkpoint | `2` | `7` |
 | event | `1` | `3` |
 | policy | `1` | `2` |
 
 ## Retained reports and history
 
-projectRunReport / ProjectRunReport preserve report 1 for terminal checkpoint 1/2 and select report 2 for checkpoint 3 and report 3 for checkpoints 4, 5 and 6, with a principal on 4 and 6 (ADR-0029, #275). projectHistoryRunReport / ProjectHistoryRunReport also select report 2 when actual stored feedback is present, preserving the source checkpointVersion. Report 2 projects only recorded usage totals, route facts and repeated-tool outcomes; checkpoint 1/2 cannot acquire checkpoint 3 task or feature facts. Report 1 remains frozen. Neither report grants execution authority.
+projectRunReport / ProjectRunReport preserve report 1 for terminal checkpoint 1/2 and select report 2 for checkpoint 3 and report 3 for checkpoints 4, 5, 6 and 7, with a principal on 4 and 6 (ADR-0029, #275, ADR-0033). projectHistoryRunReport / ProjectHistoryRunReport also select report 2 when actual stored feedback is present, preserving the source checkpointVersion. Report 2 projects only recorded usage totals, route facts and repeated-tool outcomes; checkpoint 1/2 cannot acquire checkpoint 3 task or feature facts. Report 1 remains frozen. Neither report grants execution authority.
 
 ### Report 1
 
@@ -121,14 +121,14 @@ Conditions beyond the members (allOf) are in the schema file.
 
 ### Report 3
 
-Version 3 closed presentation of a terminal checkpoint 4, 5 or 6 (ADR-0029, #275), with its principal exactly on 4 and 6: version 2's members, and the principal the run acted as and for, copied whole from the checkpoint. A run with no delegation keeps report 1 or 2 byte for byte; a reader that predates version 3 refuses it before reading the body.
+Version 3 closed presentation of a terminal checkpoint 4, 5, 6 or 7 (ADR-0029, #275, ADR-0033), with its principal exactly on 4 and 6: version 2's members, and the principal the run acted as and for, copied whole from the checkpoint. A run with no delegation keeps report 1 or 2 byte for byte; a reader that predates version 3 refuses it before reading the body.
 
 Closed: a member the schema does not name is refused.
 
 | Member | Required | Type | Description |
 | --- | --- | --- | --- |
 | `version` | yes | const `3` |  |
-| `checkpointVersion` | yes | enum `4`, `5`, `6` |  |
+| `checkpointVersion` | yes | enum `4`, `5`, `6`, `7` |  |
 | `id` | yes | `checkpoint.json properties/id` |  |
 | `phase` | yes | `checkpoint.json properties/phase` |  |
 | `status` | yes | enum `complete`, `stopped` |  |
@@ -202,7 +202,7 @@ Closed: a member the schema does not name is refused.
 | Member | Required | Type | Description |
 | --- | --- | --- | --- |
 | `schema` | yes | enum `https://github.com/Judgment-Pack/judgment-pack-agent/blob/main/contract/schemas/checkpoint.json`, `https://github.com/Judgment-Pack/judgment-pack-agent/blob/main/contract/schemas/provenance.json`, `https://github.com/Judgment-Pack/judgment-pack-agent/blob/main/contract/schemas/run-event.json#/$defs/critique` |  |
-| `version` | yes | enum `1`, `2`, `3`, `4`, `5`, `6` |  |
+| `version` | yes | enum `1`, `2`, `3`, `4`, `5`, `6`, `7` |  |
 | `digest` | yes | `provenance.json $defs/recordDigest` |  |
 | `retainUntil` | yes | `provenance.json $defs/retainUntil` |  |
 | `bytes` | yes | integer (min 1) |  |

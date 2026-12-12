@@ -189,7 +189,7 @@ export async function readPredecessor(store:RunStore,asked:RunSuccessor,signal?:
 
 /** The version of the members the successor carries: a principal keeps checkpoint 4; a kept approval text is not
  * carried, so 5 is read as 3 and 6 as 4; 1 is written as the current 2. */
-export const successorVersion=(version:ExecutionCheckpoint['version'])=>version===3||version===5?3:version===4||version===6?4:2
+export const successorVersion=(version:ExecutionCheckpoint['version'])=>version===3||version===5||version===7?3:version===4||version===6?4:2
 
 /** The request an open presents, as the controller keys a run's checkpoint to it. */
 export interface SuccessorRequest {currentRequest?:unknown;prompt:unknown;phase?:string;purpose?:string;requestCap?:number}

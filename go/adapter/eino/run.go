@@ -114,7 +114,7 @@ func execute(ctx context.Context, run *adapter.Run, observation *observationStat
 	}
 	rawReasoning := adapter.ReadAdmissionReasoning(run)
 	session := runcontext.Session{
-		Route: run.Route, RouteFacts: run.RouteFacts,
+		Route: run.Route, RouteFacts: run.RouteFacts, Hooks: run.Hooks,
 		Prompt:            run.Prompt,
 		TestPrompt:        run.TestPrompt,
 		HostTools:         append([]runcontext.HostTool{}, run.HostTools...),
@@ -301,6 +301,17 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 			if r.run.HasConnection() {
 				r.sc.Execution.UseConnection(r.run.Connection(role), dispatchRole)
 			}
+			// ADR-0033: the host's hook sees the request as the adapter built it, before any of the adapter's request
+			// shaping, so every safeguard below holds a changed body as it holds the adapter's own: the fallback
+			// conversion, the output ceiling, CheckPhysicalRequest, the durable writer, the usage budget and the request
+			// cap. A recovered request sent again is the stored body, so the hook is not run for it and nothing new is
+			// recorded.
+			if !runcontext.RecoveringDurableRequest(r.sc.Persistence(dispatchRole), "model") {
+				var err error
+				if request.Body, err = r.sc.HookModelRequest(ctx, role, suffix, request.Method, request.Body); err != nil {
+					return nil, err
+				}
+			}
 			if request.Method != http.MethodGet {
 				if r.run.HasConnection() && r.run.Connection(role) != r.run.Member("models."+role+".provider").Value {
 					binding := r.run.Binding(r.run.Connection(role))
@@ -383,14 +394,21 @@ func (r *runState) modelCall(phase func() string) wire.ModelCall {
 				return send(runcontext.WithDurableDispatchScope(ctx, r.sc.Persistence(dispatchRole)), prepared.Suffix, relay.Request{Method: prepared.Method, Headers: request.Headers, Body: []byte(prepared.Body)})
 			}, func(response *http.Response) error { return wire.QuarantineDurableResponse(ctx, r.family, response) })
 		}
+		// ADR-0033: the host's hook reads each answer whole and may refuse it; it never changes what the model wrote.
+		answered := func(response *http.Response, err error) (*http.Response, error) {
+			if err != nil || request.Method == http.MethodGet {
+				return response, err
+			}
+			return r.sc.HookModelAnswer(ctx, role, response)
+		}
 		if r.sc.RouteClassifying() {
-			return r.run.DispatchSinglePhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, physical)
+			return answered(r.run.DispatchSinglePhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, physical))
 		}
 		binding := r.sc.Persistence(dispatchRole)
 		if r.sc.UsageBudgetEnabled() || binding != nil && binding.Writer.TaskStepsEnabled() {
-			return r.run.DispatchPhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, suffix, relay.Request{Method: request.Method, Headers: request.Headers, Body: request.Body}, physical)
+			return answered(r.run.DispatchPhysicalModel(ctx, r.sc.Persistence(dispatchRole), role, suffix, relay.Request{Method: request.Method, Headers: request.Headers, Body: request.Body}, physical))
 		}
-		return physical(r.run.CallModel)
+		return answered(physical(r.run.CallModel))
 	}
 	if r.observation != nil || r.sc.RouteClassifying() {
 		return claimed

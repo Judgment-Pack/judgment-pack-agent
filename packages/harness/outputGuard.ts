@@ -3,7 +3,7 @@ import base from './contract/output-patterns.json'
 import {compilePattern,matchRanges,PATTERN_STEPS,type CompiledPattern} from './context/pattern'
 import type {AssistantEvent} from './engine'
 import type {PolicyMembers} from './policy'
-export type OutputWhere='message'|'proposal'|'tool argument'|'memory proposal'|'draft edit'
+export type OutputWhere='message'|'proposal'|'tool argument'|'memory proposal'|'draft edit'|'model request'
 export type OutputCounts=Record<string,number>
 export interface RecordMarker {redactions:OutputCounts}
 export interface OutputPattern {name:string;pattern:string}
@@ -47,7 +47,8 @@ export class OutputGuard {
   this.notify({type:'guardrail',tool:marker?'records':where,action:'refused',reason:'output refused',detail:`Output refused: ${pattern}.`})
   throw marker?new RecordsRefused(pattern):new OutputRefused(pattern)
  }
- value<T>(input:T,where:OutputWhere,record=true,marker?:RecordMarker):T {
+ /** `whole` (ADR-0033): a match refuses the value under redact too, for text that is never rewritten (a hook's change to a model request). */
+ value<T>(input:T,where:OutputWhere,record=true,marker?:RecordMarker,whole=false):T {
   if(this.mode==='off')return input
   const budget={steps:PATTERN_STEPS}
   const text=(s:string):string=>{
@@ -65,7 +66,7 @@ export class OutputGuard {
     const m=matches[i]!;if(m.start<at)continue
     let end=m.end
     while(i+1<matches.length&&matches[i+1]!.start<end){i++;end=Math.max(end,matches[i]!.end)}
-    if(this.mode==='refuse')return this.refuse(where,m.name,marker)
+    if(this.mode==='refuse'||whole)return this.refuse(where,m.name,marker)
     this.record(where,m.name,'redact',record,marker)
     const label=`[redacted: ${m.name}]`;this.emittedLabels.add(label)
     out+=s.slice(at,m.start)+label;at=end
