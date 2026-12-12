@@ -75,6 +75,10 @@ type ToolSource struct {
 	// receipts' authority) and the source name it gives the source, which a delegated run's scope
 	// names. A delegated run refuses every call of a gateway source declared without it
 	// (out-of-scope, source). It is the host's declaration, never carried on the source record.
+	// Its Scope is the scope identifier the gateway's configuration fixes the source to, where it fixes
+	// one: under a chain bound to one scope identifier (spec RFC 0030 §2) a source fixed to another, or
+	// to none, is refused scope-id-mismatch before the call leaves the package, and under an unbound
+	// chain a source fixed to one is.
 	GatewayScope *GatewayScope
 }
 
@@ -84,10 +88,12 @@ func gatewayScopeForm(scope *GatewayScope) bool {
 	return gatewayScopeAuthority.MatchString(scope.Authority) && U16Length(scope.Source) >= 1 && U16Length(scope.Source) <= 256
 }
 
-// GatewayScope maps a gateway source to its delegation scope entry (ADR-0029).
+// GatewayScope maps a gateway source to its delegation scope entry (ADR-0029), and Scope names the
+// scope identifier the gateway fixes it to, "" where it fixes none (RFC 0030 §2).
 type GatewayScope struct {
 	Authority string
 	Source    string
+	Scope     string
 }
 
 // Record is the source as the contract's sourceRecord carries it, with the tool's own name.
@@ -456,6 +462,8 @@ func declarationProblem(tool HostTool) string {
 	// other kind cannot name one; it has its form, and it names the gateway the receipts pin.
 	case s.GatewayScope != nil && !gatewayScopeForm(s.GatewayScope):
 		return "its gatewayScope is not an authority label and a source name of 1 to 256 characters"
+	case s.GatewayScope != nil && s.GatewayScope.Scope != "" && !PrincipalScopeIdentifier(s.GatewayScope.Scope):
+		return "its gatewayScope's scope is not a scope identifier"
 	case s.GatewayScope != nil && s.Kind != "gateway":
 		return "its gatewayScope is for a source a gateway serves, and it is not one"
 	case s.GatewayScope != nil && s.GatewayReceipt != nil && s.GatewayScope.Authority != s.GatewayReceipt.Authority:
@@ -1357,8 +1365,65 @@ func NewSourceGate(declared *Declared, policy *Policy, marker, schemas string, r
 // UseCallIDs turns on the call id of every guardrail this gate writes about one call (ADR-0031).
 func (g *SourceGate) UseCallIDs(on GuardrailCallIDs) { g.callIDOn = on }
 
-// UsePrincipal hands the gate a delegated run's principal (ADR-0029), once, before any call.
-func (g *SourceGate) UsePrincipal(principal *OpenedPrincipal) { g.principal = principal }
+// UsePrincipal hands the gate a delegated run's principal (ADR-0029), once, before any call. Every
+// gateway source the run cannot hold to the chain's binding (spec RFC 0030 §2: one scope identifier,
+// or none under an unbound chain) is refused here, at binding, with a guardrail (delegation refused,
+// scope-id-mismatch), and every call of it is refused before it leaves.
+func (g *SourceGate) UsePrincipal(principal *OpenedPrincipal) {
+	g.principal = principal
+	if principal == nil {
+		return
+	}
+	names := make([]string, 0, len(g.Entries))
+	for name := range g.Entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if problem := g.unboundSource(g.Entries[name]); problem != "" {
+			_ = g.refuseDelegationWith("", name, name+" is refused: "+problem+". None of its calls is sent.", PrincipalRefusal{Name: "scope-id-mismatch"})
+		}
+	}
+}
+
+// unboundSource is why a gateway source cannot be used under the run's chain, or "". Under an unbound
+// chain: the host's mapping fixes it to a scope identifier. Under a bound chain: the mapping fixes it
+// to another scope identifier, or to none; or the package does not verify its receipts (no pinned
+// GatewayReceipt), so the scope of its answers could not be checked, which a host-verified receipt
+// does not show the package.
+func (g *SourceGate) unboundSource(entry *SourceEntry) string {
+	principal := g.Principal()
+	if principal == nil || entry == nil || entry.Record.Kind != "gateway" || entry.Declared.Source == nil {
+		return ""
+	}
+	bound, fixed := principal.Chain.ScopeID, ""
+	if mapped := entry.Declared.Source.GatewayScope; mapped != nil {
+		fixed = mapped.Scope
+	}
+	switch {
+	case bound == "" && fixed != "":
+		return "the delegation is bound to no scope identifier, and the source is fixed to one"
+	case bound == "":
+		return ""
+	case fixed == "":
+		return "the delegation is bound to a scope identifier, and the source is fixed to no scope identifier"
+	case fixed != bound:
+		return "the delegation is bound to another scope identifier than the one the source is fixed to"
+	case entry.Declared.Source.GatewayReceipt == nil:
+		return "the delegation is bound to a scope identifier, and the package does not verify the receipts of this source, so the scope of its answers cannot be checked"
+	}
+	return ""
+}
+
+// receiptScope is the scope a gateway source's receipts are held to under the run's delegation (RFC
+// 0030 §2): delegated, and the chain's scope identifier, "" for none. A run with no delegation, and a
+// source no gateway serves, hold none.
+func (g *SourceGate) receiptScope(entry *SourceEntry) (bool, string) {
+	if principal := g.Principal(); principal != nil && entry.Record.Kind == "gateway" {
+		return true, principal.Chain.ScopeID
+	}
+	return false, ""
+}
 
 // Principal is the principal this gate admits calls under: its own, or its delegating run's.
 func (g *SourceGate) Principal() *OpenedPrincipal {
@@ -1381,7 +1446,12 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 	if principal == nil {
 		return nil, nil
 	}
-	call := PrincipalCall{Source: entry.Record.ID, Version: approvedVersion(entry), Skills: g.PrincipalSkills}
+	// At a call, the package's unverified receipts are refused here under a bound chain, and the scope
+	// the call would be sent with is checked by the request check (PrincipalScopeIDRefusal), before any read.
+	if principal.Chain.ScopeID != "" && entry.Record.Kind == "gateway" && entry.Declared.Source.GatewayReceipt == nil {
+		return &PrincipalRefusal{Name: "scope-id-mismatch"}, nil
+	}
+	call := PrincipalCall{Source: entry.Record.ID, Version: approvedVersion(entry), Skills: g.PrincipalSkills, Gateway: entry.Record.Kind == "gateway"}
 	if entry.Record.Tool != nil {
 		call.Tool = *entry.Record.Tool
 	}
@@ -1392,6 +1462,9 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 	case mapped != nil:
 		call.Audience = &PrincipalAudience{Kind: "gateway", Name: mapped.Authority}
 		call.Source = mapped.Source
+		if call.Gateway {
+			call.ScopeID = mapped.Scope
+		}
 		count = false
 	case entry.Record.Kind == "gateway":
 		count = false
@@ -1404,7 +1477,11 @@ func (g *SourceGate) delegated(ctx context.Context, entry *SourceEntry, count bo
 // refuseDelegation is a delegation refusal (ADR-0029): its guardrail names the refusal and the run's
 // actor and subject, never a credential. The caller holds the lock.
 func (g *SourceGate) refuseDelegation(callID, name string, refusal PrincipalRefusal) error {
-	detail := PrincipalRefusalDetail(name, refusal)
+	return g.refuseDelegationWith(callID, name, PrincipalRefusalDetail(name, refusal), refusal)
+}
+
+// refuseDelegationWith is refuseDelegation with its detail.
+func (g *SourceGate) refuseDelegationWith(callID, name, detail string, refusal PrincipalRefusal) error {
 	reason := "delegation refused"
 	notice := &contract.RunEventGuardrail{Type: "guardrail", Tool: name, Action: "refused", Detail: detail, Reason: &reason, Refusal: refusal.Contract()}
 	if principal := g.Principal(); principal != nil {
@@ -1907,7 +1984,8 @@ func (g *SourceGate) Approved(ctx context.Context, record contract.CheckpointApp
 	result, err := withSourceDeadline(ctx, limit, func(bounded context.Context) (ToolResult, error) {
 		if entry.Declared.Source.GatewayReceipt != nil {
 			var err error
-			bounded, invocation, err = beginGatewayInvocation(bounded)
+			delegated, scope := g.receiptScope(entry)
+			bounded, invocation, err = beginGatewayInvocation(bounded, delegated, scope)
 			if err != nil {
 				return ToolResult{}, err
 			}
@@ -2391,7 +2469,8 @@ func (g *SourceGate) Call(ctx context.Context, name string, args json.RawMessage
 	result, err := withSourceDeadline(ctx, limit, func(bounded context.Context) (ToolResult, error) {
 		if entry.Declared.Source.GatewayReceipt != nil {
 			var err error
-			bounded, invocation, err = beginGatewayInvocation(bounded)
+			delegated, scope := g.receiptScope(entry)
+			bounded, invocation, err = beginGatewayInvocation(bounded, delegated, scope)
 			if err != nil {
 				return ToolResult{}, err
 			}
