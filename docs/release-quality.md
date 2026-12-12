@@ -304,6 +304,33 @@ reverse this before the tag. Issue #169 is on milestone v0.19.0.
 No live comparison has passed for this release, and no answer-quality, token-saving or
 monetary-cost result is claimed. Routing remains off by default.
 
+## v0.19.0 scope decision
+
+v0.19.0 ships the release-review corpus comparison tooling (#169, `scripts/release-review.mjs`), but
+no live corpus comparison ran for this release. The maintainer decided to build the tooling and
+defer the live run until a model and a budget are named. The step is built and tested offline on
+scripted models, and v0.19.0 ships without a live comparison as a release gate. The maintainer can
+reverse this before the tag. Issue #169 stays open for the live run.
+
+What v0.19.0 adds is opt-in: host hooks (#375), the `guardrail.callId` policy member (#391),
+`delegation.childTimeLimit` (#304), `budget.toolCallsPerResponse` (#445), the route classifier's
+`reasoning` (#446) and `model` (#456), `routing.skillScope` (#447), `ToolContextPolicy.ChatRetain`
+(#448), reader names in `LeaveOutTools` (#449), the optional `ToolSource.descriptor` (#377), and Go's
+reading of ES256 principals and scope-bound chains (#379). With none of them set, a run sends the
+same requests and writes the same records as v0.18.0.
+
+Some defaults did change. An error answer with an empty or non-JSON body under a run store keeps its
+status class (#455). A tool-call number that overflows a double is refused on every engine, and a
+Gemini call through the `vercel` engine that held one is refused instead of run with `null`
+(#461, #286, #469). A stopped writer returns the cancelled failure in TypeScript (#437). Go refuses a
+route member name that is not written exactly (#444). A spent child time limit now fails the child's
+task and not the run (#304), and a left-out history reader no longer widens a decided route (#449).
+The Vercel relay reads multi-line SSE events as the specification does (#468). A host on the defaults
+meets these changes; the [upgrade guide](upgrade/v0.19.0.md) lists them.
+
+No live comparison has passed for this release, and no answer-quality, token-saving or
+monetary-cost result is claimed. Routing remains off by default.
+
 ## The release-review step (#169, from v0.19.0)
 
 `scripts/release-review.mjs` is the step a release review runs on a release candidate. It replays the
