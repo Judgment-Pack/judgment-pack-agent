@@ -107,8 +107,6 @@ describe('the arguments a read may be cached under (#271)', () => {
       const chat = () => withChat ? new ChatContext() : undefined
 
       it.each([
-        ['out of range, one way and the other', '{"q":1e400}', '{"q":-1e400}'],
-        ['out of range and null', '{"q":1e400}', '{"q":null}'],
         ['negative zero and zero', '{"q":-0}', '{"q":0}'],
         ['two names Go folds together, in both orders', '{"ID":1,"id":2}', '{"id":2,"ID":1}'],
         ['the Kelvin sign and k', `{"${String.fromCodePoint(0x212a)}":1,"k":2}`, `{"k":2,"${String.fromCodePoint(0x212a)}":1}`],
@@ -117,6 +115,15 @@ describe('the arguments a read may be cached under (#271)', () => {
         const out = await run(engine, chat(), [first, second])
         expect(out.answers).toEqual(['answer 1', 'answer 2'])
         expect(out.executed).toHaveLength(2)
+      })
+
+      it.each([
+        ['out of range, one way and the other', '{"q":1e400}', '{"q":-1e400}'],
+        ['out of range and null', '{"q":1e400}', '{"q":null}']
+      ])('refuses the out-of-range call and never serves the other from it (#461): %s', async (_label, first, second) => {
+        const out = await run(engine, chat(), [first, second])
+        expect(out.answers[0]).not.toMatch(/^answer \d+$/)
+        expect(out.executed).toEqual(second === '{"q":null}' ? [{ q: null }] : [])
       })
 
       it('still serves ordinary arguments, and what JSON.parse has read alike, without a call: what runs is what it read', async () => {
