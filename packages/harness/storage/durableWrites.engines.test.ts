@@ -66,7 +66,7 @@ const familyTurn = (family: 'anthropic' | 'gemini', name: string, text?: string)
 }
 
 // JSON.parse serves every wire here, so a host write is held to one rule whichever family wrote it.
-describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('every family, through %s (#275)', (name, engine) => {
+describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('every family, through %s (#275)', (_name, engine) => {
   it.each([['anthropic'], ['gemini']] as const)('%s: refuses what JSON.parse rounded or read as an infinity, and runs the rest', async (family) => {
     const calls = ['{"id":9007199254740993}', '{"q":1e400}', '{"id":9007199254740991}'], executed: unknown[] = []
     const tool: HostTool = {
@@ -84,12 +84,11 @@ describe.each([['vercel', vercel], ['deepagents', deepagents]] as const)('every 
     })
     const answers = ofType(record.events, 'tool_result').map((event) => event.text)
     // The AI SDK's Gemini provider writes the call's arguments out itself, so 1e400 is already null when the
-    // harness reads it, and nothing here can tell it from a null the model wrote. The guide says so.
-    const written = name === 'vercel' && family === 'gemini'
-    expect(executed).toEqual([...(written ? [{ q: null }] : []), { id: 9007199254740991 }])
+    // harness's loop reads it. The relay reads the answer first and marks that call, and the loop refuses it
+    // with the refusal the other three get from the writer (#286).
+    expect(executed).toEqual([{ id: 9007199254740991 }])
     expect(answers[0]).toContain('DurableRequestUnrecordable')
-    if (written) expect(answers[1]).toBe('ran')
-    else expect(answers[1]).toContain('DurableRequestUnrecordable')
+    expect(answers[1]).toContain('DurableRequestUnrecordable')
     expect(answers[2]).toBe('ran')
   })
 })
