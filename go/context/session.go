@@ -2207,7 +2207,7 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 			}
 			if hooked && held.hooks().BeforeTool != nil {
 				var err error
-				if args, err = held.hookToolCall(ctx, name, args); err != nil {
+				if args, err = held.hookToolCall(ctx, name, args, held.recordedWrite(&declared)); err != nil {
 					return ToolResult{}, err
 				}
 			}

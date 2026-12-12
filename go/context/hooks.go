@@ -247,7 +247,8 @@ func (c *SessionContext) hookApplied(point, digest, tool, callID string) {
 	if tool != "" {
 		notice.Tool = &tool
 	}
-	if callID != "" && len(callID) <= 256 {
+	// The guardrail's rule (ADR-0031): an id of 1 to 256 UTF-16 code units, so the two records of one call join.
+	if callID != "" && U16Length(callID) <= 256 {
 		notice.CallID = &callID
 	}
 	c.notices = append(c.notices, contract.RunEvent{HookApplied: notice})
@@ -317,10 +318,16 @@ func (c *SessionContext) HookModelAnswer(ctx context.Context, role string, respo
 	return response, nil
 }
 
+// HookRecordedWriteRefusal is why a before-tool hook's change to a write the durable writer records is refused (ADR-0033).
+const HookRecordedWriteRefusal = "a hook may not change a write the run records"
+
 // hookToolCall runs the host's before-tool hook on a call of a host tool, after the output guard and before the source
 // gate: a refusal refuses the call, and a change is the call the gate then holds. A call the person's approval binds is
-// the call as the model proposed it, so a hook may refuse it but never change it.
-func (c *SessionContext) hookToolCall(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+// the call as the model proposed it, so a hook may refuse it but never change it. So is a write the durable writer
+// records (recorded): a resume answers that write from its row by the arguments the model proposed, which a hook that
+// changes them each time would never match, so the write would run again. Its change is refused before anything is
+// claimed.
+func (c *SessionContext) hookToolCall(ctx context.Context, name string, args json.RawMessage, recorded bool) (json.RawMessage, error) {
 	callID := CallIDOf(ctx)
 	outcome, answer, detail := runHook(ctx, c.hooks().BeforeTool, HookToolCall{Name: name, CallID: callID, Args: bytes.Clone(args)}, "args")
 	if outcome == hookPass {
@@ -345,6 +352,11 @@ func (c *SessionContext) hookToolCall(ctx context.Context, name string, args jso
 	}
 	if c.Sources != nil && c.Sources.NeedsApproval(name) {
 		detail = HookRefusalDetail("tool call", "a hook may not change a call that needs the person’s approval")
+		c.hookRefused(name, detail, callID)
+		return nil, failure.Authored("permission", detail, "tool")
+	}
+	if recorded {
+		detail = HookRefusalDetail("tool call", HookRecordedWriteRefusal)
 		c.hookRefused(name, detail, callID)
 		return nil, failure.Authored("permission", detail, "tool")
 	}

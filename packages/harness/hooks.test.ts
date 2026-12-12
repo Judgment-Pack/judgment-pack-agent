@@ -7,6 +7,7 @@ import {changedStrings,hookDigest,runHook} from './hooks'
 import {checkRecord,readRunEvent,writeRunEvent} from './recordReader'
 import {approvalShownDigest,toolListDigest} from './toolSources'
 import {MemoryRunStore} from './storage/run'
+import {contextualSession} from './context/session'
 import {vercel} from './engines/vercel'
 import {readExecution} from './execution/state'
 import {writeRecord,recordsPolicy} from './records'
@@ -287,5 +288,56 @@ describe('a hook that does not answer',()=>{
  })
  it('an answer with nothing in it passes, as Go\'s zero answer does',async()=>{
   expect((await runHook(()=>({}),{body:'{}'},a=>typeof a.body==='string'?a.body:undefined)).kind).toBe('pass')
+ })
+})
+
+// v0.19.0 release review HIGH: a write the durable writer records is known by its arguments, so a before-tool hook may
+// not change them; a resumed call of a hook that added its own value would otherwise run the write again.
+describe('before a tool call, a write the run records',()=>{
+ const changeRecord=()=>{const execute=vi.fn(async(_args:Record<string,unknown>)=>({content:[{type:'text' as const,text:'ran'}]}));return {execute,tool:{name:'change_record',taxonomy:{operation:'own-state',effect:'pure'},effect:'workflow',description:'Change one record',inputSchema:{type:'object'},execute} as HostTool}}
+ let nonce=0
+ const adding:HostHooks={beforeTool:c=>({args:{...c.args,nonce:++nonce}})}
+ const twice=(name:string,args:Record<string,unknown>)=>(request:EndpointRequest)=>streamed(request.number<=2?sseTurn({tool:{name,args,id:`call_${request.number}`}}):sseTurn({text:'Done.'}))
+ const storedTurn=(hooks:HostHooks,answer:(r:EndpointRequest)=>Response,hostTools:HostTool[],stored=true)=>vercelTurn({answer,hostTools,session:{hooks,context:{currentRequest:{message:'Change it.',input:'Change it.'},...(stored?{runStore:{store:new MemoryRunStore(),id:'hooked-write'}}:{})}} as never})
+ it('a change is refused before anything is claimed, and the write never runs',async()=>{
+  const {tool,execute}=changeRecord()
+  const {events}=await storedTurn(adding,calling('change_record',{id:1}),[tool])
+  expect(execute).not.toHaveBeenCalled()
+  expect(ofType(events,'hook_applied')).toEqual([])
+  expect(guardrails(events)).toMatchObject([{tool:'change_record',detail:expect.stringContaining('a hook may not change a write the run records')}])
+  expect(ofType(events,'error')).toEqual([])
+ })
+ it('a hook that answers with the same arguments passes, and the write runs once',async()=>{
+  const {tool,execute}=changeRecord(),hook=vi.fn((c:{args:Record<string,unknown>})=>({args:{...c.args}}))
+  const {events}=await storedTurn({beforeTool:hook},twice('change_record',{id:1}),[tool])
+  expect(hook).toHaveBeenCalledTimes(2)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(ofType(events,'tool_result').map(e=>e.text)).toEqual(['ran','ran'])
+  expect(guardrails(events)).toEqual([])
+ })
+ it('a read under a run store, and a write with no store, keep the change',async()=>{
+  const read=lookup()
+  await storedTurn({beforeTool:c=>({args:{...c.args,q:'P-1'}})},calling('lookup',{q:'alice'}),[read])
+  expect(read.execute.mock.calls[0]![0]).toEqual({q:'P-1'})
+  const {tool,execute}=changeRecord()
+  const {events}=await storedTurn(adding,calling('change_record',{id:1}),[tool],false)
+  expect(execute.mock.calls[0]![0]).toMatchObject({id:1,nonce:expect.any(Number)})
+  expect(ofType(events,'hook_applied')).toHaveLength(1)
+ })
+})
+
+// v0.19.0 release review LOW: hook_applied holds a call id by the guardrail's rule, UTF-16 code units, so the two join.
+// The engines mint each call's id, so the host tool's wrapper is called here with the id given.
+describe('hook_applied call id',()=>{
+ it.each([['200 UTF-16 code units in 400 bytes','é'.repeat(200),true],['257 code units','a'.repeat(257),false]])('%s',async(_label,id,kept)=>{
+  const read=lookup()
+  const {session,context}=await contextualSession({prompt:'Look',testPrompt:'',tools:[],hostTools:[read],callTool:vi.fn(async()=>({content:[]})),model:{family:'openai-compatible',model:'fixture',call:vi.fn(async()=>new Response('done'))},signal:new AbortController().signal,hooks:{beforeTool:(c:{args:Record<string,unknown>})=>({args:{...c.args,q:'P-1'}})}} as never)
+  try{
+   await (session as unknown as {values:{hostTools:HostTool[]}}).values.hostTools.find(t=>t.name==='lookup')!.execute({q:'alice'},new AbortController().signal,id)
+   expect(read.execute.mock.calls[0]![0]).toEqual({q:'P-1'})
+   const applied=ofType(context.takeNotices(),'hook_applied')
+   expect(applied).toHaveLength(1)
+   expect(applied[0]!.callId).toBe(kept?id:undefined)
+  }finally{context.close()}
  })
 })

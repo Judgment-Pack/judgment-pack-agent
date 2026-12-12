@@ -2772,6 +2772,16 @@ func (c *SessionContext) ExecuteDurableHost(ctx context.Context, tool HostTool, 
 	})
 }
 
+// recordedWrite is whether the durable writer records a call of tool as a write: a host tool's effect under a run store,
+// which a repeat or a resume is answered from by its arguments (ADR-0033: a before-tool hook may not change it).
+func (c *SessionContext) recordedWrite(tool *HostTool) bool {
+	role := "author"
+	if c.CriticReading {
+		role = "critic"
+	}
+	return c.Persistence(role) != nil && !durableReadingTool(tool)
+}
+
 // durableReadingTool (#223) is whether a host tool's call is a read for the writer, and so never reaches
 // the effect host. It is the call's effect, not the framing of its answer (ReadingTool): a tool with a
 // source is a read only when its effect class is read, and an owner-declared act or propose effect is

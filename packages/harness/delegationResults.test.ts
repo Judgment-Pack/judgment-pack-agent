@@ -846,3 +846,22 @@ describe('the review’s rules',()=>{
   for(let i=0;i<3;i++)expect(kept).toContain(`Question ${i}:`)
  })
 })
+
+// ADR-0033, v0.19.0 release review MEDIUM: a child runs under the parent's hooks, and what they changed or refused in it
+// reaches the parent's events, in the order the child made them.
+describe('a child\'s hook records',()=>{
+ it('reach the parent: a change as hook_applied, a refusal as its guardrail, in order',async()=>{
+  let childRequests=0
+  const readTool={name:'read_page',taxonomy:{operation:'read',effect:'read'} as const,delegation:'read' as const,description:'Read a page.',inputSchema:{type:'object'},execute:vi.fn(async(_args:Record<string,unknown>)=>({content:[{type:'text' as const,text:'Page.'}]}))}
+  const {call}=scripted(one=>{
+   if(isChild(one)){childRequests++;return childRequests===1?sse({tool:{name:'read_page',args:{q:'alice'},id:'call_page'}}):childRequests===2?sse({tool:{name:'read_page',args:{q:'stop'},id:'call_stop'}}):sse({text:['Checked.']})}
+   return toolMessages(one).length===0?delegateCall([{title:'Check',objective:'Check the page.',profile:'review'}]):sse({text:['Done.']})
+  })
+  const hooks={beforeTool:(c:{name:string;args:Record<string,unknown>})=>c.name!=='read_page'?undefined:c.args.q==='stop'?{refuse:'not this page'}:{args:{q:'P-1'}}}
+  const events=await collect(withDelegation(vercel),apiSession({hooks,hostTools:[readTool],model:{family:'openai-compatible',model:'fixture',call}} as never))
+  expect(readTool.execute).toHaveBeenCalledTimes(1)
+  expect(readTool.execute.mock.calls[0]![0]).toEqual({q:'P-1'})
+  const seen=events.filter(e=>e.type==='hook_applied'||e.type==='guardrail'&&e.reason==='host hook refused')
+  expect(seen).toMatchObject([{type:'hook_applied',point:'tool call',tool:'read_page',callId:expect.any(String)},{type:'guardrail',tool:'read_page',reason:'host hook refused'}])
+ })
+})
