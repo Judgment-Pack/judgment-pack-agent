@@ -10,8 +10,8 @@ The evidence input inventory includes the pin, runner, process helper and produc
 fixture; both receipt checks require passing evidence and cannot be skipped.
 
 The runner compiles the actual Gateway producer through a Go overlay, the Agent
-consumer tests and the adapter dependencies, then typechecks before starting a
-fresh fixture. It exercises the persisted V2 connect/capture, actual adapter,
+consumer tests and the adapter dependencies, then builds both packages, which
+typechecks them, before starting a fresh fixture. It exercises the persisted V2 connect/capture, actual adapter,
 signer and public MCP frontend, followed by both Agent SourceGate consumers.
 Remote HTTP and stdio-backed acquisitions verify signature, call/result binding
 and independently pinned identity; replay, missing session mapping, swaps,
@@ -47,6 +47,17 @@ value must be one value, at call 0.
 upstream servers/container runtime are handwritten stand-ins; no external
 service, Docker installation or credentials are required. The stdio proof is
 real adapter-to-server pipes, not a synthetic signed receipt.
+
+The gateway bridge helper is the third consumer (ADR-0034, test 12). Its Go
+tests (`TestGatewayLive` in `go/gatewaybridge`) and `packages/gateway-bridge/gatewayLive.test.ts`
+make the helper as a host does, against the same fronts, with the pin the
+producer writes: the approved snapshot, the approval, the signer's trust and the
+descriptor provenance (`descriptors`) the signer puts in each live receipt. The
+overlay writes `descriptors` only where the capture holds a statement, and the
+helper's consumers fail where it is missing. At 58 the remote and stdio calls go
+through the package's source gate, and the package verifies the real signer's
+receipt. At 57 the package withholds the result. A pin with another statement is
+refused at the first observation, before any call is sent.
 
 The fixture retains its ten-minute hard lifetime. The foreground runner's live
 phase is bounded to four minutes and always requests the explicit stop handshake

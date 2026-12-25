@@ -54,7 +54,16 @@
         "python-tests",
         "build",
         "packed-smoke",
-        "gateway-bridge-tests"
+        "gateway-bridge-tests",
+        "gateway-receipts"
+      ]
+    },
+    {
+      "paths": [
+        "go/gatewaybridge/**"
+      ],
+      "checks": [
+        "gateway-receipts"
       ]
     },
     {
