@@ -277,6 +277,11 @@ sends it (the gateway's `go/mcp_http.go` and `go/mcp.go`):
 
 Anything else that carries a listed code falls to the refusal it would be without it: a tool error
 is `gateway-refused`, by its status as above, and a transport `5xx` is `malformed-answer`.
+
+The front's rate window (`mcp.callsPerMinute`) refuses a call with a tool error of outcome
+`overload`, no status and `retryAfterSeconds`; from engine version 56 it carries the code
+`call_rate_reached`, below it none. It is not one of the codes above, and is reported as
+`gateway-refused` with an unknown outcome, under either engine version.
 `snapshot-not-served` is the tool error with code `descriptor-snapshot-not-served`. A transport
 `5xx` that carries none of these codes is not the front's, and is not read as `busy`: it is not a
 JSON-RPC response, so it is `malformed-answer`, with an unknown outcome.
@@ -292,7 +297,7 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 |---|---|---|
 | an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment | `endpoint-refused`, `transport-refused` | not-started |
 | the trust holds no descriptor pin (`trust.descriptors`) for the binding | `descriptor-pin-missing` | not-started |
-| no gateway context on the call's signal | `not-admitted` | not-started |
+| no gateway context on the call's signal; a call or an observation after the host closed the helper | `not-admitted` | not-started |
 | the callback throws, overruns the deadline or answers another shape | `credentials-unavailable` | not-started |
 | empty bearer; value over its bound or not header-safe | `credentials-missing`, `credentials-malformed` | not-started |
 | delegated run without a delegation, or the reverse | `delegation-missing`, `delegation-unexpected` | not-started |
@@ -353,9 +358,10 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 
 ## Tests and vectors the build needs
 
-1. Shared handwritten vectors under `contract/vectors/gateway-bridge/`, read by both languages:
+1. Shared handwritten vectors under `contract/testdata/gateway-bridge/`, read by both languages:
    the requests the helper must send (method, headers with placeholder credentials, body bytes and
-   `_meta`), and each front answer with the refusal code and outcome it must give.
+   `_meta`), and each front answer with the refusal code and outcome it must give. They are not
+   under `contract/vectors/`, where every file must name a contract schema: these name none.
 2. A scripted front for unit tests, holding the front's profile from the gateway's design: the
    `initialize` and listing answers with snapshot `_meta`; a signed envelope; the three refusal
    shapes; `401` with a challenge, `403`, `404`, `406`, `413`, `503`; `3xx` to the same origin and to
