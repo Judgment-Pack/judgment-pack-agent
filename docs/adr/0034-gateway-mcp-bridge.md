@@ -169,6 +169,14 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   fragment. Any other endpoint refuses to make the helper (`endpoint-refused`). Every request goes
   to it. No address is ever taken from an answer. Go's client takes
   no proxy from the environment; a host that needs one gives its own transport.
+- **No proxy from the environment.** Node's `fetch` sends through a proxy from the environment
+  when the process is started so (`NODE_USE_ENV_PROXY`, or `--use-env-proxy`), which would carry
+  every request there, and for a plain-http loopback endpoint the bearer in clear. The TypeScript
+  helper refuses to be made (`transport-refused`) when `NODE_USE_ENV_PROXY` holds a value other
+  than empty, `0` or `false`, or when `--use-env-proxy` is in `process.execArgv` or
+  `NODE_OPTIONS`, the code Go gives a transport it does not take. Not
+  established: a `fetch` replaced before the helper's module loads, which it takes as the
+  platform's, or a proxy set by any other means.
 - **TLS.** The helper never turns certificate verification off, in either language. A setting the
   host supplies may not lower certificate checks: the helper refuses to be made with a Go transport
   whose TLS configuration skips verification (`transport-refused`). In Go the host gives a
@@ -222,7 +230,13 @@ the front sent it. It adds nothing, removes nothing, reorders nothing and sets n
 The package verifies it in both languages before anything is kept, with refusals named by check
 (#403). A second verifier in the helper would be a second reading of one rule, able to disagree
 with the one whose records a reader trusts. The helper refuses to run for a source declared without
-`gatewayReceipt`, so no result of its calls is ever kept unverified.
+`gatewayReceipt`, so no result of its calls is ever kept unverified. The TypeScript build holds this
+by its surface: a call runs only through the tool declarations the helper builds, each on the
+source it builds with `gatewayReceipt`, and the helper offers no executor of its own for a host to
+declare elsewhere. A call's gateway context names its receipt session and, in a delegated run, its
+scope; it does not name the declaration. The package also makes one for a delegated run's call to
+a source declared without `gatewayReceipt`, so the helper cannot refuse, from the call alone, an
+executor a host lifted out of its declaration into another. That is not established.
 
 **The session.** Each call names, as its receipt session, the session the package drew for it. A
 call outside an admitted gateway invocation (no context on its signal, or a second copy of the
@@ -247,12 +261,30 @@ error, is `unknown`. A refusal never falls back to an unpinned, unauthenticated 
 call. A `tools/call` is never sent twice, except once more after an expired transport session
 (choices settled, below).
 
-**The front's refusals are read by their code, not by an HTTP status.** `busy` is read from the
-front's own codes for an overload, where nothing was forwarded: `front_full`, `admission_closed`,
-`sessions_full` (an HTTP `503`), `front_identity_unavailable` and `front_dial_refused` (tool
-errors). `snapshot-not-served` is the tool error with code `descriptor-snapshot-not-served`. A
-transport `5xx` that carries none of these codes is not the front's, and is not read as `busy`: it
-is not a JSON-RPC response, so it is `malformed-answer`, with an unknown outcome.
+**The front's refusals are read by their code, in the form the front sends them.** `busy` is read
+from the front's own codes for an overload, where nothing was forwarded: `front_full`,
+`admission_closed`, `sessions_full`, `front_identity_unavailable` and `front_dial_refused`. A code
+alone is not enough: after a forward the front relays a signer's refusal inside a tool error with
+the signer's status and code. So each code is read as `busy` only in the form the front itself
+sends it (the gateway's `go/mcp_http.go` and `go/mcp.go`):
+
+- at the transport, under the front's own HTTP `503`: `sessions_full`, when every transport
+  session is open, on `initialize`. Any other status with a listed code is not read as `busy`;
+- in a tool error with no `status` member and `outcome` `overload`: `front_full` (no queue place or
+  forward slot) and `admission_closed` (closed for maintenance). These are sent with no status;
+- in a tool error with `status` `503`: `front_identity_unavailable` and `front_dial_refused`, the
+  forward the front did not send.
+
+Anything else that carries a listed code falls to the refusal it would be without it: a tool error
+is `gateway-refused`, by its status as above, and a transport `5xx` is `malformed-answer`.
+
+The front's rate window (`mcp.callsPerMinute`) refuses a call with a tool error of outcome
+`overload`, no status and `retryAfterSeconds`; from engine version 56 it carries the code
+`call_rate_reached`, below it none. It is not one of the codes above, and is reported as
+`gateway-refused` with an unknown outcome, under either engine version.
+`snapshot-not-served` is the tool error with code `descriptor-snapshot-not-served`. A transport
+`5xx` that carries none of these codes is not the front's, and is not read as `busy`: it is not a
+JSON-RPC response, so it is `malformed-answer`, with an unknown outcome.
 
 **The expired session.** The front answers an unknown, expired or ended transport session with
 `404` before it handles the message, so nothing was forwarded. A `404` is read as that answer only
@@ -263,9 +295,9 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 
 | Case | Code | Outcome |
 |---|---|---|
-| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks | `endpoint-refused`, `transport-refused` | not-started |
+| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment | `endpoint-refused`, `transport-refused` | not-started |
 | the trust holds no descriptor pin (`trust.descriptors`) for the binding | `descriptor-pin-missing` | not-started |
-| no gateway context on the call's signal | `not-admitted` | not-started |
+| no gateway context on the call's signal; a call or an observation after the host closed the helper | `not-admitted` | not-started |
 | the callback throws, overruns the deadline or answers another shape | `credentials-unavailable` | not-started |
 | empty bearer; value over its bound or not header-safe | `credentials-missing`, `credentials-malformed` | not-started |
 | delegated run without a delegation, or the reverse | `delegation-missing`, `delegation-unexpected` | not-started |
@@ -276,7 +308,7 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 | `401` on a `tools/call` | `unauthenticated` | refused |
 | `403` | `forbidden` | not-started |
 | `404` with `code` `transport_session_unknown`, again after the one resend | `transport-session-expired` | not-started |
-| the front's code `front_full`, `admission_closed`, `sessions_full`, `front_identity_unavailable` or `front_dial_refused` | `busy` | not-started |
+| the front's code `front_full`, `admission_closed`, `sessions_full`, `front_identity_unavailable` or `front_dial_refused`, in the form the front sends it (above) | `busy` | not-started |
 | any other transport `4xx`, any other `404` among them | `refused-by-front` | not-started |
 | a redirect | `redirected` | not-started |
 | a JSON-RPC error (an unknown tool, invalid parameters) | `rpc-error` | not-started |
@@ -326,9 +358,10 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 
 ## Tests and vectors the build needs
 
-1. Shared handwritten vectors under `contract/vectors/gateway-bridge/`, read by both languages:
+1. Shared handwritten vectors under `contract/testdata/gateway-bridge/`, read by both languages:
    the requests the helper must send (method, headers with placeholder credentials, body bytes and
-   `_meta`), and each front answer with the refusal code and outcome it must give.
+   `_meta`), and each front answer with the refusal code and outcome it must give. They are not
+   under `contract/vectors/`, where every file must name a contract schema: these name none.
 2. A scripted front for unit tests, holding the front's profile from the gateway's design: the
    `initialize` and listing answers with snapshot `_meta`; a signed envelope; the three refusal
    shapes; `401` with a challenge, `403`, `404`, `406`, `413`, `503`; `3xx` to the same origin and to
@@ -353,8 +386,8 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 7. Failures: a message over 1 MiB with nothing sent; an answer past each bound; a timeout and an
    abort after sending, each `unknown` with no second request; the session in `_meta` equal to the
    package's receipt session; `401` on a `tools/call` `refused` and on a listing `not-started`;
-   each of the front's busy codes `busy`, and a `5xx` without one not `busy`; a signer's `5xx` in a
-   tool error `unknown`.
+   each of the front's busy codes `busy` in the form the front sends it, and in any other form, or
+   a `5xx` without one, not `busy`; a signer's `5xx` in a tool error `unknown`.
 8. The one resend: a call sent once more only on a `404` with `Mcp-Session-Id` sent,
    `application/json` and `code` `transport_session_unknown`; a `404` lacking any one of these
    refused `refused-by-front` with no second request; concurrent calls that meet it sharing one

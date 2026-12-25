@@ -1,0 +1,42 @@
+{
+  "name": "@judgment-pack/gateway-bridge",
+  "version": "0.19.0",
+  "private": false,
+  "description": "An optional helper for hosts of the Judgment Pack harness: a client of one gateway's MCP front over streamable HTTP, with credentials from the host on every request and the approved descriptor snapshot pinned.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Judgment-Pack/judgment-pack-agent.git",
+    "directory": "packages/gateway-bridge"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@judgment-pack/harness": "0.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.6",
+    "vitest": "5.0.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

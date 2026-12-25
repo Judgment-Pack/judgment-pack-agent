@@ -31,6 +31,8 @@
     {"name": "reference", "run": "node scripts/gen-reference.mjs --check && node --test scripts/gen-reference.test.mjs", "toolchain": "node", "summary": "^(reference:|# (pass|fail))", "timeout": 600},
     {"name": "unit-tests", "run": "npm test", "cwd": "packages/harness", "toolchain": "node",
      "summary": "^\\s*(Test Files|Tests)\\s", "timeout": 1200},
+    {"name": "gateway-bridge-tests", "run": "npm test", "cwd": "packages/gateway-bridge", "toolchain": "node",
+     "summary": "^\\s*(Test Files|Tests)\\s", "timeout": 600},
     {"name": "certify-vercel", "run": "npm run certify -- --adapter vercel", "toolchain": "node", "summary": "^certify [a-z]+: (passed|failed)", "timeout": 900},
     {"name": "certify-codex", "run": "npm run certify -- --adapter codex", "toolchain": "node", "summary": "^certify [a-z]+: (passed|failed)", "timeout": 900},
     {"name": "certify-deepagents", "run": "npm run certify -- --adapter deepagents", "toolchain": "node", "summary": "^certify [a-z]+: (passed|failed)", "timeout": 900},
@@ -58,7 +60,9 @@
   "mutants": {"run": "node scripts/mutation-check.mjs {rows}", "cwd": "packages/harness", "toolchain": "node", "timeout": 3000},
   "parity": {"run": "scripts/parity.sh \"$JPDEV_DESK\"", "toolchain": "shell", "requires_env": "JPDEV_DESK", "summary": "^parity:|every difference", "timeout": 600},
   "handover": {
-    "boundary_paths": ["go/gate", "packages/harness/toolGate.ts", "packages/harness/refutation.ts", "go/adapter/turn/refutation.go"],
+    "boundary_paths": ["go/gate", "packages/harness/toolGate.ts", "packages/harness/refutation.ts", "go/adapter/turn/refutation.go",
+                       "packages/gateway-bridge/bridge.ts", "packages/gateway-bridge/credentials.ts", "packages/gateway-bridge/endpoint.ts",
+                       "packages/gateway-bridge/refusal.ts", "packages/gateway-bridge/wire.ts"],
     "shared_paths": ["contract/schemas", "contract/vectors", "packages/harness/scripts/mutation-rows.json", "packages/harness/parity.json", "docs/reference", "docs/design/wire-contract.md", "contract/records"]
   }
 }
