@@ -274,7 +274,15 @@ func agentConsumerReceiptFixture(t *testing.T, prepared agentReceiptPrepared, st
 	} else {
 		approval["endpoint"] = target.URL
 	}
-	return map[string]any{"engineVersion": version, "nonceLabels": service.nonceLabels, "url": httpFront.URL + "/mcp", "snapshotText": string(data), "snapshotDigest": p.operationDescriptors["live"], "tool": "query", "trust": map[string]any{"publicKey": hex.EncodeToString(service.publicKey), "authority": cfg.authority, "adapter": adapter}, "approval": approval}
+	fixture := map[string]any{"engineVersion": version, "nonceLabels": service.nonceLabels, "url": httpFront.URL + "/mcp", "snapshotText": string(data), "snapshotDigest": p.operationDescriptors["live"], "tool": "query", "trust": map[string]any{"publicKey": hex.EncodeToString(service.publicKey), "authority": cfg.authority, "adapter": adapter}, "approval": approval}
+	// The descriptor provenance the signer puts in each live receipt and the
+	// front names in its listing: the pin a host gives the gateway bridge
+	// helper. It is written only where the capture holds a statement, so a
+	// consumer that needs it fails where it is missing.
+	if provenance := platformProvenance(p, bindings[p.name], "live"); provenance != nil {
+		fixture["descriptors"] = map[string]string{"snapshot": provenance.snapshot, "statement": provenance.statement, "binding": provenance.binding}
+	}
+	return fixture
 }
 func TestAgentConsumerReceiptProducer(t *testing.T) {
 	output := os.Getenv("JP_AGENT_GATEWAY_OUTPUT")

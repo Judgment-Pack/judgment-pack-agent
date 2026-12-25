@@ -331,3 +331,41 @@ func TestVectorsEachAnswerAndItsRefusal(t *testing.T) {
 		})
 	}
 }
+
+// The client version the helper names on initialize is the release's: the TypeScript package's own
+// version and its exact peer, and the version the lockfile records for both packages. One tag
+// releases the two packages and the Go module at that one version.
+func TestTheVersionIsTheReleasesVersion(t *testing.T) {
+	read := func(path string, v any) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.FromSlash(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, v); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	var own struct {
+		Version string            `json:"version"`
+		Peers   map[string]string `json:"peerDependencies"`
+	}
+	read("../../packages/gateway-bridge/package.json", &own)
+	var lock struct {
+		Packages map[string]struct {
+			Version string `json:"version"`
+		} `json:"packages"`
+	}
+	read("../../package-lock.json", &lock)
+	held := map[string]string{
+		"packages/gateway-bridge/package.json version":      own.Version,
+		"packages/gateway-bridge/package.json peer":         own.Peers["@judgment-pack/harness"],
+		"package-lock.json packages/harness version":        lock.Packages["packages/harness"].Version,
+		"package-lock.json packages/gateway-bridge version": lock.Packages["packages/gateway-bridge"].Version,
+	}
+	for where, version := range held {
+		if version != Version {
+			t.Errorf("%s is %q; the Go helper's Version is %q", where, version, Version)
+		}
+	}
+}

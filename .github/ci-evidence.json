@@ -48,8 +48,8 @@
     "release notes naming the tag",
     "host upgrade guidance for the actual tag (scripts/check-upgrade-guides.py --tag)",
     "a reviewer on the release environment",
-    "the package version equals the tag",
-    "npm ci, build, pack and checksums",
+    "both package versions equal the tag, and the helper's one peer is exactly the harness at that version",
+    "npm ci, build, the two packs alone and their checksums",
     "build-provenance attestation",
     "no existing release, draft identity",
     "the published release holds what the run wrote",
@@ -114,7 +114,7 @@
       "name": "CI",
       "events": ["push", "workflow_dispatch"],
       "pull_request_reuse": {
-        "$comment": "Not listed, so run on every branch push: generated-docs (a generator reading Go module metadata), python-tests (reads the checkout's release tags), dependency-audit-live (a live advisory query), advisory-exceptions (a live vulnerability database query, holding the standing advisory exceptions), build (its output is read by later checks of the job) and packed-smoke (packs and installs the package).",
+        "$comment": "Not listed, so run on every branch push: generated-docs (a generator reading Go module metadata), python-tests (reads the checkout's release tags), dependency-audit-live (a live advisory query), advisory-exceptions (a live vulnerability database query, holding the standing advisory exceptions), build (its output is read by later checks of the job) and packed-smoke (packs and installs the packages).",
         "checks": [
           "record-shapes",
           "dependency-audit",

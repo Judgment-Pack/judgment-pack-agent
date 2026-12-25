@@ -45,16 +45,18 @@ if(!process.env.JPDEV_SCRATCH||!process.env.TMPDIR)throw Error('JPDEV_SCRATCH an
 const scratch=realpathSync(process.env.JPDEV_SCRATCH),tmp=realpathSync(process.env.TMPDIR)
 if(!tmp.startsWith(scratch+'/'))throw Error('TMPDIR must be beneath JPDEV_SCRATCH')
 const space=statfsSync(scratch,{bigint:true});if(space.bavail*space.bsize<2576980378n)throw Error('receipt check requires 2576980378 bytes free')
-const work=mkdtempSync(join(scratch,'gateway-receipts-')),fixture=join(work,'fixture.json'),prepared=join(work,'prepared.json'),producer=join(work,'producer.test'),consumer=join(work,'consumer.test')
+const work=mkdtempSync(join(scratch,'gateway-receipts-')),fixture=join(work,'fixture.json'),prepared=join(work,'prepared.json'),producer=join(work,'producer.test'),consumer=join(work,'consumer.test'),bridge=join(work,'bridge.test')
 const overlay=join(work,'overlay.json'),producerLog=join(work,'producer.log')
 writeFileSync(overlay,JSON.stringify({Replace:{[join(source,'go/agent_consumer_receipts_test.go')]:join(root,'tests/fixtures/gateway-receipts/producer_test.go.txt')}}))
 const env={...process.env,JP_AGENT_GATEWAY_PREPARED:prepared,JP_AGENT_GATEWAY_OUTPUT:fixture,JP_AGENT_GATEWAY_FIXTURE:fixture}
 // All compilation and dependency setup precedes the live producer lifecycle.
 await command('go',['test','-c','-overlay',overlay,'-o',producer,'.'],join(source,'go'))
 await command('go',['test','-c','-o',consumer,'./context'],join(root,'go'))
-await command('npm',['run','typecheck','--workspace','@judgment-pack/harness'],root)
+await command('go',['test','-c','-o',bridge,'./gatewaybridge'],join(root,'go'))
+// The build typechecks both packages; the helper's consumer loads the harness as a host does, from its build.
+await command('npm',['run','build'],root)
 await command(producer,['-test.run','^TestAgentConsumerReceiptPrepare$','-test.v'],join(source,'go'),env)
-writeFileSync(join(work,'identity.json'),JSON.stringify({gateway:identity,producerSha256:sha(readFileSync(producer)),consumerSha256:sha(readFileSync(consumer)),overlaySha256:sha(readFileSync(join(root,'tests/fixtures/gateway-receipts/producer_test.go.txt')))},null,2)+'\n')
+writeFileSync(join(work,'identity.json'),JSON.stringify({gateway:identity,producerSha256:sha(readFileSync(producer)),consumerSha256:sha(readFileSync(consumer)),bridgeSha256:sha(readFileSync(bridge)),overlaySha256:sha(readFileSync(join(root,'tests/fixtures/gateway-receipts/producer_test.go.txt')))},null,2)+'\n')
 console.log('gateway receipts evidence: '+work)
 await runProducerSession(producer,['-test.run','^TestAgentConsumerReceiptProducer$','-test.v','-test.timeout=10m30s'],{
  cwd:join(source,'go'),env,fixture,logPath:producerLog,signal:abort.signal,expectedExecutable:producer,
@@ -63,6 +65,11 @@ await runProducerSession(producer,['-test.run','^TestAgentConsumerReceiptProduce
   checkAlive()
   await consumerCommand(join(root,'node_modules/.bin/vitest'),['run','gatewayReceipt.test.ts','taxonomyIntegration.test.ts'],{cwd:join(root,'packages/harness'),env,milliseconds:Math.min(90000,remaining())})
   checkAlive()
+  // The gateway bridge helper, as a host makes it, against the same front (ADR-0034, test 12).
+  await consumerCommand(bridge,['-test.run','^TestGatewayLive','-test.v','-test.timeout=90s'],{cwd:join(root,'go/gatewaybridge'),env,milliseconds:Math.min(90000,remaining())})
+  checkAlive()
+  await consumerCommand(join(root,'node_modules/.bin/vitest'),['run','gatewayLive.test.ts'],{cwd:join(root,'packages/gateway-bridge'),env,milliseconds:Math.min(90000,remaining())})
+  checkAlive()
  }
 })
-console.log('gateway receipts: passed actual remote and stdio producer/Agent consumers; '+identity.basis)
+console.log('gateway receipts: passed actual remote and stdio producer/Agent consumers and the gateway bridge helper; '+identity.basis)

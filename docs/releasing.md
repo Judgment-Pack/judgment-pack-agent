@@ -1,24 +1,29 @@
 # Releasing the agent harness
 
 Only maintainers release this repository. A release is a tag a person pushes on a commit already on
-`main`. [`release.yml`](../.github/workflows/release.yml) builds the package from that commit and
-publishes no release until a maintainer approves it.
+`main`. [`release.yml`](../.github/workflows/release.yml) builds the two packages from that commit
+and publishes no release until a maintainer approves it.
 
 There is no registry. A host such as the Desk installs the attested asset and pins it by digest in
-its component lock.
+its component lock. A host that uses the gateway bridge helper installs the helper's asset beside
+the harness's, from the same release ([`gateway-bridge-host.md`](design/gateway-bridge-host.md)).
 
 ## What a release is
 
 - `judgment-pack-harness-<version>.tgz`: the npm package `@judgment-pack/harness` as `npm pack`
   writes it from the tagged commit (`dist/`, `contract/`, `README.md`), where `<version>` is the tag
   without its `v`.
-- `checksums.txt`: the SHA-256 of the tarball, in the form `sha256sum` writes.
-- A build-provenance attestation whose subjects are both files, each by its own digest, signed by
-  GitHub for this workflow at the tagged commit.
+- `judgment-pack-gateway-bridge-<version>.tgz`: the npm package `@judgment-pack/gateway-bridge`
+  (ADR-0034), packed the same way (`dist/`, `README.md`), at the same version. It declares the
+  harness as a peer at exactly that version and has no dependency of its own.
+- `checksums.txt`: the SHA-256 of each tarball, the harness first, in the form `sha256sum` writes.
+- A build-provenance attestation whose subjects are the three files, each by its own digest, signed
+  by GitHub for this workflow at the tagged commit.
 - The notes a person wrote, from `docs/releases/<tag>.md`.
 - The Go module's tag, `go/<tag>`, on the same commit (see below). It is not an asset of the
   release: Go resolves the module `github.com/Judgment-Pack/judgment-pack-agent/go` by that tag, and
-  by no other. The module's version equals the package's. See [`go/README.md`](../go/README.md).
+  by no other. The module's version equals the packages'. It holds the Go helper,
+  `go/gatewaybridge`. See [`go/README.md`](../go/README.md).
 
 ## Once, before the first release
 
@@ -50,6 +55,12 @@ rule.
      `packages/harness` entry of `package-lock.json` (`npm install --package-lock-only` writes it);
      between releases the repository carries the version of the last release, so this pull request
      is the one that moves it, and the workflow refuses a tag whose version the package does not hold;
+   - sets the same version for the gateway bridge helper: `version` and the
+     `@judgment-pack/harness` peer in `packages/gateway-bridge/package.json`, its entry of
+     `package-lock.json`, `GATEWAY_BRIDGE_VERSION` in `packages/gateway-bridge/bridge.ts` and
+     `Version` in `go/gatewaybridge/bridge.go`. A test in each language holds the constant to the
+     manifest and the lockfile, and the workflow refuses a tag when either package, or the peer, is
+     at another version;
    - finalises `docs/releases/<tag>.md`: what the package is, what the release holds and what it
      does not, and what a host must review before it pins the new version. It is the text the
      release page will carry. It names the Go module, `github.com/Judgment-Pack/judgment-pack-agent/go`,
@@ -184,17 +195,24 @@ Every job works on the commit the run was started for, by its digest, not on the
    [#336](ci-evidence.md#the-ci-jobs-compare-release-os-336)). Checks main took from its merged pull
    request's run are admitted again. The `Package` job proceeds only on the gate's `reuse`
    decision. Tag-sensitive checks and fresh advisory review remain separate.
-3. **Builds the package.** It refuses unless the package's version, in `package.json` and in
-   `package-lock.json`, equals the tag without `v`. Then `npm ci`, `npm run build`, `npm pack`
-   into `judgment-pack-harness-<version>.tgz`, and `checksums.txt` written over it and checked.
+3. **Builds the packages.** It refuses unless each package's version, in its `package.json` and in
+   `package-lock.json`, equals the tag without `v`, and unless the helper names the harness as its
+   one peer at exactly that version and lists no dependency, in its manifest and in the lockfile.
+   Then `npm ci`, `npm run build`, and `npm pack` of each package into
+   `judgment-pack-harness-<version>.tgz` and `judgment-pack-gateway-bridge-<version>.tgz`. The job
+   refuses unless the two tarballs are there and nothing else is. Then `checksums.txt` is written
+   over both and checked.
 4. **Attests and drafts.** Only if the tag still names the commit and no release exists under the
-   tag, both files are attested, each by its own path, and a draft release is created with the
-   notes from the commit. The job records the draft's release id for the publish job.
-5. **Waits at the `release` gate.** Review the draft on the Releases page: the notes and the two
+   tag, the three files are attested in one attestation, each by its own path, and a draft release
+   is created with the notes from the commit. The attestation is made for all three or for none, so
+   no draft is made with one tarball attested and the other not. The job records the draft's
+   release id for the publish job.
+5. **Waits at the `release` gate.** Review the draft on the Releases page: the notes and the three
    assets. Approve the pending deployment on the run.
 6. **Compares the draft with the run, and publishes it by its id.** A draft can be changed while it
    waits, by anyone who can write to the repository. After the gate, the tag is compared with the
-   commit once more, and the run's own files are held to their checksums. The release the run
+   commit once more, and the run's own files are held to their checksums, which must name the two
+   tarballs alone. The release the run
    drafted is then read through the releases API by its id, without downloading anything: it must
    still be a draft under the tag, with the title the workflow gave it and the notes the commit
    holds (compared without the newlines either ends in), and the digest the API reports for each of
@@ -269,7 +287,7 @@ The gate is on the release. Three things exist before it and are not secret:
 
 - the files, as an artifact of the workflow run, downloadable for thirty days by anyone who can read
   the repository's runs;
-- the attestation of the tarball and `checksums.txt`, recorded in a public transparency log when it
+- the attestation of the two tarballs and `checksums.txt`, recorded in a public transparency log when it
   is made. It says which workflow built the files, from which commit. It does not say a maintainer
   approved them;
 - the draft, visible to those who can write to the repository.
@@ -283,7 +301,7 @@ What to do with a draft depends on which job failed:
 
 | The job that failed | The draft | What to do |
 | --- | --- | --- |
-| Any job before `Attest and draft release` | none was made | re-run the failed jobs; where the package version did not match the tag, fix it on `main` and release a new version |
+| Any job before `Attest and draft release` | none was made | re-run the failed jobs; where a package's version or the helper's peer did not match the tag, fix it on `main` and release a new version |
 | `Attest and draft release` | may exist, and may lack assets | read it, delete it by hand, then re-run the failed jobs. The job refuses to run while a release under the tag exists, draft or published, and refuses when it cannot find out |
 | `Publish release`, before publication | needs looking at: it may be as it was made, changed, incomplete or gone | read why the job failed, and look at the Releases page. **Keep** a draft that is as it was made, and re-run the failed jobs: that job only publishes the release id the run drafted. Do not publish a draft that was changed or is incomplete. Where the draft cannot be published, release a new version |
 | `Tag the Go module` | the release is published | the release is fine; only the module's tag is missing. Re-run the failed job, or tag by hand (below). If the job said the tag names another commit, do not move it: release a new version |
@@ -309,15 +327,15 @@ leaves the tag. A published release is never deleted to make room for another.
 
 ## Verifying a release by hand
 
-Both files are attestation subjects, and `checksums.txt` also names the tarball's digest. With the
-release's files downloaded into a directory of their own:
+The three files are attestation subjects, and `checksums.txt` also names each tarball's digest.
+With the release's files downloaded into a directory of their own:
 
 ```sh
 git clone https://github.com/Judgment-Pack/judgment-pack-agent.git agent
 commit="$(git -C agent rev-parse '<tag>^{commit}')"
 gh release download <tag> --repo Judgment-Pack/judgment-pack-agent --dir release-<tag>
 cd release-<tag>
-for file in judgment-pack-harness-<version>.tgz checksums.txt; do
+for file in judgment-pack-harness-<version>.tgz judgment-pack-gateway-bridge-<version>.tgz checksums.txt; do
   gh attestation verify "${file}" \
     --repo Judgment-Pack/judgment-pack-agent \
     --signer-workflow Judgment-Pack/judgment-pack-agent/.github/workflows/release.yml \
@@ -330,18 +348,20 @@ sha256sum --check --strict checksums.txt
 
 The loop checks each file against the attestation made in this repository, by this workflow, in a
 run started for that tag, from that commit; with `--repo` alone it would check the repository and
-nothing more. The checksum command checks the tarball against `checksums.txt`, itself an attested
+nothing more. The checksum command checks each tarball against `checksums.txt`, itself an attested
 file. `--format json` is for scripts: `gh attestation verify` prints nothing when its output is not
 a terminal. On macOS use `shasum -a 256 --check checksums.txt`.
 
-To check that the tarball is what the tagged source builds, build it from the tag and compare. The
-packing is reproducible, so the digests are equal:
+To check that the tarballs are what the tagged source builds, build them from the tag and compare.
+The packing is reproducible, so the digests are equal:
 
 ```sh
 git -C ../agent checkout --detach <tag>
 mkdir rebuilt
-(cd ../agent && npm ci && npm run build && npm pack --workspace @judgment-pack/harness --pack-destination "$(cd ../release-<tag>/rebuilt && pwd)")
-sha256sum rebuilt/judgment-pack-harness-<version>.tgz judgment-pack-harness-<version>.tgz
+(cd ../agent && npm ci && npm run build \
+  && npm pack --workspace @judgment-pack/harness --pack-destination "$(cd ../release-<tag>/rebuilt && pwd)" \
+  && npm pack --workspace @judgment-pack/gateway-bridge --pack-destination "$(cd ../release-<tag>/rebuilt && pwd)")
+sha256sum rebuilt/*.tgz judgment-pack-harness-<version>.tgz judgment-pack-gateway-bridge-<version>.tgz
 ```
 
 and, for the package's integrity string as `npm` states it, compare

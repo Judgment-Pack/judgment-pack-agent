@@ -288,7 +288,7 @@ Not reusable, run on every branch push:
 | `python-tests` | reads the checkout's release tags (`scripts/check-upgrade-guides.py`) |
 | `generated-docs` | a generator that reads Go module metadata |
 | `build` | its output is read by later checks of the job |
-| `packed-smoke` | packs and installs the package: a packaged-consumer check |
+| `packed-smoke` | packs and installs the packages: a packaged-consumer check |
 | `dependency-audit-live` | a live advisory query, kept fresh (and optional on main) |
 | `advisory-exceptions` | a live vulnerability database query, holding the standing advisory exceptions ([policy](security/dependency-policy.md)) |
 
@@ -665,8 +665,8 @@ hosted times of both jobs and the margin they leave are in the pull request of #
 The `CI at the tag` job runs `scripts/dev/release_evidence.py verify`, writes the decision record to
 its log and keeps it as the run's `release-evidence-<attempt>` artifact, and sets the `decision`
 output. The `Package` job, which every publishing job needs, begins by requiring that decision to
-be `reuse`. Tag admission, release notes, upgrade guidance, the environment reviewer, the package
-version, packing, checksums, attestation, the draft and published identities and the paired
+be `reuse`. Tag admission, release notes, upgrade guidance, the environment reviewer, the two package
+versions and the helper's peer, packing both packages, checksums, attestation, the draft and published identities and the paired
 `go/<tag>` tag stay fresh in `release.yml`, as before; the configuration names them in
 `fresh_at_release`. So does the live dependency advisory review of `docs/releasing.md`.
 
