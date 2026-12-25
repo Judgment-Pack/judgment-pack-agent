@@ -44,8 +44,14 @@ What the front serves, from the gateway's design:
   receipt names the session the package drew.
 - From engine version 55, each listed tool names its platform's snapshot and statement digests in
   `_meta` (`io.judgment-pack/descriptorSnapshot`, `io.judgment-pack/descriptorStatement`), and a
-  call that names a snapshot in its own `_meta` is held to it, or refused `409` (gateway ADR-0073).
-  The listing names the snapshot by digest; it never carries the snapshot's bytes.
+  call that names a snapshot in its own `_meta` is held to it (gateway ADR-0073). A call held to a
+  snapshot the front no longer serves is refused with a tool error, code
+  `descriptor-snapshot-not-served`, not with an HTTP `409`. The listing names the snapshot by
+  digest; it never carries the snapshot's bytes. A tool's `_meta` names `experimental` only when it
+  is true.
+- From engine version 56, each refusal the front answers itself carries its code, from one closed
+  table: at the transport (an HTTP status, with `code` in the JSON body) or inside a tool error.
+- The front counts a transport session's calls in one rate window (`mcp.callsPerMinute`).
 - A successful call answers one text part and `structuredContent`, both `{session, result, receipt,
   salts}`. A refusal carries `isError` and one of three shapes: the signer's refusal, an outcome the
   front does not know, or the front's own refusal.
@@ -88,6 +94,10 @@ The helper speaks the front's profile and no more: `initialize`, `notifications/
 `MCP-Protocol-Version: 2025-06-18`, and `DELETE` to end the transport session when the host closes
 the helper. It keeps the `Mcp-Session-Id` the front gives, one transport session per helper.
 
+**One helper per run, or per principal.** A transport session shares the front's rate window, so
+callers that shared a helper would share that window, and one caller's calls could refuse
+another's. A helper is made for one run, or for one principal, and is not shared between callers.
+
 It does not use the MCP SDK the harness pins for the Runtime. The front's profile is small and
 fixed. The SDK is a general client: it negotiates among protocol versions, can run an authorization
 flow, can open a stream and checks answers against its own schemas. Each is behaviour the helper
@@ -96,7 +106,7 @@ result exactly as sent. The Go module has no MCP client at all, and one design i
 reads one set of vectors.
 
 So no third-party dependency is added in either language. The TypeScript helper uses the platform's
-`fetch`; the Go helper uses `net/http`. The dependency inventory (`docs/dependencies.md`, generated
+own `fetch`, never one a host supplies; the Go helper uses `net/http`. The dependency inventory (`docs/dependencies.md`, generated
 and checked) changes only by the new workspace's own link record, which the generator excludes as
 first-party. Every third-party pin stays exact and unchanged. A later front that serves more of the
 protocol is a new decision, not an SDK upgrade.
@@ -109,6 +119,9 @@ delegation there. That contradicts §3.
 The host gives one callback. The helper calls it once for each HTTP request it sends: an
 `initialize`, a listing or a call. It hands the callback what the request is (its purpose, the
 endpoint URL, the method `POST`, and for a call the tool and the call id) and the request's signal.
+The URL it hands over is the helper's fixed endpoint text, byte for byte as configured, never a
+normalized URL: the front accepts a proof only for its public URL exactly as written (the gateway's
+`docs/design/mcp-server.md`).
 The callback answers a bearer and, for a call in a delegated run, the delegation: the credential's
 `Authorization` value, its DPoP proof, and the chain's JSON text. The host makes the proof for the
 URL and method it was handed. The helper never makes, changes, re-signs or reuses a proof.
@@ -137,45 +150,60 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
 - **On `401`.** The helper refuses the request (`unauthenticated`). It does not retry, does not
   read the challenge's metadata address, fetches no document and starts no authorization flow. The
   next request asks the callback again, so a host that refreshed its token is served on its next
-  call. A delegated call's `401` arrives as a tool error from the signer, and is refused as one
+  call. On `initialize` or a listing the outcome is `not-started`. On a `tools/call` it is
+  `refused`: the front may have forwarded the call, and the `401` may be the signer refusing the
+  bearer. A delegated call's `401` arrives as a tool error from the signer, and is refused as one
   (`gateway-refused`), never as a refused bearer.
 - **On `403`.** Refused (`forbidden`), with no retry. The helper sets no `Origin` header.
 - **On a redirect.** Any `3xx`, an opaque redirect, or an answer whose final URL is not the
   endpoint is refused (`redirected`). Nothing is followed, to another origin or the same one: the
-  front answers every request itself, so a redirect is never the front's. The TypeScript helper
-  sends `redirect: 'manual'` and also refuses an answer a host's `fetch` marks as redirected; the
-  Go helper sets its own `CheckRedirect` on whatever client it uses.
-- **The endpoint.** Fixed when the helper is made: `https`, or `http` to a loopback address only;
-  no user information, query or fragment. Every request goes to it. No address is ever taken from
-  an answer. Go's client takes no proxy from the environment; a host that needs one gives its own
-  transport.
+  front answers every request itself, so a redirect is never the front's. Redirects are refused at
+  the request itself. The TypeScript helper calls the platform's own `fetch` with
+  `redirect: 'manual'`, and never takes a `fetch` from the host: a followed redirect to another
+  origin drops only `Authorization`, and would carry the delegation headers there. The Go helper
+  sets `CheckRedirect` on its own copy of a client, never on a client the host gave.
+- **The endpoint.** Fixed when the helper is made, and kept as the text given: `https`, or `http`
+  to a literal loopback IP address only (`127.0.0.0/8`, or `[::1]`). The build takes no name as
+  loopback: `http://localhost` is refused, since the platform resolves a name and the helper cannot
+  hold that lookup to loopback. Nothing else is treated as loopback. No user information, query or
+  fragment. Any other endpoint refuses to make the helper (`endpoint-refused`). Every request goes
+  to it. No address is ever taken from an answer. Go's client takes
+  no proxy from the environment; a host that needs one gives its own transport.
+- **TLS.** The helper never turns certificate verification off, in either language. A setting the
+  host supplies may not lower certificate checks: the helper refuses to be made with a Go transport
+  whose TLS configuration skips verification (`transport-refused`). The TypeScript helper takes no
+  transport setting from the host.
 
 ### 4. The descriptor snapshot pin
 
 **What is pinned.** The host gives what the person approved: the snapshot's canonical bytes and the
 approved digest, the independently approved context (`descriptorApproval`), the receipt trust
-(`gatewayReceipt`) and the names of the tools it authorizes, a subset of the snapshot's. Where the
-trust pins descriptor provenance for the binding (#396), its run capture's statement digest is pinned
-as well.
+(`gatewayReceipt`) and the names of the tools it authorizes, a subset of the snapshot's. The trust
+must pin descriptor provenance for the binding (`trust.descriptors`, #396), and its run capture's
+statement digest is pinned as well. Without that pin the helper refuses to be made
+(`descriptor-pin-missing`): the package's verifier would read no provenance from the receipt, and
+the hold would rest on the front's unsigned listing data alone (choices settled, below).
 
 **When it is checked.**
 
 1. When the helper is made. The bytes read as a snapshot, their digest is the approved one, the
    approval admits the snapshot and each authorized tool, each tool is in the snapshot, and each is
    declared `read-external`: the front serves live operations only, and the package verifies
-   gateway receipts on `read-external` reads only. Any failure refuses to make the helper (`tool-not-pinned`,
-   `pin-mismatch`), before a session starts.
+   gateway receipts on `read-external` reads only. The trust holds a descriptor pin for the
+   binding. Any failure refuses to make the helper (`tool-not-pinned`, `pin-mismatch`,
+   `descriptor-pin-missing`), before a session starts.
 2. At every observation. The helper's `currentDescriptorSnapshot()` lists the front's tools under
    the host's bearer. Each authorized tool must be listed as `<platform>.<tool>`; its `_meta` must
-   name the pinned snapshot digest, and the pinned statement digest where one is pinned; its `_meta`
-   operation, effect, check kind and experimental flag must be the approved taxonomy's; and where
+   name the pinned snapshot digest and the pinned statement digest; its `_meta` operation, effect,
+   check kind and experimental flag must be the approved taxonomy's, where a `_meta` with no
+   `experimental` member reads as false, in both languages; and where
    both the listing and the snapshot name the tool's descriptor digest, they must be equal. Then the
    observer returns the approved bytes. What it observed is their digest, which names those bytes.
    It never returns bytes the host did not give it.
 3. At every call. The call's `_meta` names the pinned snapshot digest, so the front holds the call
    to that snapshot and refuses it once it no longer serves it.
 4. After every call. The package's verifier holds the receipt's descriptor provenance to the
-   host's pin, where the host pinned one. That check is the package's.
+   host's pin. That check is the package's.
 
 **When the front differs.** The observer throws a refusal (`snapshot-changed`,
 `statement-changed`, `tool-unlisted`, `taxonomy-changed`, `snapshot-unnamed`, `list-malformed`).
@@ -212,12 +240,29 @@ as a member of its own is a contract change, not decided here.
 Every failure is a `GatewayBridgeRefusal` (Go `*gatewaybridge.Refusal`) with a `code` from a closed
 list and an outcome in the failure catalogue's terms: `not-started` only where the helper sent
 nothing, or the gateway's design says the front forwarded nothing; `refused` for a signer refusal
-of status 400 to 499 other than 408; `unknown` otherwise. A refusal never falls back to an unpinned,
-unauthenticated or undelegated call. A `tools/call` is never sent twice, except once more
-after an expired transport session (choices settled, below).
+of status 400 to 499 other than 408; `unknown` otherwise. A signer's `5xx`, relayed inside a tool
+error, is `unknown`. A refusal never falls back to an unpinned, unauthenticated or undelegated
+call. A `tools/call` is never sent twice, except once more after an expired transport session
+(choices settled, below).
+
+**The front's refusals are read by their code, not by an HTTP status.** `busy` is read from the
+front's own codes for an overload, where nothing was forwarded: `front_full`, `admission_closed`,
+`sessions_full` (an HTTP `503`), `front_identity_unavailable` and `front_dial_refused` (tool
+errors). `snapshot-not-served` is the tool error with code `descriptor-snapshot-not-served`. A
+transport `5xx` that carries none of these codes is not the front's, and is not read as `busy`: it
+is not a JSON-RPC response, so it is `malformed-answer`, with an unknown outcome.
+
+**The expired session.** The front answers an unknown, expired or ended transport session with
+`404` before it handles the message, so nothing was forwarded. A `404` is read as that answer only
+when all of these hold: the request carried `Mcp-Session-Id`; the status is `404`; the content type
+is `application/json`; and the body's `code` is exactly `transport_session_unknown`, which the
+front sends from engine version 56. Any other `404` is a refusal by the front
+(`refused-by-front`), and is not sent again.
 
 | Case | Code | Outcome |
 |---|---|---|
+| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks | `endpoint-refused`, `transport-refused` | not-started |
+| the trust holds no descriptor pin (`trust.descriptors`) for the binding | `descriptor-pin-missing` | not-started |
 | no gateway context on the call's signal | `not-admitted` | not-started |
 | the callback throws, overruns the deadline or answers another shape | `credentials-unavailable` | not-started |
 | empty bearer; value over its bound or not header-safe | `credentials-missing`, `credentials-malformed` | not-started |
@@ -225,14 +270,16 @@ after an expired transport session (choices settled, below).
 | a message over 1 MiB, the front's bound | `request-too-large` | not-started |
 | a name the pin does not hold | `tool-not-pinned` | not-started |
 | `initialize` names another protocol version, no tools capability, or a server name other than the trust's authority | `protocol-mismatch` | not-started |
-| `401`, `403` | `unauthenticated`, `forbidden` | not-started |
-| `404` for the transport session | `transport-session-expired` | not-started |
-| `503`, or the front's overload | `busy` | not-started |
-| any other transport `4xx` | `refused-by-front` | not-started |
+| `401` on `initialize` or a listing | `unauthenticated` | not-started |
+| `401` on a `tools/call` | `unauthenticated` | refused |
+| `403` | `forbidden` | not-started |
+| `404` with `code` `transport_session_unknown`, again after the one resend | `transport-session-expired` | not-started |
+| the front's code `front_full`, `admission_closed`, `sessions_full`, `front_identity_unavailable` or `front_dial_refused` | `busy` | not-started |
+| any other transport `4xx`, any other `404` among them | `refused-by-front` | not-started |
 | a redirect | `redirected` | not-started |
 | a JSON-RPC error (an unknown tool, invalid parameters) | `rpc-error` | not-started |
-| `409` for a snapshot the front no longer serves | `snapshot-not-served` | not-started |
-| a tool error from the signer, or the front's own | `gateway-refused` | by its kind, as above |
+| the tool error with code `descriptor-snapshot-not-served` | `snapshot-not-served` | not-started |
+| a tool error from the signer, or the front's own | `gateway-refused` | by its kind, as above; a signer's `5xx` is unknown |
 | the front's `outcome: "unknown"` | `outcome-unknown` | unknown |
 | the call's deadline or abort after sending | `timeout` | unknown |
 | the connection fails or drops | `connection-failed` | unknown |
@@ -283,33 +330,45 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 2. A scripted front for unit tests, holding the front's profile from the gateway's design: the
    `initialize` and listing answers with snapshot `_meta`; a signed envelope; the three refusal
    shapes; `401` with a challenge, `403`, `404`, `406`, `413`, `503`; `3xx` to the same origin and to
-   another; JSON-RPC errors; slow, oversized and malformed answers.
+   another; JSON-RPC errors; slow, oversized and malformed answers; the front's refusal codes as
+   tool errors.
 3. A run through a session: a call's result verified by the package, its signature on
    `tool_result.source.receipt`, the model shown the signed artifact; and a result with an added
    `receipt` member withheld, which shows why the helper sets none.
 4. Credentials: the callback asked once for each request; two calls carry two different tokens;
    a throwing callback refused without its text; a canary token found in no error, event, record or
    output; a canary in the environment never sent; a redirected request whose second server sees
-   nothing.
+   nothing; the URL handed to the callback equal, byte for byte, to the configured endpoint text.
 5. Delegation: the three headers byte for byte, the chain's encoding, each bound; none on
    `initialize` or a listing; a delegated run without a delegation, and the reverse, refused with
    nothing sent.
 6. The pin: a changed snapshot digest, a changed statement digest, a changed taxonomy, a missing
    tool and a listing that names no snapshot, each latching the source for the run; the next call
    refused before the callback is asked; the pinned digest in every call's `_meta`; the front's
-   `409` refused and never followed by a re-pin.
+   `descriptor-snapshot-not-served` tool error refused and never followed by a re-pin; a listing
+   with no `experimental` member read as false; a trust with no descriptor pin for the binding
+   refused at make (`descriptor-pin-missing`) with nothing sent.
 7. Failures: a message over 1 MiB with nothing sent; an answer past each bound; a timeout and an
    abort after sending, each `unknown` with no second request; the session in `_meta` equal to the
-   package's receipt session.
-8. The direction test and its four mutants, in a scratch copy.
-9. A packed smoke test that installs the two packages from their packed archives and finds one copy
-   of the harness.
-10. The cross-repository receipt proof (`scripts/gateway-receipt-check.mjs`) gains one leg through a
+   package's receipt session; `401` on a `tools/call` `refused` and on a listing `not-started`;
+   each of the front's busy codes `busy`, and a `5xx` without one not `busy`; a signer's `5xx` in a
+   tool error `unknown`.
+8. The one resend: a call sent once more only on a `404` with `Mcp-Session-Id` sent,
+   `application/json` and `code` `transport_session_unknown`; a `404` lacking any one of these
+   refused `refused-by-front` with no second request; concurrent calls that meet it sharing one
+   re-initialize and each sent once more; the same in both languages.
+9. The endpoint and TLS: `http` to a literal loopback IP accepted; `http://localhost` and any other
+   `http` host refused (`endpoint-refused`); a Go transport that skips certificate checks refused
+   (`transport-refused`).
+10. The direction test and its four mutants, in a scratch copy.
+11. A packed smoke test that installs the two packages from their packed archives and finds one copy
+    of the harness.
+12. The cross-repository receipt proof (`scripts/gateway-receipt-check.mjs`) gains one leg through a
     real front over streamable HTTP, signed by a real gateway: no synthetic receipt.
 
 ## Slices
 
-1. The TypeScript package: client, credentials, pin observer, `execute`, refusals, vectors 1 to 8,
+1. The TypeScript package: client, credentials, pin observer, `execute`, refusals, vectors 1 to 10,
    and the new paths mapped in `jpdev.json` and `dev.json`.
 2. The Go package, reading the same vectors, with the direction test covering Go imports.
 3. Release and proof: the release builds both archives in lockstep, the packed smoke test and the
@@ -330,7 +389,7 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 
 ## Choices settled
 
-The maintainer settled three choices before the build.
+The maintainer settled four choices before the build.
 
 1. **Both languages ship in this line.** TypeScript first, then Go, over one set of vectors. A Go
    host on the agent capability gets the reviewed bridge and does not write its own credential
@@ -338,13 +397,24 @@ The maintainer settled three choices before the build.
 2. **The observer lists on every observation:** before each call, each approval decision and each
    approved continuation. When an operator repins a platform between two calls, the next
    observation sees the new digest and the package refuses the source before the call leaves the
-   host. Considered: listing once per transport session and relying on the front's `409`. That
+   host. Considered: listing once per transport session and relying on the front's snapshot
+   refusal (the `descriptor-snapshot-not-served` tool error). That
    saves one request per call, but a call may then run under the earlier snapshot during the
    front's overlap (300 seconds by default) before the change is noticed.
-3. **A call that meets an expired transport session (`404`) is sent once more.** The helper opens
-   a new transport session, asks the callback again so the second request carries fresh
-   credentials, and sends the call exactly one more time, only on that `404`. The front answers
-   that `404` before it handles the message, so the first request forwarded nothing. Considered:
-   refusing the call, which loses a host's first call after each idle period (1,800 seconds by
-   default). A listing or `initialize` that meets an expired session is likewise sent once more;
-   neither acquires anything.
+3. **A call that meets an expired transport session (`404`) is sent once more.** Only when all
+   hold: the request carried `Mcp-Session-Id`, the status is `404`, the content type is
+   `application/json`, and the body's `code` is exactly `transport_session_unknown` (§6). The
+   helper opens a new transport session, asks the callback again so the second request carries
+   fresh credentials, and sends the call exactly one more time. The front answers that `404`
+   before it handles the message, so the first request forwarded nothing. Any other `404` is a
+   refusal by the front, and is not sent again. Calls in flight that meet that `404` together
+   share one re-initialize, made under a lock; a call that meets it after the session was already
+   replaced uses the new one. Then each call is sent once more. Both languages do the same.
+   Considered: refusing the call, which loses a host's first call after each idle period (1,800
+   seconds by default). A listing that meets an expired session is likewise sent once more; it
+   acquires nothing. An `initialize` carries no `Mcp-Session-Id`, so it never meets that `404`.
+4. **The helper refuses to be made without a descriptor pin.** The host's trust must pin
+   descriptor provenance for the binding (`trust.descriptors`), or the helper refuses
+   (`descriptor-pin-missing`). With the pin, the package's verifier holds each signed receipt to
+   the approved descriptors. Considered: allowing it, and documenting the weaker property. The
+   hold on the descriptors would then rest on the front's unsigned listing data alone.
