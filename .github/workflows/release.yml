@@ -1,14 +1,15 @@
 name: Release
 
-# Publishes a release of the agent harness: the npm package
-# @judgment-pack/harness as a tarball, its checksums and a build-provenance
-# attestation, from a tag a person pushes on a commit already on main
-# (docs/releasing.md). No registry is involved: the Desk installs the
-# attested asset, pinned by digest in its component lock.
+# Publishes a release of the agent harness: the npm packages
+# @judgment-pack/harness and @judgment-pack/gateway-bridge, each as a tarball
+# at one version, their checksums and a build-provenance attestation, from a
+# tag a person pushes on a commit already on main (docs/releasing.md). No
+# registry is involved: the Desk installs the attested asset, pinned by digest
+# in its component lock, and a host installs the helper's asset the same way.
 #
 # A person decides there is a release and writes its notes
-# (docs/releases/<tag>.md) and sets the package version to the tag's. The
-# workflow holds the tagged commit to CI, builds the package from it, attests
+# (docs/releases/<tag>.md) and sets both packages' versions to the tag's. The
+# workflow holds the tagged commit to CI, builds the packages from it, attests
 # the files, and publishes no release until a maintainer approves the
 # `release` environment.
 #
@@ -289,18 +290,44 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      # The package's version is the tag without its v, or the job refuses:
-      # the tarball's name and the version a consumer reads inside it must
-      # agree with the tag.
-      - name: Require the package version to equal the tag
+      # Both packages' versions are the tag without its v, or the job refuses:
+      # each tarball's name and the version a consumer reads inside it must
+      # agree with the tag. The helper names the harness as its one peer, at
+      # that exact version, and lists no dependency, so a host that installs
+      # both resolves one copy of the harness (ADR-0034, section 1). Anything
+      # else, in the manifest or the lockfile, refuses the release.
+      - name: Require the package versions to equal the tag
         id: version
         shell: bash
         run: |
           version="${RELEASE_TAG#v}"
-          held="$(node -p 'require("./packages/harness/package.json").version')"
-          [ "${held}" = "${version}" ] || { echo "packages/harness/package.json is at version ${held}; the tag ${RELEASE_TAG} needs ${version}" >&2; exit 1; }
-          locked="$(node -p 'require("./package-lock.json").packages["packages/harness"].version')"
-          [ "${locked}" = "${version}" ] || { echo "package-lock.json holds the package at version ${locked}; the tag ${RELEASE_TAG} needs ${version}" >&2; exit 1; }
+          python3 -I - "${version}" "${RELEASE_TAG}" <<'PY'
+          import json, sys
+          version, tag = sys.argv[1], sys.argv[2]
+          def read(path):
+              with open(path, encoding='utf-8') as f:
+                  return json.load(f)
+          lock = read('package-lock.json')['packages']
+          problems = []
+          for path in ('packages/harness', 'packages/gateway-bridge'):
+              held = read(path + '/package.json').get('version')
+              if held != version:
+                  problems.append('%s/package.json is at version %s; the tag %s needs %s' % (path, held, tag, version))
+              locked = lock.get(path, {}).get('version')
+              if locked != version:
+                  problems.append('package-lock.json holds %s at version %s; the tag %s needs %s' % (path, locked, tag, version))
+          peers = {'@judgment-pack/harness': version}
+          for where, entry in (('packages/gateway-bridge/package.json', read('packages/gateway-bridge/package.json')),
+                               ('package-lock.json at packages/gateway-bridge', lock.get('packages/gateway-bridge', {}))):
+              if entry.get('peerDependencies') != peers:
+                  problems.append('%s declares the peers %s; the tag %s needs exactly %s' % (where, json.dumps(entry.get('peerDependencies')), tag, json.dumps(peers)))
+              for field in ('dependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies'):
+                  if entry.get(field):
+                      problems.append('%s lists %s; the helper has the harness as its one peer and no dependency' % (where, field))
+          for problem in problems:
+              print(problem, file=sys.stderr)
+          sys.exit(1 if problems else 0)
+          PY
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
       # The Node release CI built and tested with: dev.json's exact version.
@@ -318,16 +345,21 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Pack the package and write its checksums
+      # Both packages or neither: dist must hold the two tarballs and nothing
+      # else before checksums.txt names them, the harness first.
+      - name: Pack the packages and write their checksums
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir dist
           npm pack --workspace @judgment-pack/harness --pack-destination dist
-          tarball="judgment-pack-harness-${VERSION}.tgz"
-          [ "$(ls dist)" = "${tarball}" ] || { echo "Expected dist to hold ${tarball} alone; it holds: $(ls dist)" >&2; exit 1; }
-          (cd dist && sha256sum "${tarball}" > checksums.txt && sha256sum --check --strict checksums.txt)
+          npm pack --workspace @judgment-pack/gateway-bridge --pack-destination dist
+          harness="judgment-pack-harness-${VERSION}.tgz"
+          bridge="judgment-pack-gateway-bridge-${VERSION}.tgz"
+          held="$(cd dist && LC_ALL=C ls -A)"
+          [ "${held}" = "$(printf '%s\n' "${bridge}" "${harness}")" ] || { echo "Expected dist to hold ${harness} and ${bridge} alone; it holds: $(echo "${held}" | tr "\n" " ")" >&2; exit 1; }
+          (cd dist && sha256sum "${harness}" "${bridge}" > checksums.txt && sha256sum --check --strict checksums.txt)
           cat dist/checksums.txt
 
       - name: Carry the release notes with the files
@@ -340,6 +372,7 @@ jobs:
           name: release-dist
           path: |
             dist/judgment-pack-harness-*.tgz
+            dist/judgment-pack-gateway-bridge-*.tgz
             dist/checksums.txt
             dist/release-notes.md
           if-no-files-found: error
@@ -395,13 +428,16 @@ jobs:
 
       # The organisation's attestation action, as the exchange, the Runner, the
       # gateway and the runtime pin it, making a build-provenance attestation.
-      # Both files the release attaches are its subjects, each by its path;
-      # checksums.txt also names the tarball's digest.
+      # The three files the release attaches are its subjects, each by its
+      # path, in one attestation: it is made for all three or for none, so no
+      # draft is made with one tarball attested and the other not.
+      # checksums.txt also names each tarball's digest.
       - name: Attest the release's files
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/judgment-pack-harness-${{ env.VERSION }}.tgz
+            dist/judgment-pack-gateway-bridge-${{ env.VERSION }}.tgz
             dist/checksums.txt
 
       - name: Create draft release
@@ -412,7 +448,7 @@ jobs:
           # No checkout in this job, so gh cannot infer the repository.
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "${RELEASE_TAG}" "dist/judgment-pack-harness-${VERSION}.tgz" dist/checksums.txt \
+          gh release create "${RELEASE_TAG}" "dist/judgment-pack-harness-${VERSION}.tgz" "dist/judgment-pack-gateway-bridge-${VERSION}.tgz" dist/checksums.txt \
             --draft \
             --notes-file dist/release-notes.md \
             --title "agent harness ${RELEASE_TAG}" \
@@ -458,17 +494,19 @@ jobs:
           path: run
 
       # The run's own files, the bytes the draft must hold: checksums.txt in
-      # the one form this workflow writes it, naming the tarball alone.
+      # the one form this workflow writes it, naming the two tarballs alone,
+      # the harness first.
       - name: Hold the run's files to their checksums
         shell: bash
         working-directory: run
         run: |
-          tarball="judgment-pack-harness-${VERSION}.tgz"
+          harness="judgment-pack-harness-${VERSION}.tgz"
+          bridge="judgment-pack-gateway-bridge-${VERSION}.tgz"
           if grep -q -v -E '^[0-9a-f]{64}  [A-Za-z0-9._-]+$' checksums.txt; then
             echo "checksums.txt holds a line that is not a digest, two spaces and a plain name" >&2
             exit 1
           fi
-          [ "$(awk '{ print $2 }' checksums.txt)" = "${tarball}" ] || { echo "checksums.txt does not name ${tarball} alone" >&2; exit 1; }
+          [ "$(awk '{ print $2 }' checksums.txt)" = "$(printf '%s\n' "${harness}" "${bridge}")" ] || { echo "checksums.txt does not name ${harness} and ${bridge} alone" >&2; exit 1; }
           sha256sum --check --strict checksums.txt
 
       # A draft can be changed while it waits at the gate, by anyone who can
@@ -485,8 +523,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "No release id from the draft job: ${RELEASE_ID:-none}" >&2; exit 1; }
-          tarball="judgment-pack-harness-${VERSION}.tgz"
-          written="$(cd run && for name in checksums.txt "${tarball}"; do printf '%s sha256:%s\n' "${name}" "$(sha256sum "${name}" | cut -d ' ' -f 1)"; done | LC_ALL=C sort)"
+          harness="judgment-pack-harness-${VERSION}.tgz"
+          bridge="judgment-pack-gateway-bridge-${VERSION}.tgz"
+          written="$(cd run && for name in checksums.txt "${harness}" "${bridge}"; do printf '%s sha256:%s\n' "${name}" "$(sha256sum "${name}" | cut -d ' ' -f 1)"; done | LC_ALL=C sort)"
 
           state="$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '[.draft, .tag_name, .name] | @tsv')"
           [ "${state}" = "$(printf 'true\t%s\tagent harness %s' "${RELEASE_TAG}" "${RELEASE_TAG}")" ] || { echo "Release ${RELEASE_ID} is not this run's draft of ${RELEASE_TAG}: ${state}" >&2; exit 1; }
@@ -513,8 +552,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tarball="judgment-pack-harness-${VERSION}.tgz"
-          written="$(cd run && for name in checksums.txt "${tarball}"; do printf '%s sha256:%s\n' "${name}" "$(sha256sum "${name}" | cut -d ' ' -f 1)"; done | LC_ALL=C sort)"
+          harness="judgment-pack-harness-${VERSION}.tgz"
+          bridge="judgment-pack-gateway-bridge-${VERSION}.tgz"
+          written="$(cd run && for name in checksums.txt "${harness}" "${bridge}"; do printf '%s sha256:%s\n' "${name}" "$(sha256sum "${name}" | cut -d ' ' -f 1)"; done | LC_ALL=C sort)"
           draft="$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq .draft)" \
             || { echo "Could not verify the published release ${RELEASE_TAG} (release ${RELEASE_ID}): reading it failed. Treat it as unverified (docs/releasing.md)" >&2; exit 1; }
           published="$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets" --paginate --jq '.[] | "\(.name) \(.digest)"')" \
