@@ -159,6 +159,9 @@ func New(options Options) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := readProxy(transport, target); err != nil {
+		return nil, err
+	}
 	pin, err := readPin(options.Pin)
 	if err != nil {
 		return nil, err

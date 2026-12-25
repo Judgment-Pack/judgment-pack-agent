@@ -168,7 +168,10 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   hold that lookup to loopback. Nothing else is treated as loopback. No user information, query or
   fragment. Any other endpoint refuses to make the helper (`endpoint-refused`). Every request goes
   to it. No address is ever taken from an answer. Go's client takes
-  no proxy from the environment; a host that needs one gives its own transport.
+  no proxy from the environment; a host that needs one gives its own transport. For an `https`
+  endpoint a proxy the host names in that transport is the host's choice. For an `http` endpoint
+  any proxy is refused (`transport-refused`), even one the host names: it would receive the bearer
+  and the delegation headers in clear.
 - **No proxy from the environment.** Node's `fetch` sends through a proxy from the environment
   when the process is started so (`NODE_USE_ENV_PROXY`, or `--use-env-proxy`), which would carry
   every request there, and for a plain-http loopback endpoint the bearer in clear. The TypeScript
@@ -295,7 +298,7 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 
 | Case | Code | Outcome |
 |---|---|---|
-| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment | `endpoint-refused`, `transport-refused` | not-started |
+| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment; a Go transport with any proxy for an `http` endpoint | `endpoint-refused`, `transport-refused` | not-started |
 | the trust holds no descriptor pin (`trust.descriptors`) for the binding | `descriptor-pin-missing` | not-started |
 | no gateway context on the call's signal; a call or an observation after the host closed the helper | `not-admitted` | not-started |
 | the callback throws, overruns the deadline or answers another shape | `credentials-unavailable` | not-started |
@@ -394,7 +397,8 @@ The observer's codes in §4 are thrown to the package, which latches the source.
    re-initialize and each sent once more; the same in both languages.
 9. The endpoint and TLS: `http` to a literal loopback IP accepted; `http://localhost` and any other
    `http` host refused (`endpoint-refused`); a Go transport that skips certificate checks, and a Go
-   round tripper that is not a `*http.Transport`, refused (`transport-refused`).
+   round tripper that is not a `*http.Transport`, refused (`transport-refused`); a Go transport with
+   any proxy refused the same way for an `http` endpoint, and one the host names accepted for `https`.
 10. The direction test and its four mutants, in a scratch copy.
 11. A packed smoke test that installs the two packages from their packed archives and finds one copy
     of the harness.

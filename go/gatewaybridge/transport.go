@@ -40,7 +40,8 @@ func proxyFromEnvironment(proxy func(*http.Request) (*url.URL, error)) bool {
 // anything else is refused. The helper sends through its own copy, so a later change to the host's
 // value changes nothing it checked. The copy is refused where it skips certificate checks, where it
 // dials TLS itself (the helper cannot see what that dial verifies), or where it takes its proxy from
-// the environment, as the default transport does. A proxy the host names itself is the host's choice.
+// the environment, as the default transport does. A proxy the host names itself is the host's choice
+// for an https endpoint; readProxy refuses any proxy for an http one.
 func readTransport(given http.RoundTripper) (*http.Transport, error) {
 	if given == nil {
 		return ownTransport(), nil
@@ -54,6 +55,16 @@ func readTransport(given http.RoundTripper) (*http.Transport, error) {
 		return nil, refusal(TransportRefused, NotStarted)
 	}
 	return own, nil
+}
+
+// readProxy is the proxy rule for a plain-http endpoint (ADR-0034 §3): a proxy would receive the
+// bearer and the delegation headers in clear, so a transport with any proxy, even one the host names,
+// is refused for an http endpoint. An https endpoint keeps readTransport's rule.
+func readProxy(transport *http.Transport, target endpoint) error {
+	if target.target.Scheme == "http" && transport.Proxy != nil {
+		return refusal(TransportRefused, NotStarted)
+	}
+	return nil
 }
 
 // noRedirect answers every 3xx response with errRedirected, its body closed unread, before the

@@ -53,8 +53,10 @@
 // Options.Transport is nil, for the helper's own transport, or an *http.Transport, which the helper
 // copies at New. Any other http.RoundTripper is refused (transport-refused), and so is a transport
 // that skips certificate checks, dials TLS itself or takes its proxy from the environment
-// (http.ProxyFromEnvironment, as http.DefaultTransport does). A proxy the host names in its own
-// transport is the host's choice. The helper's own transport takes no proxy.
+// (http.ProxyFromEnvironment, as http.DefaultTransport does). For an https endpoint, a proxy the host
+// names in its own transport is the host's choice. For an http endpoint any proxy is refused
+// (transport-refused): it would receive the bearer and the delegation headers in clear. The helper's
+// own transport takes no proxy.
 //
 // # Refusals
 //

@@ -509,9 +509,20 @@ func TestTheTransportRule(t *testing.T) {
 			wantRefusal(t, err, TransportRefused, NotStarted)
 		})
 	}
-	// A proxy the host names itself is its choice; the default has none.
-	if _, err := New(Options{Endpoint: fr.url, Credentials: bearer("b"), Source: Source{ID: "tickets", Trust: "connected"}, Pin: f.pin(), Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}); err != nil {
-		t.Fatalf("a named proxy was refused: %v", err)
+	// A proxy the host names itself is its choice for an https endpoint; the default has none.
+	if _, err := New(Options{Endpoint: "https://gateway.example/mcp", Credentials: bearer("b"), Source: Source{ID: "tickets", Trust: "connected"}, Pin: f.pin(), Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}); err != nil {
+		t.Fatalf("a named proxy was refused for https: %v", err)
+	}
+	// For an http endpoint any proxy would receive the bearer and the delegation in clear: refused,
+	// even one that answers no proxy.
+	for name, proxy := range map[string]func(*http.Request) (*url.URL, error){
+		"a named proxy":         http.ProxyURL(proxyURL),
+		"one that answers none": func(*http.Request) (*url.URL, error) { return nil, nil },
+	} {
+		_, err := New(Options{Endpoint: fr.url, Credentials: bearer("b"), Source: Source{ID: "tickets", Trust: "connected"}, Pin: f.pin(), Transport: &http.Transport{Proxy: proxy}})
+		if r := refusalOf(t, err); r.Code != TransportRefused || r.Outcome != NotStarted {
+			t.Fatalf("%s for an http endpoint: %s %s", name, r.Code, r.Outcome)
+		}
 	}
 	own := makeBridge(t, fr, bearer("b"))
 	if own.transport.Proxy != nil || own.transport.TLSClientConfig != nil && own.transport.TLSClientConfig.InsecureSkipVerify {
