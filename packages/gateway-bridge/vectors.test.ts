@@ -5,7 +5,7 @@ import type { ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import { beginGatewayInvocation } from '@judgment-pack/harness/gatewayReceipt'
 import { createGatewayBridge, GatewayBridgeRefusal, type CredentialRequest, type GatewayCredentials } from './index.js'
-import { AUTHORITY, STATEMENT, fixture } from './testing/fixtures.js'
+import { AUTHORITY, STATEMENT, execute, fixture } from './testing/fixtures.js'
 import { Front, type Seen } from './testing/front.js'
 
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../../contract/testdata/gateway-bridge/${name}`, import.meta.url), 'utf8'))
@@ -62,7 +62,7 @@ describe('the requests the helper sends', () => {
     await bridge.currentDescriptorSnapshot()
     const { signal, context } = admitted()
     const call = requests.sequence.find((s: Sent) => s.name === 'call')
-    await bridge.execute('query')(structuredClone(call.arguments), signal, 'call-1')
+    await execute(bridge, 'query')(structuredClone(call.arguments), signal, 'call-1')
     await bridge.close()
     expect(front.seen).toHaveLength(requests.sequence.length)
     expect(asked.map(r => r.purpose)).toEqual(requests.sequence.map((s: Sent) => s.purpose))
@@ -81,7 +81,7 @@ describe('the requests the helper sends', () => {
     const bridge = await createGatewayBridge({ endpoint: front.url, source: { id: 'tickets', trust: 'connected' }, pin: front.fixture.pin(requests.pin.tools), credentials })
     await bridge.currentDescriptorSnapshot()
     const { signal, context } = admitted('scope-a')
-    await bridge.execute('query')(structuredClone(delegated.arguments), signal)
+    await execute(bridge, 'query')(structuredClone(delegated.arguments), signal)
     expect(front.methods()).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call'])
     for (const seen of front.seen.slice(0, 3)) {
       for (const name of ['delegation-authorization', 'dpop', 'delegation-chain']) expect(seen.headers[name]).toBeUndefined()
@@ -107,7 +107,7 @@ describe('each front answer and the refusal it gives', () => {
       const front = await start(c.tools)
       front.on(c.request, (seen, response) => serve(c, seen, response, front))
       const bridge = await createGatewayBridge({ endpoint: front.url, source: { id: 'tickets', trust: 'connected' }, pin: front.fixture.pin(c.tools), credentials: () => ({ bearer: 'synthetic-bearer' }) })
-      const run = c.request === 'call' ? bridge.execute(c.tools?.[0] ?? 'query')({ id: 7 }, admitted().signal) : bridge.currentDescriptorSnapshot()
+      const run = c.request === 'call' ? execute(bridge, c.tools?.[0] ?? 'query')({ id: 7 }, admitted().signal) : bridge.currentDescriptorSnapshot()
       if (c.code === null) {
         await expect(run).resolves.toBeDefined()
       } else {

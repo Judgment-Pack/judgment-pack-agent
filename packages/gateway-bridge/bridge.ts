@@ -66,10 +66,12 @@ export interface GatewayBridgeOptions {
 export interface GatewayBridge {
   /** The source the host declares on each tool: kind `gateway`, the approved snapshot, its observer and the trust. */
   readonly source: ToolSource
-  /** One host tool for each authorized tool, named, described and classed as the approved snapshot holds it. */
+  /**
+   * One host tool for each authorized tool, named, described and classed as the approved snapshot holds it, each
+   * declared on `source`, which carries `gatewayReceipt`. These declarations are the only way to run a call: the helper
+   * has no executor of its own for a host to declare elsewhere (ADR-0034 §5).
+   */
   readonly tools: readonly HostTool[]
-  /** The executor of one authorized tool, for a host that writes its own declaration. */
-  execute(tool: string): HostTool['execute']
   /** Lists the front's tools and returns the approved bytes, or throws when the listing differs from the pin. */
   currentDescriptorSnapshot(): Promise<Uint8Array>
   /** Ends the transport session. Every later call and observation is refused. */
@@ -400,7 +402,6 @@ export async function createGatewayBridge(options: GatewayBridgeOptions): Promis
   return Object.freeze({
     source,
     tools: Object.freeze(tools),
-    execute: (tool: string) => bridge.executor(tool),
     currentDescriptorSnapshot: observe,
     close: () => bridge.close()
   })

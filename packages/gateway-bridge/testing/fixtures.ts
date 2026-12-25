@@ -4,11 +4,19 @@
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import { descriptorSnapshotDigest, type DescriptorApproval } from '@judgment-pack/harness/descriptorSnapshot'
 import type { GatewayReceiptTrust } from '@judgment-pack/harness/gatewayReceipt'
-import type { GatewayBridgePin } from '../bridge.js'
+import type { HostTool } from '@judgment-pack/harness/engine'
+import type { GatewayBridge, GatewayBridgePin } from '../bridge.js'
 
 export const canon = (v: unknown): string => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : typeof v === 'object' && v !== null ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon((v as Record<string, unknown>)[k])).join(',') + '}' : JSON.stringify(v)
 export const digest = (v: string | Uint8Array) => 'sha256:' + createHash('sha256').update(v).digest('hex')
 const commit = (label: string, v: unknown) => digest(Buffer.concat([Buffer.alloc(32), Buffer.from(label + canon(v))]))
+
+/** The executor of the helper's own declaration of `tool`: the one way a call is run. */
+export function execute(bridge: GatewayBridge, tool: string): HostTool['execute'] {
+  const declared = bridge.tools.find(t => t.name === tool)
+  if (declared === undefined) throw new Error(`no declaration of ${tool}`)
+  return declared.execute
+}
 
 export const PLATFORM = 'tickets'
 export const BINDING = 'tickets@sha256:' + 'a'.repeat(64)

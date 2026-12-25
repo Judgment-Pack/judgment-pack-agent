@@ -12,7 +12,7 @@ import {
   BEARER_BYTES, CALL_ANSWER_BYTES, CHAIN_ENCODED_BYTES, DELEGATION_AUTHORIZATION_BYTES, GATEWAY_BRIDGE_VERSION, INITIALIZE_ANSWER_BYTES, LIST_ANSWER_BYTES, MESSAGE_BYTES, PROOF_BYTES,
   createGatewayBridge, GatewayBridgeRefusal, type CredentialRequest, type GatewayBridgeOptions, type GatewayCredentials, type GatewayCredentialsCallback
 } from './index.js'
-import { ARTIFACT, BINDING, STATEMENT, callResult, envelope, fixture, listed, type Fixture } from './testing/fixtures.js'
+import { ARTIFACT, BINDING, STATEMENT, callResult, envelope, execute, fixture, listed, type Fixture } from './testing/fixtures.js'
 import { Front, answer, rpc } from './testing/front.js'
 
 const CANARY = 'canary-bearer-5f1e0c'
@@ -77,7 +77,7 @@ describe('a run through a session (test 3)', () => {
     })
     const { bridge } = await make(front)
     const { signal } = admitted()
-    const direct = await bridge.execute('query')({ id: 7 }, signal) as Record<string, unknown>
+    const direct = await execute(bridge, 'query')({ id: 7 }, signal) as Record<string, unknown>
     expect(typeof direct.receipt).toBe('string')
     const { gate, offered } = await gateFor(bridge.tools[0]!)
     await expect(gate.call(offered, { id: 7 }, new AbortController().signal, offered.execute, 'call-2')).rejects.toThrow()
@@ -93,6 +93,21 @@ describe('a run through a session (test 3)', () => {
     expect(asked).toEqual([])
     expect(front.seen).toEqual([])
   })
+
+  it('runs a call only through its own declarations, each on the source that carries gatewayReceipt', async () => {
+    const front = await start(['query', 'sibling'])
+    const { bridge } = await make(front)
+    // No executor apart from the declarations: nothing a host could declare on a source without gatewayReceipt.
+    expect(Object.isFrozen(bridge)).toBe(true)
+    expect(Reflect.ownKeys(bridge).sort()).toEqual(['close', 'currentDescriptorSnapshot', 'source', 'tools'])
+    expect('execute' in bridge).toBe(false)
+    expect(Object.isFrozen(bridge.tools)).toBe(true)
+    expect(Object.isFrozen(bridge.source)).toBe(true)
+    expect(bridge.source.gatewayReceipt).toBeDefined()
+    for (const tool of bridge.tools) expect([tool.name, tool.source]).toEqual([tool.name, bridge.source])
+    for (const value of [bridge.close, bridge.currentDescriptorSnapshot]) expect(value.length).toBe(0)
+    expect(front.seen).toEqual([])
+  })
 })
 
 describe('credentials (test 4)', () => {
@@ -100,8 +115,8 @@ describe('credentials (test 4)', () => {
     const front = await start()
     const { bridge, asked } = await make(front)
     const { signal } = admitted()
-    await bridge.execute('query')({ id: 1 }, signal)
-    await bridge.execute('query')({ id: 2 }, signal)
+    await execute(bridge, 'query')({ id: 1 }, signal)
+    await execute(bridge, 'query')({ id: 2 }, signal)
     expect(asked.map(r => r.purpose)).toEqual(['initialize', 'initialized', 'call', 'call'])
     expect(front.seen.map(s => s.headers.authorization)).toEqual(['Bearer synthetic-bearer-1', 'Bearer synthetic-bearer-2', 'Bearer synthetic-bearer-3', 'Bearer synthetic-bearer-4'])
   })
@@ -118,7 +133,7 @@ describe('credentials (test 4)', () => {
   it('refuses a throwing callback without its text, and sends nothing', async () => {
     const front = await start()
     const { bridge } = await make(front, { credentials: () => { throw new Error(`no token: ${CANARY}`) } })
-    const refusal = await refused(bridge.execute('query')({ id: 7 }, admitted().signal))
+    const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted().signal))
     expect([refusal.code, refusal.outcome]).toEqual(['credentials-unavailable', 'not-started'])
     expect(JSON.stringify([refusal.message, refusal.failure, refusal.stack, String(refusal)])).not.toContain(CANARY)
     expect(refusal.cause).toBeUndefined()
@@ -131,7 +146,7 @@ describe('credentials (test 4)', () => {
     const { bridge } = await make(front, { credentials: request => request.purpose === 'call' ? new Promise<GatewayCredentials>(() => undefined) : { bearer: `synthetic-bearer-${++ask}` } })
     const { signal, controller } = admitted()
     setTimeout(() => controller.abort(), 50)
-    const refusal = await refused(bridge.execute('query')({ id: 7 }, signal))
+    const refusal = await refused(execute(bridge, 'query')({ id: 7 }, signal))
     expect([refusal.code, refusal.outcome]).toEqual(['credentials-unavailable', 'not-started'])
     expect(calls(front)).toEqual([])
   })
@@ -162,7 +177,7 @@ describe('credentials (test 4)', () => {
         const { gate, offered, rows } = await gateFor(bridge.tools[0]!)
         const events: unknown[] = []
         try { await gate.call(offered, { id: 7 }, new AbortController().signal, offered.execute, 'call-1') } catch (error) { seen.push(error, String(error), (error as Error).stack, (error as { failure?: unknown }).failure) }
-        try { await delegated.bridge.execute('query')({ id: 7 }, admitted('scope-a').signal) } catch (error) { seen.push(error, String(error), (error as Error).stack, (error as { failure?: unknown }).failure) }
+        try { await execute(delegated.bridge, 'query')({ id: 7 }, admitted('scope-a').signal) } catch (error) { seen.push(error, String(error), (error as Error).stack, (error as { failure?: unknown }).failure) }
         events.push(gate.decorate({ type: 'tool_result', callId: 'call-1', name: offered.name, isError: true, text: '' }))
         seen.push(events, rows, bridge.source)
         // Each answer reached the front once from each helper, and was refused there.
@@ -188,7 +203,7 @@ describe('credentials (test 4)', () => {
       const front = await start()
       const { bridge } = await make(front)
       await bridge.currentDescriptorSnapshot()
-      await bridge.execute('query')({ id: 7 }, admitted().signal)
+      await execute(bridge, 'query')({ id: 7 }, admitted().signal)
       await bridge.close()
       expect(front.seen.length).toBe(5)
       expect(JSON.stringify(front.seen.map(s => [s.raw, s.body, s.path]))).not.toContain(CANARY)
@@ -204,7 +219,7 @@ describe('credentials (test 4)', () => {
         const front = await start()
         front.on(kind, (_seen, response) => { response.writeHead(status, { location: elsewhere.url }); response.end() })
         const { bridge } = await make(front, { credentials: request => ({ bearer: CANARY, ...(request.purpose === 'call' ? { delegation: { authorization: `DPoP ${CANARY}`, chain: '{}' } } : {}) }) })
-        const refusal = await refused(bridge.execute('query')({ id: 7 }, admitted('scope-a').signal))
+        const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted('scope-a').signal))
         expect([kind, status, refusal.code, refusal.outcome]).toEqual([kind, status, 'redirected', 'not-started'])
       }
     }
@@ -218,7 +233,7 @@ describe('delegation (test 5)', () => {
     const front = await start()
     const { bridge } = await make(front, { credentials: request => (request.purpose === 'call' ? given : { bearer: 'synthetic-bearer' }) as GatewayCredentials })
     await bridge.currentDescriptorSnapshot()
-    const result = await bridge.execute('query')({ id: 7 }, admitted(scope === 'undelegated' ? undefined : scope).signal).then(() => undefined, (e: unknown) => e)
+    const result = await execute(bridge, 'query')({ id: 7 }, admitted(scope === 'undelegated' ? undefined : scope).signal).then(() => undefined, (e: unknown) => e)
     return { front, result: result as GatewayBridgeRefusal | undefined }
   }
 
@@ -304,7 +319,7 @@ describe('the pin (test 6)', () => {
   it('names the pinned digest in every call', async () => {
     const front = await start()
     const { bridge } = await make(front)
-    for (const id of [1, 2, 3]) await bridge.execute('query')({ id }, admitted().signal)
+    for (const id of [1, 2, 3]) await execute(bridge, 'query')({ id }, admitted().signal)
     expect(calls(front).map(s => s.json!.params._meta['io.judgment-pack/descriptorSnapshot'])).toEqual([front.fixture.snapshot, front.fixture.snapshot, front.fixture.snapshot])
   })
 
@@ -312,13 +327,13 @@ describe('the pin (test 6)', () => {
     const front = await start()
     front.on('call', (seen, response) => answer(response, 200, rpc(seen, { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { session: 's', status: 409, error: 'gone', code: 'descriptor-snapshot-not-served' } })))
     const { bridge } = await make(front)
-    const refusal = await refused(bridge.execute('query')({ id: 7 }, admitted().signal))
+    const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted().signal))
     expect([refusal.code, refusal.outcome]).toEqual(['snapshot-not-served', 'not-started'])
     expect(front.methods()).toEqual(['initialize', 'notifications/initialized', 'tools/call'])
     // A front now serving a new capture is refused at the next observation: the pin is the one the helper was made with.
     front.on('list', (seen, response) => answer(response, 200, rpc(seen, { tools: [listed(front.fixture, 'query', m => { m['io.judgment-pack/descriptorSnapshot'] = 'sha256:' + 'e1'.repeat(32); m['io.judgment-pack/descriptorStatement'] = 'sha256:' + 'e2'.repeat(32) })] })))
     expect((await refused(bridge.currentDescriptorSnapshot())).code).toBe('snapshot-changed')
-    expect(Object.keys(bridge).sort()).toEqual(['close', 'currentDescriptorSnapshot', 'execute', 'source', 'tools'])
+    expect(Object.keys(bridge).sort()).toEqual(['close', 'currentDescriptorSnapshot', 'source', 'tools'])
   })
 
   it('returns the approved bytes, never bytes the front sent', async () => {
@@ -387,12 +402,12 @@ describe('failures (test 7)', () => {
     const { signal, context } = admitted()
     const empty = `{"jsonrpc":"2.0","id":${Number.MAX_SAFE_INTEGER},"method":"tools/call","params":{"name":"tickets.query","arguments":{"pad":""},"_meta":{"io.judgment-pack/session":"${context.receiptSession}","io.judgment-pack/descriptorSnapshot":"${front.fixture.snapshot}"}}}`
     const pad = 'p'.repeat(MESSAGE_BYTES - Buffer.byteLength(empty))
-    const refusal = await refused(bridge.execute('query')({ pad: pad + 'p' }, signal))
+    const refusal = await refused(execute(bridge, 'query')({ pad: pad + 'p' }, signal))
     expect([refusal.code, refusal.outcome]).toEqual(['request-too-large', 'not-started'])
     expect([front.seen.length, asked.length]).toEqual([0, 0])
-    await bridge.execute('query')({ pad }, signal)
+    await execute(bridge, 'query')({ pad }, signal)
     expect(calls(front)).toHaveLength(1)
-    expect((await refused(bridge.execute('query')({ big: 1n } as never, signal))).code).toBe('request-too-large')
+    expect((await refused(execute(bridge, 'query')({ big: 1n } as never, signal))).code).toBe('request-too-large')
   })
 
   const oversized = (bytes: number, streamed: boolean) => (seen: any, response: any) => {
@@ -416,7 +431,7 @@ describe('failures (test 7)', () => {
           front.on(kind, oversized(bound + extra, streamed))
           if (kind === 'initialize') front.sessions.add('session-big')
           const { bridge } = await make(front)
-          const run = kind === 'call' ? bridge.execute('query')({ id: 7 }, admitted().signal) : bridge.currentDescriptorSnapshot()
+          const run = kind === 'call' ? execute(bridge, 'query')({ id: 7 }, admitted().signal) : bridge.currentDescriptorSnapshot()
           const refusal = await refused(run)
           const want = extra === 1 ? 'answer-too-large' : kind === 'initialize' ? 'protocol-mismatch' : 'list-malformed'
           expect([kind, extra, refusal.code]).toEqual([kind, extra, want])
@@ -430,7 +445,7 @@ describe('failures (test 7)', () => {
     const front = await start()
     front.on('call', oversized(CALL_ANSWER_BYTES, false))
     const { bridge } = await make(front)
-    const result = await bridge.execute('query')({ id: 7 }, admitted().signal) as Record<string, unknown>
+    const result = await execute(bridge, 'query')({ id: 7 }, admitted().signal) as Record<string, unknown>
     expect(typeof result.pad).toBe('string')
   }, 60_000)
 
@@ -442,7 +457,7 @@ describe('failures (test 7)', () => {
       const controller = new AbortController()
       beginGatewayInvocation(controller.signal)
       const sent = new Promise<void>(resolve => { front.on('call', () => resolve()) })
-      const run = bridge.execute('query')({ id: 7 }, controller.signal)
+      const run = execute(bridge, 'query')({ id: 7 }, controller.signal)
       await sent
       controller.abort(how === 'timeout' ? new DOMException('deadline', 'TimeoutError') : undefined)
       const refusal = await refused(run)
@@ -455,7 +470,7 @@ describe('failures (test 7)', () => {
     const front = await start()
     const { bridge, asked } = await make(front)
     for (const signal of [new AbortController().signal, undefined]) {
-      const refusal = await refused(bridge.execute('query')({ id: 7 }, signal as never))
+      const refusal = await refused(execute(bridge, 'query')({ id: 7 }, signal as never))
       expect([refusal.code, refusal.outcome]).toEqual(['not-admitted', 'not-started'])
     }
     expect([front.seen.length, asked.length]).toEqual([0, 0])
@@ -463,9 +478,8 @@ describe('failures (test 7)', () => {
     await bridge.close()
     expect(front.methods().at(-1)).toBe('DELETE')
     const count = front.seen.length
-    expect((await refused(bridge.execute('query')({ id: 7 }, admitted().signal))).code).toBe('not-admitted')
+    expect((await refused(execute(bridge, 'query')({ id: 7 }, admitted().signal))).code).toBe('not-admitted')
     expect((await refused(bridge.currentDescriptorSnapshot())).code).toBe('not-admitted')
-    expect((await refused(bridge.execute('other')({ id: 7 }, admitted().signal))).code).toBe('tool-not-pinned')
     expect(front.seen.length).toBe(count)
   })
 
@@ -473,14 +487,14 @@ describe('failures (test 7)', () => {
     const front = await start()
     const { bridge } = await make(front)
     await front.close()
-    const refusal = await refused(bridge.execute('query')({ id: 7 }, admitted().signal))
+    const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted().signal))
     // The call's own message never left: the connection failed on the session's initialize.
     expect([refusal.code, refusal.outcome]).toEqual(['connection-failed', 'not-started'])
     const second = await start()
     const made = await make(second)
     await made.bridge.currentDescriptorSnapshot()
     second.on('call', (_seen, response) => { response.socket?.destroy() })
-    const dropped = await refused(made.bridge.execute('query')({ id: 7 }, admitted().signal))
+    const dropped = await refused(execute(made.bridge, 'query')({ id: 7 }, admitted().signal))
     expect([dropped.code, dropped.outcome]).toEqual(['connection-failed', 'unknown'])
   })
 
@@ -500,7 +514,7 @@ describe('the one resend (test 8)', () => {
     const { bridge, asked } = await make(front)
     await bridge.currentDescriptorSnapshot()
     front.expire()
-    const result = await bridge.execute('query')({ id: 7 }, admitted().signal) as McpToolResult
+    const result = await execute(bridge, 'query')({ id: 7 }, admitted().signal) as McpToolResult
     expect(result.structuredContent).toBeDefined()
     expect(front.methods().slice(3)).toEqual(['tools/call', 'initialize', 'notifications/initialized', 'tools/call'])
     const [first, second] = calls(front)
@@ -514,7 +528,7 @@ describe('the one resend (test 8)', () => {
     const front = await start()
     front.on('call', (_seen, response) => answer(response, 404, { error: 'no such session', code: 'transport_session_unknown' }))
     const { bridge } = await make(front)
-    const refusal = await refused(bridge.execute('query')({ id: 7 }, admitted().signal))
+    const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted().signal))
     expect([refusal.code, refusal.outcome]).toEqual(['transport-session-expired', 'not-started'])
     expect(calls(front)).toHaveLength(2)
     expect(front.methods().filter(m => m === 'initialize')).toHaveLength(2)
@@ -533,7 +547,7 @@ describe('the one resend (test 8)', () => {
       const front = await start()
       front.on('call', (_seen, response) => { response.writeHead(status, headers); response.end(JSON.stringify(body)) })
       const { bridge } = await make(front)
-      const refusal = await refused(bridge.execute('query')({ id: 7 }, admitted().signal))
+      const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted().signal))
       expect([name, refusal.code, refusal.outcome, calls(front).length]).toEqual([name, 'refused-by-front', 'not-started', 1])
     }
     // The request that named no session: initialize, which never meets the answer.
@@ -551,7 +565,7 @@ describe('the one resend (test 8)', () => {
     front.expire()
     const held: (() => void)[] = []
     front.on('initialize', (seen, response) => { held.push(() => { delete front.handlers.initialize; front.profile('initialize', seen, response) }) })
-    const runs = [1, 2, 3].map(id => bridge.execute('query')({ id }, admitted().signal))
+    const runs = [1, 2, 3].map(id => execute(bridge, 'query')({ id }, admitted().signal))
     await vi.waitFor(() => expect(calls(front)).toHaveLength(3))
     await vi.waitFor(() => expect(held).toHaveLength(1))
     held[0]!()

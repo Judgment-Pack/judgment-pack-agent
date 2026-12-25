@@ -222,7 +222,13 @@ the front sent it. It adds nothing, removes nothing, reorders nothing and sets n
 The package verifies it in both languages before anything is kept, with refusals named by check
 (#403). A second verifier in the helper would be a second reading of one rule, able to disagree
 with the one whose records a reader trusts. The helper refuses to run for a source declared without
-`gatewayReceipt`, so no result of its calls is ever kept unverified.
+`gatewayReceipt`, so no result of its calls is ever kept unverified. The TypeScript build holds this
+by its surface: a call runs only through the tool declarations the helper builds, each on the
+source it builds with `gatewayReceipt`, and the helper offers no executor of its own for a host to
+declare elsewhere. A call's gateway context names its receipt session and, in a delegated run, its
+scope; it does not name the declaration. The package also makes one for a delegated run's call to
+a source declared without `gatewayReceipt`, so the helper cannot refuse, from the call alone, an
+executor a host lifted out of its declaration into another. That is not established.
 
 **The session.** Each call names, as its receipt session, the session the package drew for it. A
 call outside an admitted gateway invocation (no context on its signal, or a second copy of the

@@ -26,6 +26,12 @@ await bridge.close()
 
 Make one helper for each run and principal. It holds one front session and one pin.
 
+Declare the tools as the helper builds them. Each is declared on `bridge.source`, which carries
+`gatewayReceipt`, so the harness verifies every result before anything of it is kept. The helper
+has no executor apart from these declarations. A tool's `execute` is for its own declaration only:
+put on a source declared without `gatewayReceipt`, its results would reach the run unverified, and
+the helper cannot see from a call which declaration it came through.
+
 ## Credentials
 
 The host's `credentials(request, signal)` callback is asked before every request: the session's
