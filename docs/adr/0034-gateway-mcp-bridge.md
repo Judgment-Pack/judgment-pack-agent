@@ -85,7 +85,18 @@ called from the host tools it declares. It is a client of one gateway's MCP fron
   mutation-checked once.
 
 Both languages ship in this line, TypeScript first (choices settled, below). The design is the same
-in both.
+in both, except where the Go package differs:
+
+- A percent-encoded host in the endpoint is refused (`endpoint-refused`). The TypeScript package
+  takes it as the platform's URL parser decodes it.
+- Arguments that are not valid UTF-8 are refused before anything is sent, under the code the build
+  uses for arguments no JSON text carries (`request-too-large`).
+- A transport that takes its proxy from the environment is refused (`transport-refused`), where the
+  TypeScript package refuses a process set to send `fetch` through one (§3).
+- The credentials callback must not call `Close`: `Close` waits for the request the callback is
+  serving, so it would wait on itself. A callback that ignores its context holds that request, and
+  `Close` with it, until it returns.
+- A tool's executor lifted onto another declaration is held by the Go harness (§5).
 
 ### 2. Its own minimal client, over streamable HTTP only
 
@@ -168,7 +179,10 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   hold that lookup to loopback. Nothing else is treated as loopback. No user information, query or
   fragment. Any other endpoint refuses to make the helper (`endpoint-refused`). Every request goes
   to it. No address is ever taken from an answer. Go's client takes
-  no proxy from the environment; a host that needs one gives its own transport.
+  no proxy from the environment; a host that needs one gives its own transport. For an `https`
+  endpoint a proxy the host names in that transport is the host's choice. For an `http` endpoint
+  any proxy is refused (`transport-refused`), even one the host names: it would receive the bearer
+  and the delegation headers in clear.
 - **No proxy from the environment.** Node's `fetch` sends through a proxy from the environment
   when the process is started so (`NODE_USE_ENV_PROXY`, or `--use-env-proxy`), which would carry
   every request there, and for a plain-http loopback endpoint the bearer in clear. The TypeScript
@@ -236,7 +250,12 @@ source it builds with `gatewayReceipt`, and the helper offers no executor of its
 declare elsewhere. A call's gateway context names its receipt session and, in a delegated run, its
 scope; it does not name the declaration. The package also makes one for a delegated run's call to
 a source declared without `gatewayReceipt`, so the helper cannot refuse, from the call alone, an
-executor a host lifted out of its declaration into another. That is not established.
+executor a host lifted out of its declaration into another. That is not established in TypeScript.
+The Go package holds it: the Go harness begins a gateway invocation only for a source that carries
+`gatewayReceipt`, and the key that carries it is unexported, so an executor lifted onto a source
+without one is refused (`not-admitted`) with nothing sent. Lifted onto another source that carries
+`gatewayReceipt`, the call runs, and the package holds its result to that source's receipt
+verification.
 
 **The session.** Each call names, as its receipt session, the session the package drew for it. A
 call outside an admitted gateway invocation (no context on its signal, or a second copy of the
@@ -295,7 +314,7 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 
 | Case | Code | Outcome |
 |---|---|---|
-| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment | `endpoint-refused`, `transport-refused` | not-started |
+| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment; a Go transport with any proxy for an `http` endpoint | `endpoint-refused`, `transport-refused` | not-started |
 | the trust holds no descriptor pin (`trust.descriptors`) for the binding | `descriptor-pin-missing` | not-started |
 | no gateway context on the call's signal; a call or an observation after the host closed the helper | `not-admitted` | not-started |
 | the callback throws, overruns the deadline or answers another shape | `credentials-unavailable` | not-started |
@@ -394,7 +413,8 @@ The observer's codes in §4 are thrown to the package, which latches the source.
    re-initialize and each sent once more; the same in both languages.
 9. The endpoint and TLS: `http` to a literal loopback IP accepted; `http://localhost` and any other
    `http` host refused (`endpoint-refused`); a Go transport that skips certificate checks, and a Go
-   round tripper that is not a `*http.Transport`, refused (`transport-refused`).
+   round tripper that is not a `*http.Transport`, refused (`transport-refused`); a Go transport with
+   any proxy refused the same way for an `http` endpoint, and one the host names accepted for `https`.
 10. The direction test and its four mutants, in a scratch copy.
 11. A packed smoke test that installs the two packages from their packed archives and finds one copy
     of the harness.

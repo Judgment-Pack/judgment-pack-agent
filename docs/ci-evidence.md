@@ -583,7 +583,7 @@ and no evidence is false, but it costs an hour on a release candidate. So the on
 runner of its own. No limit was raised and no test was dropped: both steps are the same `go test` flags,
 under the same 40-minute limit per binary and the same 3,000 s per step.
 
-- **The steps.** `go-race-a` names its packages, `./gate` among them, `go-race-c` names `./adapter/jobtests` and `go-race-d`
+- **The steps.** `go-race-a` names its packages, `./gate` and `./gatewaybridge` among them, `go-race-c` names `./adapter/jobtests` and `go-race-d`
   `./adapter/jobsendtests`. `go-race-b` asks `go list ./context/... ./adapter/...`
   and takes every package the others do not name, so a new package runs, in `go-race-b`, before anyone
   has placed it. `tests/test_release_evidence.py` runs the three steps' own text with a stand-in `go`, over this
