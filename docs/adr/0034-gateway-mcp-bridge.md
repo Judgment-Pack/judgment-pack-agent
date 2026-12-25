@@ -85,7 +85,18 @@ called from the host tools it declares. It is a client of one gateway's MCP fron
   mutation-checked once.
 
 Both languages ship in this line, TypeScript first (choices settled, below). The design is the same
-in both.
+in both, except where the Go package differs:
+
+- A percent-encoded host in the endpoint is refused (`endpoint-refused`). The TypeScript package
+  takes it as the platform's URL parser decodes it.
+- Arguments that are not valid UTF-8 are refused before anything is sent, under the code the build
+  uses for arguments no JSON text carries (`request-too-large`).
+- A transport that takes its proxy from the environment is refused (`transport-refused`), where the
+  TypeScript package refuses a process set to send `fetch` through one (§3).
+- The credentials callback must not call `Close`: `Close` waits for the request the callback is
+  serving, so it would wait on itself. A callback that ignores its context holds that request, and
+  `Close` with it, until it returns.
+- A tool's executor lifted onto another declaration is held by the Go harness (§5).
 
 ### 2. Its own minimal client, over streamable HTTP only
 
@@ -239,7 +250,12 @@ source it builds with `gatewayReceipt`, and the helper offers no executor of its
 declare elsewhere. A call's gateway context names its receipt session and, in a delegated run, its
 scope; it does not name the declaration. The package also makes one for a delegated run's call to
 a source declared without `gatewayReceipt`, so the helper cannot refuse, from the call alone, an
-executor a host lifted out of its declaration into another. That is not established.
+executor a host lifted out of its declaration into another. That is not established in TypeScript.
+The Go package holds it: the Go harness begins a gateway invocation only for a source that carries
+`gatewayReceipt`, and the key that carries it is unexported, so an executor lifted onto a source
+without one is refused (`not-admitted`) with nothing sent. Lifted onto another source that carries
+`gatewayReceipt`, the call runs, and the package holds its result to that source's receipt
+verification.
 
 **The session.** Each call names, as its receipt session, the session the package drew for it. A
 call outside an admitted gateway invocation (no context on its signal, or a second copy of the

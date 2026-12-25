@@ -26,7 +26,10 @@
 // receipt trust, so the harness verifies every result before anything of it is kept. A tool's
 // Execute runs only inside the harness's admitted gateway invocation for that source: called on its
 // own, or declared on a source without a gateway receipt, it refuses with nothing sent
-// (not-admitted).
+// (not-admitted). The package begins a gateway invocation only for a source that carries a gateway
+// receipt, under a context key no other package can set, so an Execute lifted onto a source without
+// one is refused. Lifted onto another source that carries a gateway receipt, the call runs, and the
+// package holds its result to that source's receipt verification.
 //
 // # Credentials
 //
@@ -35,6 +38,10 @@
 // caller's goroutine under the request's context, and should return when that context ends. The
 // helper keeps no credential between requests and writes none to a message, an error or a log line;
 // Credentials and Delegation print, encode and log as redacted.
+//
+// The callback must not call Close: Close waits for the request the callback is serving, so it would
+// wait on itself. A callback that ignores its context holds that request, and Close with it, until
+// it returns.
 //
 // # The pin
 //
@@ -57,6 +64,17 @@
 // names in its own transport is the host's choice. For an http endpoint any proxy is refused
 // (transport-refused): it would receive the bearer and the delegation headers in clear. The helper's
 // own transport takes no proxy.
+//
+// # Where it differs from the TypeScript package
+//
+//   - A percent-encoded host in the endpoint is refused (endpoint-refused); the TypeScript package
+//     takes it as the platform's URL parser decodes it.
+//   - Arguments that are not valid UTF-8 are refused before anything is sent, under the code the
+//     build uses for arguments no JSON text carries (request-too-large).
+//   - A transport that takes its proxy from the environment is refused (transport-refused), as the
+//     TypeScript package refuses a process set to send its requests through one.
+//   - The credentials callback runs under Close's wait: it must not call Close, and one that
+//     ignores its context holds that request and Close.
 //
 // # Refusals
 //
