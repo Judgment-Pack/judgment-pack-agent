@@ -23,8 +23,12 @@ export const OBSERVATION_MILLISECONDS_MAX = 30_000
 const SESSION_META = 'io.judgment-pack/session'
 const SNAPSHOT_META = 'io.judgment-pack/descriptorSnapshot'
 const STATEMENT_META = 'io.judgment-pack/descriptorStatement'
-/** The front's codes for an overload where it forwarded nothing (ADR-0034 §6). */
+/** The front's codes for an overload where it forwarded nothing (ADR-0034 §6), read as `busy` at the transport only under its own 503. */
 const BUSY = new Set(['front_full', 'admission_closed', 'sessions_full', 'front_identity_unavailable', 'front_dial_refused'])
+/** The front's own overload tool errors: no status, and outcome `overload` (the gateway's `go/mcp.go`, `overload`). */
+const OVERLOAD = new Set(['front_full', 'admission_closed'])
+/** The front's tool errors for a forward it did not send: its own status 503 (the gateway's `go/mcp.go`, `forward`). */
+const UNSENT = new Set(['front_identity_unavailable', 'front_dial_refused'])
 const EXPIRED = 'transport_session_unknown'
 const NOT_SERVED = 'descriptor-snapshot-not-served'
 const SESSION_ID = /^[!-~]{1,256}$/
@@ -220,7 +224,7 @@ class Bridge {
       if (status === 401) throw refusal('unauthenticated', purpose === 'call' ? 'refused' : 'not-started', code)
       if (status === 403) throw refusal('forbidden', 'not-started', code)
       if (status >= 400 && status < 500) throw refusal('refused-by-front', 'not-started', code)
-      if (status >= 500 && status < 600 && typeof code === 'string' && BUSY.has(code)) throw refusal('busy', 'not-started', code)
+      if (status === 503 && typeof code === 'string' && BUSY.has(code)) throw refusal('busy', 'not-started', code)
       throw refusal('malformed-answer', 'unknown')
     }
     if (!answer.json) throw refusal('malformed-answer', 'unknown')
@@ -355,12 +359,23 @@ class Bridge {
   }
 }
 
-/** A tool error of the front, read by its code (ADR-0034 §6). */
+/**
+ * Whether a tool error is the front's own overload, in the form the front sends it. The front relays a signer's
+ * refusal with the signer's status and code, so a listed code alone does not say the front forwarded nothing.
+ */
+function frontBusy(content: Record<string, unknown>, code: unknown): boolean {
+  if (typeof code !== 'string') return false
+  if (OVERLOAD.has(code)) return !Object.hasOwn(content, 'status') && content.outcome === 'overload'
+  if (UNSENT.has(code)) return content.status === 503
+  return false
+}
+
+/** A tool error of the front, read by its code and the form the front sends it in (ADR-0034 §6). */
 function toolError(content: unknown): GatewayBridgeRefusal {
   if (!object(content)) return refusal('gateway-refused', 'unknown')
   const code = content.code
   if (code === NOT_SERVED) return refusal('snapshot-not-served', 'not-started', code)
-  if (typeof code === 'string' && BUSY.has(code)) return refusal('busy', 'not-started', code)
+  if (frontBusy(content, code)) return refusal('busy', 'not-started', code)
   if (content.outcome === 'unknown') return refusal('outcome-unknown', 'unknown', code)
   const status = content.status
   const outcome: GatewayBridgeOutcome = Number.isInteger(status) && (status as number) >= 400 && (status as number) <= 499 && status !== 408 ? 'refused' : 'unknown'

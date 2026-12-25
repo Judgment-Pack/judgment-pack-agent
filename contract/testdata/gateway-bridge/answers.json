@@ -148,6 +148,56 @@
       "frontCode": "front_dial_refused"
     },
     {
+      "name": "front full with a status, as a relayed refusal",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":503,\"error\":\"full\",\"code\":\"front_full\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "front_full"
+    },
+    {
+      "name": "admission closed without the overload outcome",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"error\":\"closed\",\"code\":\"admission_closed\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "admission_closed"
+    },
+    {
+      "name": "front identity unavailable with another status",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":502,\"code\":\"front_identity_unavailable\",\"error\":\"x\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "front_identity_unavailable"
+    },
+    {
+      "name": "front dial refused with no status",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"outcome\":\"overload\",\"code\":\"front_dial_refused\",\"error\":\"x\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "front_dial_refused"
+    },
+    {
+      "name": "sessions full as a tool error",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":503,\"code\":\"sessions_full\",\"error\":\"x\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "sessions_full"
+    },
+    {
       "name": "descriptor snapshot not served",
       "request": "call",
       "status": 200,
@@ -318,6 +368,24 @@
       "status": 503,
       "contentType": "application/json",
       "body": "{\"error\":\"x\",\"code\":\"maintenance\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "502 sessions full",
+      "request": "call",
+      "status": 502,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"sessions_full\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "500 front full",
+      "request": "call",
+      "status": 500,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"front_full\"}",
       "code": "malformed-answer",
       "outcome": "unknown"
     },
@@ -894,6 +962,15 @@
       "code": "busy",
       "outcome": "not-started",
       "frontCode": "admission_closed"
+    },
+    {
+      "name": "500 sessions full on initialize",
+      "request": "initialize",
+      "status": 500,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"sessions_full\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
     },
     {
       "name": "the session code on initialize, which names no session",

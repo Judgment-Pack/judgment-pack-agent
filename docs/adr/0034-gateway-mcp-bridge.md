@@ -261,12 +261,25 @@ error, is `unknown`. A refusal never falls back to an unpinned, unauthenticated 
 call. A `tools/call` is never sent twice, except once more after an expired transport session
 (choices settled, below).
 
-**The front's refusals are read by their code, not by an HTTP status.** `busy` is read from the
-front's own codes for an overload, where nothing was forwarded: `front_full`, `admission_closed`,
-`sessions_full` (an HTTP `503`), `front_identity_unavailable` and `front_dial_refused` (tool
-errors). `snapshot-not-served` is the tool error with code `descriptor-snapshot-not-served`. A
-transport `5xx` that carries none of these codes is not the front's, and is not read as `busy`: it
-is not a JSON-RPC response, so it is `malformed-answer`, with an unknown outcome.
+**The front's refusals are read by their code, in the form the front sends them.** `busy` is read
+from the front's own codes for an overload, where nothing was forwarded: `front_full`,
+`admission_closed`, `sessions_full`, `front_identity_unavailable` and `front_dial_refused`. A code
+alone is not enough: after a forward the front relays a signer's refusal inside a tool error with
+the signer's status and code. So each code is read as `busy` only in the form the front itself
+sends it (the gateway's `go/mcp_http.go` and `go/mcp.go`):
+
+- at the transport, under the front's own HTTP `503`: `sessions_full`, when every transport
+  session is open, on `initialize`. Any other status with a listed code is not read as `busy`;
+- in a tool error with no `status` member and `outcome` `overload`: `front_full` (no queue place or
+  forward slot) and `admission_closed` (closed for maintenance). These are sent with no status;
+- in a tool error with `status` `503`: `front_identity_unavailable` and `front_dial_refused`, the
+  forward the front did not send.
+
+Anything else that carries a listed code falls to the refusal it would be without it: a tool error
+is `gateway-refused`, by its status as above, and a transport `5xx` is `malformed-answer`.
+`snapshot-not-served` is the tool error with code `descriptor-snapshot-not-served`. A transport
+`5xx` that carries none of these codes is not the front's, and is not read as `busy`: it is not a
+JSON-RPC response, so it is `malformed-answer`, with an unknown outcome.
 
 **The expired session.** The front answers an unknown, expired or ended transport session with
 `404` before it handles the message, so nothing was forwarded. A `404` is read as that answer only
@@ -290,7 +303,7 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 | `401` on a `tools/call` | `unauthenticated` | refused |
 | `403` | `forbidden` | not-started |
 | `404` with `code` `transport_session_unknown`, again after the one resend | `transport-session-expired` | not-started |
-| the front's code `front_full`, `admission_closed`, `sessions_full`, `front_identity_unavailable` or `front_dial_refused` | `busy` | not-started |
+| the front's code `front_full`, `admission_closed`, `sessions_full`, `front_identity_unavailable` or `front_dial_refused`, in the form the front sends it (above) | `busy` | not-started |
 | any other transport `4xx`, any other `404` among them | `refused-by-front` | not-started |
 | a redirect | `redirected` | not-started |
 | a JSON-RPC error (an unknown tool, invalid parameters) | `rpc-error` | not-started |
@@ -367,8 +380,8 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 7. Failures: a message over 1 MiB with nothing sent; an answer past each bound; a timeout and an
    abort after sending, each `unknown` with no second request; the session in `_meta` equal to the
    package's receipt session; `401` on a `tools/call` `refused` and on a listing `not-started`;
-   each of the front's busy codes `busy`, and a `5xx` without one not `busy`; a signer's `5xx` in a
-   tool error `unknown`.
+   each of the front's busy codes `busy` in the form the front sends it, and in any other form, or
+   a `5xx` without one, not `busy`; a signer's `5xx` in a tool error `unknown`.
 8. The one resend: a call sent once more only on a `404` with `Mcp-Session-Id` sent,
    `application/json` and `code` `transport_session_unknown`; a `404` lacking any one of these
    refused `refused-by-front` with no second request; concurrent calls that meet it sharing one
