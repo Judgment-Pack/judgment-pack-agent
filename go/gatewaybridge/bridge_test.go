@@ -794,6 +794,18 @@ func TestClose(t *testing.T) {
 	}
 }
 
+// waitFor waits for a condition, failing the test where it does not hold within five seconds.
+func waitFor(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !holds() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Close that begins while an initialize is finishing: the waiter is refused, and Close still ends
 // the session the front opened, with the DELETE naming it. The flag Close sets first is set while
 // the front answers the notice, so the initialize finishes after Close began and before it waits.
@@ -816,6 +828,142 @@ func TestCloseDuringAnInitializeEndsTheSession(t *testing.T) {
 	session := sent[1].header.Get("Mcp-Session-Id")
 	if session == "" || sent[2].header.Get("Mcp-Session-Id") != session {
 		t.Fatalf("the DELETE named %q, the session is %q", sent[2].header.Get("Mcp-Session-Id"), session)
+	}
+}
+
+// Close waits for a call in flight, under its own context, and sends the DELETE only after it.
+func TestCloseWaitsForACallInFlight(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	b := makeBridge(t, fr, bearer("b"))
+	release := make(chan struct{})
+	unrelease := sync.OnceFunc(func() { close(release) })
+	defer unrelease()
+	fr.on("call", func(s seen, w http.ResponseWriter) {
+		<-release
+		fr.profile("call", s, w)
+	})
+	tools := b.Tools()
+	called := make(chan gated, 1)
+	go func() { called <- callThroughGate(t, tools, "query", `{"id":7}`, "") }()
+	waitFor(t, "the call", func() bool { return fr.count("tools/call") == 1 })
+	closed := make(chan struct{})
+	go func() { _ = b.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a call was in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if n := fr.count("DELETE"); n != 0 {
+		t.Fatal("the DELETE was sent while a call was in flight")
+	}
+	unrelease()
+	done := <-called
+	if done.err != nil || done.gateErr != nil {
+		t.Fatalf("the call in flight: %v, %v", done.err, done.gateErr)
+	}
+	<-closed
+	if got := strings.Join(fr.methods(), ","); got != "initialize,notifications/initialized,tools/list,tools/call,DELETE" {
+		t.Fatalf("sent %s", got)
+	}
+}
+
+// Two calls in flight that both meet the front's unknown-session answer share one re-initialize, and
+// each is sent once more, in the new session, under the race detector.
+func TestConcurrentCallsShareOneReinitialize(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	b := makeBridge(t, fr, bearer("b"))
+	if err := observe(b); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	old := b.session
+	b.mu.Unlock()
+	const calls = 2
+	arrived := make(chan struct{})
+	var mu sync.Mutex
+	met := 0
+	fr.on("call", func(s seen, w http.ResponseWriter) {
+		if s.header.Get("Mcp-Session-Id") != old {
+			fr.profile("call", s, w)
+			return
+		}
+		mu.Lock()
+		if met++; met == calls {
+			close(arrived)
+		}
+		mu.Unlock()
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+		}
+		reply(w, 404, map[string]any{"error": "no such session", "code": "transport_session_unknown"}, nil)
+	})
+	// The re-initialize is held a moment, so a call that opened one of its own would be seen.
+	fr.on("initialize", func(s seen, w http.ResponseWriter) {
+		time.Sleep(100 * time.Millisecond)
+		fr.profile("initialize", s, w)
+	})
+	results := make([]gated, calls)
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = callThroughGate(t, b.Tools(), "query", `{"id":7}`, "")
+		}()
+	}
+	wg.Wait()
+	for _, done := range results {
+		if done.err != nil || done.gateErr != nil {
+			t.Fatalf("a resent call failed: %v, %v", done.err, done.gateErr)
+		}
+	}
+	if n := fr.count("initialize"); n != 2 {
+		t.Fatalf("%d initializes for one expiry", n)
+	}
+	sentIn := map[string][]string{}
+	for _, s := range fr.requests() {
+		if s.json["method"] == "tools/call" {
+			sentIn[s.receiptSession()] = append(sentIn[s.receiptSession()], s.header.Get("Mcp-Session-Id"))
+		}
+	}
+	if len(sentIn) != calls {
+		t.Fatalf("calls sent: %v", sentIn)
+	}
+	for _, sessions := range sentIn {
+		if len(sessions) != 2 || sessions[0] != old || sessions[1] == old || sessions[1] == "" {
+			t.Fatalf("a call was sent in %v", sessions)
+		}
+	}
+}
+
+// A refusal met before the call's own message was sent, here the re-initialize after the front's
+// unknown-session answer, is not-started whatever that initialize's outcome: the call did not run.
+func TestARefusalBeforeTheCallsMessageIsNotStarted(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	b := makeBridge(t, fr, bearer("b"))
+	var expired atomic.Bool
+	fr.on("call", func(s seen, w http.ResponseWriter) {
+		if !expired.Swap(true) {
+			reply(w, 404, map[string]any{"error": "no such session", "code": "transport_session_unknown"}, nil)
+			return
+		}
+		fr.profile("call", s, w)
+	})
+	fr.on("initialize", func(s seen, w http.ResponseWriter) {
+		if expired.Load() {
+			reply(w, 500, map[string]any{"error": "failed", "code": "internal"}, nil)
+			return
+		}
+		fr.profile("initialize", s, w)
+	})
+	done := callThroughGate(t, b.Tools(), "query", `{"id":7}`, "")
+	wantRefusal(t, done.err, MalformedAnswer, NotStarted)
+	if got := strings.Join(fr.methods(), ","); got != "initialize,notifications/initialized,tools/list,tools/call,initialize" {
+		t.Fatalf("sent %s", got)
 	}
 }
 
