@@ -171,8 +171,10 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   no proxy from the environment; a host that needs one gives its own transport.
 - **TLS.** The helper never turns certificate verification off, in either language. A setting the
   host supplies may not lower certificate checks: the helper refuses to be made with a Go transport
-  whose TLS configuration skips verification (`transport-refused`). The TypeScript helper takes no
-  transport setting from the host.
+  whose TLS configuration skips verification (`transport-refused`). In Go the host gives a
+  `*http.Transport` or nothing. Any other round tripper is refused with the same code, since the
+  helper cannot read what it does with certificates. The TypeScript helper takes no transport
+  setting from the host.
 
 ### 4. The descriptor snapshot pin
 
@@ -358,8 +360,8 @@ The observer's codes in §4 are thrown to the package, which latches the source.
    refused `refused-by-front` with no second request; concurrent calls that meet it sharing one
    re-initialize and each sent once more; the same in both languages.
 9. The endpoint and TLS: `http` to a literal loopback IP accepted; `http://localhost` and any other
-   `http` host refused (`endpoint-refused`); a Go transport that skips certificate checks refused
-   (`transport-refused`).
+   `http` host refused (`endpoint-refused`); a Go transport that skips certificate checks, and a Go
+   round tripper that is not a `*http.Transport`, refused (`transport-refused`).
 10. The direction test and its four mutants, in a scratch copy.
 11. A packed smoke test that installs the two packages from their packed archives and finds one copy
     of the harness.
@@ -392,7 +394,7 @@ The observer's codes in §4 are thrown to the package, which latches the source.
 The maintainer settled four choices before the build.
 
 1. **Both languages ship in this line.** TypeScript first, then Go, over one set of vectors. A Go
-   host on the agent capability gets the reviewed bridge and does not write its own credential
+   host on the agent capability gets the same bridge and does not write its own credential
    handling, the riskiest part. Considered: TypeScript only, with Go when a Go host asks.
 2. **The observer lists on every observation:** before each call, each approval decision and each
    approved continuation. When an operator repins a platform between two calls, the next
