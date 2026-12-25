@@ -17,6 +17,7 @@
         "packed-smoke",
         "reference",
         "unit-tests",
+        "gateway-bridge-tests",
         "certify-vercel",
         "certify-codex",
         "certify-deepagents",
@@ -44,6 +45,31 @@
     },
     {
       "paths": [
+        "packages/gateway-bridge/**"
+      ],
+      "checks": [
+        "local-paths",
+        "agent-docs",
+        "diff-check",
+        "python-tests",
+        "build",
+        "gateway-bridge-tests"
+      ]
+    },
+    {
+      "paths": [
+        "packages/gateway-bridge/package.json"
+      ],
+      "checks": [
+        "local-paths",
+        "agent-docs",
+        "diff-check",
+        "dependency-audit",
+        "dependency-audit-live"
+      ]
+    },
+    {
+      "paths": [
         "contract/**"
       ],
       "checks": [
@@ -58,6 +84,7 @@
         "packed-smoke",
         "reference",
         "unit-tests",
+        "gateway-bridge-tests",
         "certify-vercel",
         "certify-codex",
         "certify-deepagents",
