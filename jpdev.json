@@ -53,6 +53,7 @@
         "diff-check",
         "python-tests",
         "build",
+        "packed-smoke",
         "gateway-bridge-tests"
       ]
     },
@@ -250,6 +251,8 @@
     {
       "paths": [
         "scripts/packed-smoke.test.mjs",
+        "scripts/gateway-bridge-packed-smoke.mjs",
+        "scripts/gateway-bridge-packed-smoke.test.mjs",
         "scripts/body-parser.test.mjs",
         "scripts/undici.test.mjs",
         "scripts/zod-size.test.mjs",

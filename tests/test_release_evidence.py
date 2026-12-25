@@ -102,7 +102,7 @@ FRESH_ON_MAIN = {
     'dependency-audit-live': 'a live advisory query',
     'advisory-exceptions': 'a live vulnerability database query',
     'build': 'its output is read by later checks of the job',
-    'packed-smoke': 'packs and installs the package',
+    'packed-smoke': 'packs and installs the packages',
 }
 
 

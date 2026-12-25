@@ -288,7 +288,7 @@ Not reusable, run on every branch push:
 | `python-tests` | reads the checkout's release tags (`scripts/check-upgrade-guides.py`) |
 | `generated-docs` | a generator that reads Go module metadata |
 | `build` | its output is read by later checks of the job |
-| `packed-smoke` | packs and installs the package: a packaged-consumer check |
+| `packed-smoke` | packs and installs the packages: a packaged-consumer check |
 | `dependency-audit-live` | a live advisory query, kept fresh (and optional on main) |
 | `advisory-exceptions` | a live vulnerability database query, holding the standing advisory exceptions ([policy](security/dependency-policy.md)) |
 
