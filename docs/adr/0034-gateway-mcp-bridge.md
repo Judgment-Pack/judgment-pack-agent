@@ -169,6 +169,14 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   fragment. Any other endpoint refuses to make the helper (`endpoint-refused`). Every request goes
   to it. No address is ever taken from an answer. Go's client takes
   no proxy from the environment; a host that needs one gives its own transport.
+- **No proxy from the environment.** Node's `fetch` sends through a proxy from the environment
+  when the process is started so (`NODE_USE_ENV_PROXY`, or `--use-env-proxy`), which would carry
+  every request there, and for a plain-http loopback endpoint the bearer in clear. The TypeScript
+  helper refuses to be made (`transport-refused`) when `NODE_USE_ENV_PROXY` holds a value other
+  than empty, `0` or `false`, or when `--use-env-proxy` is in `process.execArgv` or
+  `NODE_OPTIONS`, the code Go gives a transport it does not take. Not
+  established: a `fetch` replaced before the helper's module loads, which it takes as the
+  platform's, or a proxy set by any other means.
 - **TLS.** The helper never turns certificate verification off, in either language. A setting the
   host supplies may not lower certificate checks: the helper refuses to be made with a Go transport
   whose TLS configuration skips verification (`transport-refused`). In Go the host gives a
@@ -269,7 +277,7 @@ front sends from engine version 56. Any other `404` is a refusal by the front
 
 | Case | Code | Outcome |
 |---|---|---|
-| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks | `endpoint-refused`, `transport-refused` | not-started |
+| an endpoint not `https`, or `http` to a host other than a literal loopback IP; a host transport that skips certificate checks; a process set to send `fetch` through a proxy from the environment | `endpoint-refused`, `transport-refused` | not-started |
 | the trust holds no descriptor pin (`trust.descriptors`) for the binding | `descriptor-pin-missing` | not-started |
 | no gateway context on the call's signal | `not-admitted` | not-started |
 | the callback throws, overruns the deadline or answers another shape | `credentials-unavailable` | not-started |

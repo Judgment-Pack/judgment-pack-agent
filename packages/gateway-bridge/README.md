@@ -56,6 +56,13 @@ listing that names another snapshot, another statement or another taxonomy. It n
 `https://` to any host, or `http://` only to a literal loopback address (`127.x.y.z` or `[::1]`).
 No user name, password, query or fragment. A redirect is refused, never followed.
 
+The helper uses the platform's own `fetch` and takes no proxy. It refuses to be made
+(`transport-refused`) in a process where Node is set to send `fetch` through a proxy from the
+environment: `NODE_USE_ENV_PROXY` set to a value other than empty, `0` or `false`, or
+`--use-env-proxy` on the command line or in `NODE_OPTIONS`. A proxy would see every request, and
+for a plain-http loopback endpoint the bearer in clear. What the helper cannot see is not
+covered: a `fetch` replaced before the helper's module loads, or a proxy set some other way.
+
 ## Refusals
 
 Every refusal is a `GatewayBridgeRefusal`, an `AIFailureError` of class `tool-failed`, with a fixed

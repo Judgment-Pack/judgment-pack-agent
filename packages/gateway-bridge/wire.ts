@@ -4,6 +4,24 @@ import type { Endpoint } from './endpoint.js'
 // The platform's own fetch, taken when the module loads; never one a host supplies (ADR-0034 §2).
 const platformFetch: typeof fetch = globalThis.fetch
 
+/** A Node option or variable value that leaves a boolean setting off; any other value turns it on. */
+const OFF = new Set(['', '0', 'false'])
+const PROXY_FLAG = /^--use[-_]env[-_]proxy(?:=|$)/
+
+/**
+ * Whether the process is set to send the platform's `fetch` through a proxy taken from the
+ * environment (`NODE_USE_ENV_PROXY`, or `--use-env-proxy` on the command line or in
+ * `NODE_OPTIONS`). A proxy would carry every request, and for a plain-http loopback endpoint the
+ * bearer in clear. A `fetch` replaced before this module loads, or a proxy set by other means, is
+ * not seen here.
+ */
+export function envProxySet(): boolean {
+  const variable = process.env.NODE_USE_ENV_PROXY
+  if (variable !== undefined && !OFF.has(variable.trim().toLowerCase())) return true
+  const options = process.env.NODE_OPTIONS ?? ''
+  return [...process.execArgv, ...options.split(/\s+/)].some(arg => PROXY_FLAG.test(arg.replace(/^["']+/, '')))
+}
+
 export const PROTOCOL_VERSION = '2025-06-18'
 /** The front's bound on one message (`mcpMaxMessageBytes`). */
 export const MESSAGE_BYTES = 1 << 20

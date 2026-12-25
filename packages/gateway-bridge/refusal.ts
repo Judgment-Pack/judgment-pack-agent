@@ -43,7 +43,7 @@ export type GatewayBridgeOutcome = 'not-started' | 'refused' | 'unknown'
 /** One fixed sentence per code. Nothing the host, the callback or the front wrote is ever added. */
 const SENTENCES: Record<GatewayBridgeCode, string> = {
   'endpoint-refused': 'The gateway endpoint is not https, or http to a literal loopback address, with no user information, query or fragment.',
-  'transport-refused': 'The helper setting given is not one it takes.',
+  'transport-refused': 'The helper setting given is not one it takes, or the process sends fetch through a proxy from the environment.',
   'descriptor-pin-missing': 'The receipt trust holds no descriptor pin for the approved binding.',
   'pin-mismatch': 'The approved snapshot, its digest, its approval and the receipt trust do not agree.',
   'tool-not-pinned': 'The tool is not one the approved snapshot and approval hold for this helper.',

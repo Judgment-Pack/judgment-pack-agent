@@ -610,6 +610,44 @@ describe('the endpoint (test 9)', () => {
       expect([endpoint, refusal.code, refusal.outcome]).toEqual([endpoint, 'endpoint-refused', 'not-started'])
     }
   })
+  it('refuses at make, with nothing sent, a process that sends fetch through a proxy from the environment', async () => {
+    const front = await start()
+    const earlier = { variable: process.env.NODE_USE_ENV_PROXY, options: process.env.NODE_OPTIONS }
+    const argv = [...process.execArgv]
+    const restore = () => {
+      for (const [name, value] of [['NODE_USE_ENV_PROXY', earlier.variable], ['NODE_OPTIONS', earlier.options]] as const) { if (value === undefined) delete process.env[name]; else process.env[name] = value }
+      process.execArgv.splice(0, process.execArgv.length, ...argv)
+    }
+    const settings: [string, () => void, boolean][] = [
+      ['NODE_USE_ENV_PROXY=1', () => { process.env.NODE_USE_ENV_PROXY = '1' }, true],
+      ['NODE_USE_ENV_PROXY=true', () => { process.env.NODE_USE_ENV_PROXY = 'true' }, true],
+      ['NODE_USE_ENV_PROXY=yes', () => { process.env.NODE_USE_ENV_PROXY = 'yes' }, true],
+      ['NODE_USE_ENV_PROXY=0', () => { process.env.NODE_USE_ENV_PROXY = '0' }, false],
+      ['NODE_USE_ENV_PROXY empty', () => { process.env.NODE_USE_ENV_PROXY = '' }, false],
+      ['NODE_OPTIONS with --use-env-proxy', () => { process.env.NODE_OPTIONS = `${earlier.options ?? ''} --use-env-proxy` }, true],
+      ['NODE_OPTIONS with --use_env_proxy', () => { process.env.NODE_OPTIONS = '--use_env_proxy' }, true],
+      ['NODE_OPTIONS with another flag', () => { process.env.NODE_OPTIONS = '--use-env-proxy-not' }, false],
+      ['--use-env-proxy on the command line', () => { process.execArgv.push('--use-env-proxy') }, true]
+    ]
+    try {
+      for (const [name, set, refusedHere] of settings) {
+        restore()
+        delete process.env.NODE_USE_ENV_PROXY
+        set()
+        const made = await make(front).then(() => undefined, (e: unknown) => e)
+        if (refusedHere) {
+          expect(made).toBeInstanceOf(GatewayBridgeRefusal)
+          expect([name, (made as GatewayBridgeRefusal).code, (made as GatewayBridgeRefusal).outcome]).toEqual([name, 'transport-refused', 'not-started'])
+        } else {
+          expect([name, made]).toEqual([name, undefined])
+        }
+      }
+    } finally {
+      restore()
+    }
+    expect(front.seen).toEqual([])
+  })
+
   it('reaches a front on the IPv6 loopback', async (context) => {
     let front: Front
     try { front = await start(undefined, undefined, '::1') } catch { context.skip(); return }
