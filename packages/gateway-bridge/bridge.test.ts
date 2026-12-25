@@ -225,6 +225,33 @@ describe('credentials (test 4)', () => {
     }
     expect(elsewhere.seen).toEqual([])
   })
+
+  it('refuses a 300, a 304 and a 3xx with no Location, with no credential in what it throws', async () => {
+    const elsewhere = await start()
+    const delegation = { authorization: `DPoP ${CANARY}`, proof: CANARY, chain: JSON.stringify({ token: CANARY }) }
+    const answers: [string, number, Record<string, string>][] = [
+      ['300 with a Location', 300, { location: elsewhere.url }],
+      ['300 with no Location', 300, {}],
+      ['304', 304, {}],
+      ['302 with no Location', 302, {}],
+      ['307 with no Location', 307, {}],
+      ['399 with no Location', 399, {}]
+    ]
+    for (const kind of ['initialize', 'call'] as const) {
+      for (const [name, status, headers] of answers) {
+        const front = await start()
+        front.on(kind, (_seen, response) => { response.writeHead(status, headers); response.end() })
+        const { bridge } = await make(front, { credentials: request => ({ bearer: CANARY, ...(request.purpose === 'call' ? { delegation } : {}) }) })
+        const refusal = await refused(execute(bridge, 'query')({ id: 7 }, admitted('scope-a').signal))
+        expect([kind, name, refusal.code, refusal.outcome]).toEqual([kind, name, 'redirected', 'not-started'])
+        const thrown = JSON.stringify({ message: refusal.message, stack: refusal.stack, text: String(refusal), own: { ...refusal }, failure: refusal.failure, cause: refusal.cause })
+        expect([kind, name, thrown.includes(CANARY)]).toEqual([kind, name, false])
+        // Nothing of the answer is followed: the request it answered was sent once.
+        expect(front.methods().filter(m => m === (kind === 'call' ? 'tools/call' : 'initialize'))).toHaveLength(1)
+      }
+    }
+    expect(elsewhere.seen).toEqual([])
+  })
 })
 
 describe('delegation (test 5)', () => {
