@@ -453,11 +453,13 @@ func (b *Bridge) initialize(o *opening) {
 	cancel()
 	b.mu.Lock()
 	b.opening = nil
-	if err == nil && b.closed {
-		session, err = "", refusal(NotAdmitted, NotStarted)
-	}
 	if err == nil {
+		// The session is kept even when Close began meanwhile: Close reads it after this goroutine
+		// ends and sends the DELETE for it. The waiters are refused.
 		b.session = session
+		if b.closed {
+			session, err = "", refusal(NotAdmitted, NotStarted)
+		}
 	}
 	o.session, o.err = session, err
 	b.mu.Unlock()

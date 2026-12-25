@@ -783,6 +783,31 @@ func TestClose(t *testing.T) {
 	}
 }
 
+// Close that begins while an initialize is finishing: the waiter is refused, and Close still ends
+// the session the front opened, with the DELETE naming it. The flag Close sets first is set while
+// the front answers the notice, so the initialize finishes after Close began and before it waits.
+func TestCloseDuringAnInitializeEndsTheSession(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	b := makeBridge(t, fr, bearer("b"))
+	fr.on("initialized", func(s seen, w http.ResponseWriter) {
+		b.mu.Lock()
+		b.closed = true
+		b.mu.Unlock()
+		fr.profile("initialized", s, w)
+	})
+	wantRefusal(t, observe(b), NotAdmitted, NotStarted)
+	_ = b.Close()
+	sent := fr.requests()
+	if got := strings.Join(fr.methods(), ","); got != "initialize,notifications/initialized,DELETE" {
+		t.Fatalf("sent %s", got)
+	}
+	session := sent[1].header.Get("Mcp-Session-Id")
+	if session == "" || sent[2].header.Get("Mcp-Session-Id") != session {
+		t.Fatalf("the DELETE named %q, the session is %q", sent[2].header.Get("Mcp-Session-Id"), session)
+	}
+}
+
 // The source and the tools are the approved snapshot's, and each is a new copy.
 func TestTheDeclarations(t *testing.T) {
 	f := newFixture(t)
