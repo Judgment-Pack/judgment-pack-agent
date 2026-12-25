@@ -78,7 +78,8 @@ called from the host tools it declares. It is a client of one gateway's MCP fron
   the helper reaches into `packages/harness` by a relative path. Each of the four rules is
   mutation-checked once.
 
-Which languages ship in this line is an open choice (below). The design is the same in both.
+Both languages ship in this line, TypeScript first (choices settled, below). The design is the same
+in both.
 
 ### 2. Its own minimal client, over streamable HTTP only
 
@@ -212,8 +213,8 @@ Every failure is a `GatewayBridgeRefusal` (Go `*gatewaybridge.Refusal`) with a `
 list and an outcome in the failure catalogue's terms: `not-started` only where the helper sent
 nothing, or the gateway's design says the front forwarded nothing; `refused` for a signer refusal
 of status 400 to 499 other than 408; `unknown` otherwise. A refusal never falls back to an unpinned,
-unauthenticated or undelegated call. A `tools/call` is never sent twice, except as the open choice
-on an expired transport session allows.
+unauthenticated or undelegated call. A `tools/call` is never sent twice, except once more
+after an expired transport session (choices settled, below).
 
 | Case | Code | Outcome |
 |---|---|---|
@@ -321,41 +322,29 @@ The observer's codes in §4 are thrown to the package, which latches the source.
   sources and executors. It no longer writes credential handling, the observer or the envelope
   pass-through itself.
 - The adapter keeps ADR-0006's rule, and a test holds the direction.
-- Under the recommended observation, each call costs one extra listing request.
+- Each call costs one extra listing request, since the observer lists on every observation.
 - The helper needs a front at engine configuration version 58 or later. Below it, each call's
   result is withheld by the package after the acquisition ran.
 - The helper's minimum is the front's present profile. When the front changes its protocol version
   or transport, the helper refuses (`protocol-mismatch`) until it is changed.
 
-## Open choices
+## Choices settled
 
-1. **Which languages ship in this line.**
-   - (a) Both: TypeScript first, then Go, one set of vectors. Scenario: a Go host on the agent
-     capability reads a gateway's live tools. It gets the reviewed bridge, not its own credential
-     handling, the riskiest part.
-   - (b) TypeScript only; Go when a Go host asks. Scenario: no Go host calls a front this release.
-     The second slice would spend a build and a review on code nobody runs.
-   - Recommendation: (a). The slices are ordered so (b) is where the line stops if the maintainer
-     says so.
-2. **How often the observer lists.**
-   - (a) On every observation: before each call, approval decision and approved continuation.
-     Scenario: an operator repins a platform between two calls. The next observation sees the new
-     digest and the package refuses the source before the call leaves the host.
-   - (b) Once per transport session, then again only after a refusal, relying on each call naming
-     its snapshot and the front's `409`. Scenario: the same repin. The next call goes out, the front
-     runs it under the pinned snapshot during its overlap (300 seconds by default) or refuses it
-     after, and the package learns of the change only from that refusal. A turn of eight calls
-     saves eight requests.
-   - Recommendation: (a). ADR-0006 asks the host to observe the server's current descriptors at
-     each of those points, and (b) would answer from memory.
-3. **A call that meets an expired transport session (`404`).** A listing or `initialize` that
-   meets one opens a new transport session and is sent once more; that is decided, since neither
-   acquires anything.
-   - (a) Refuse the call (`transport-session-expired`); the next call opens a new session.
-     Scenario: a host idle past the front's idle bound (1,800 seconds by default) loses its first
-     call after each idle period, and the model reads a failed tool.
-   - (b) Open a new transport session and send the call once more, asking the callback again, so
-     the second request carries a fresh proof. Scenario: the same host; its call runs once. The
-     front answers `404` before it handles the message, so the first request forwarded nothing.
-   - Recommendation: (b), held to exactly one more send and only on that `404`. Under choice 2 (a)
-     the listing before the call usually meets the expired session first, so this case is rare.
+The maintainer settled three choices before the build.
+
+1. **Both languages ship in this line.** TypeScript first, then Go, over one set of vectors. A Go
+   host on the agent capability gets the reviewed bridge and does not write its own credential
+   handling, the riskiest part. Considered: TypeScript only, with Go when a Go host asks.
+2. **The observer lists on every observation:** before each call, each approval decision and each
+   approved continuation. When an operator repins a platform between two calls, the next
+   observation sees the new digest and the package refuses the source before the call leaves the
+   host. Considered: listing once per transport session and relying on the front's `409`. That
+   saves one request per call, but a call may then run under the earlier snapshot during the
+   front's overlap (300 seconds by default) before the change is noticed.
+3. **A call that meets an expired transport session (`404`) is sent once more.** The helper opens
+   a new transport session, asks the callback again so the second request carries fresh
+   credentials, and sends the call exactly one more time, only on that `404`. The front answers
+   that `404` before it handles the message, so the first request forwarded nothing. Considered:
+   refusing the call, which loses a host's first call after each idle period (1,800 seconds by
+   default). A listing or `initialize` that meets an expired session is likewise sent once more;
+   neither acquires anything.
