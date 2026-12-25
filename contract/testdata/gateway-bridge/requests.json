@@ -1,0 +1,129 @@
+{
+  "description": "The requests the gateway bridge helper sends, in order, for one observation, one call and the end of the session (ADR-0034 §2, §3 and §5): each request's method, the headers the helper sets, and its body bytes. Placeholders stand for values a run draws; every value here is synthetic. Both languages' helpers send exactly these bytes.",
+  "source": {
+    "adr": "docs/adr/0034-gateway-mcp-bridge.md",
+    "gateway": [
+      "go/mcp_http.go",
+      "go/mcp.go",
+      "go/mcp_delegation.go",
+      "docs/design/mcp-server.md"
+    ]
+  },
+  "placeholders": {
+    "{bearer}": "the bearer the callback answered for this request",
+    "{session}": "the Mcp-Session-Id the front gave on initialize",
+    "{receiptSession}": "the receipt session the package drew for the call",
+    "{snapshot}": "the approved snapshot digest"
+  },
+  "platformHeaders": [
+    "host",
+    "connection",
+    "content-length",
+    "accept-encoding",
+    "accept-language",
+    "sec-fetch-mode",
+    "user-agent"
+  ],
+  "neverSent": [
+    "origin",
+    "cookie",
+    "referer",
+    "proxy-authorization"
+  ],
+  "pin": {
+    "platform": "tickets",
+    "tools": [
+      "query"
+    ]
+  },
+  "sequence": [
+    {
+      "name": "initialize",
+      "purpose": "initialize",
+      "method": "POST",
+      "headers": {
+        "content-type": "application/json",
+        "accept": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+        "authorization": "Bearer {bearer}"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"judgment-pack-gateway-bridge\",\"version\":\"0.19.0\"}}}"
+    },
+    {
+      "name": "initialized",
+      "purpose": "initialized",
+      "method": "POST",
+      "headers": {
+        "content-type": "application/json",
+        "accept": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+        "authorization": "Bearer {bearer}",
+        "mcp-session-id": "{session}"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    },
+    {
+      "name": "list",
+      "purpose": "list",
+      "method": "POST",
+      "headers": {
+        "content-type": "application/json",
+        "accept": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+        "authorization": "Bearer {bearer}",
+        "mcp-session-id": "{session}"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
+    },
+    {
+      "name": "call",
+      "purpose": "call",
+      "method": "POST",
+      "arguments": {
+        "id": 7
+      },
+      "headers": {
+        "content-type": "application/json",
+        "accept": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+        "authorization": "Bearer {bearer}",
+        "mcp-session-id": "{session}"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"tickets.query\",\"arguments\":{\"id\":7},\"_meta\":{\"io.judgment-pack/session\":\"{receiptSession}\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\"}}}"
+    },
+    {
+      "name": "end",
+      "purpose": "end",
+      "method": "DELETE",
+      "headers": {
+        "accept": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+        "authorization": "Bearer {bearer}",
+        "mcp-session-id": "{session}"
+      },
+      "body": ""
+    }
+  ],
+  "delegated": {
+    "description": "A call in a delegated run, after the same observation: the delegation's three headers as the front reads them (go/mcp_delegation.go), the chain as unpadded base64url of its UTF-8 bytes. The chain text holds a character outside ASCII, so its encoding is tested past ASCII.",
+    "credentials": {
+      "authorization": "DPoP synthetic-delegation-credential",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCJ9.eyJodG0iOiJQT1NUIn0.c3ludGhldGlj",
+      "chain": "{\"links\":[{\"from\":\"person\",\"to\":\"agent\",\"note\":\"café\"}]}"
+    },
+    "arguments": {
+      "id": 7
+    },
+    "headers": {
+      "content-type": "application/json",
+      "accept": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer {bearer}",
+      "mcp-session-id": "{session}",
+      "delegation-authorization": "DPoP synthetic-delegation-credential",
+      "dpop": "eyJ0eXAiOiJkcG9wK2p3dCJ9.eyJodG0iOiJQT1NUIn0.c3ludGhldGlj",
+      "delegation-chain": "eyJsaW5rcyI6W3siZnJvbSI6InBlcnNvbiIsInRvIjoiYWdlbnQiLCJub3RlIjoiY2Fmw6kifV19"
+    },
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"tickets.query\",\"arguments\":{\"id\":7},\"_meta\":{\"io.judgment-pack/session\":\"{receiptSession}\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\"}}}"
+  }
+}

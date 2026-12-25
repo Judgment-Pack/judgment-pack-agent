@@ -5,11 +5,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "workspaces": [
-    "packages/harness"
+    "packages/harness",
+    "packages/gateway-bridge"
   ],
   "scripts": {
-    "build": "npm run build --workspace @judgment-pack/harness",
-    "test": "npm test --workspace @judgment-pack/harness",
+    "build": "npm run build --workspace @judgment-pack/harness && npm run build --workspace @judgment-pack/gateway-bridge",
+    "test": "npm test --workspace @judgment-pack/harness && npm test --workspace @judgment-pack/gateway-bridge",
     "certify": "npm run certify --workspace @judgment-pack/harness --"
   },
   "engines": {

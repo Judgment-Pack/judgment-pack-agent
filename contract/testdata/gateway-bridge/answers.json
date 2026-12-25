@@ -1,0 +1,920 @@
+{
+  "description": "Each answer of a front to one request of the gateway bridge helper, and the refusal code and outcome the helper gives (ADR-0034 §4 and §6). code null: the helper takes the answer. For a call, the observation before it is answered as served; for a listing, initialize is. A body is text with placeholders, or bodyParts: text with placeholders and raw bytes as base64, joined in order. Every value is synthetic.",
+  "source": {
+    "adr": "docs/adr/0034-gateway-mcp-bridge.md",
+    "gateway": [
+      "go/mcp_http.go",
+      "go/mcp.go",
+      "go/descriptor_start.go",
+      "go/descriptor_repin.go",
+      "go/refusal_log.go",
+      "docs/design/mcp-server.md",
+      "docs/design/tool-descriptors.md"
+    ]
+  },
+  "placeholders": {
+    "{id}": "the JSON-RPC id of the request answered",
+    "{snapshot}": "the approved snapshot digest",
+    "{statement}": "the run capture's statement digest",
+    "{authority}": "the trust's authority",
+    "{session}": "the receipt session the call named"
+  },
+  "cases": [
+    {
+      "name": "signer refusal 400",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":400,\"error\":\"bad\",\"code\":\"signer_refused\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "refused",
+      "frontCode": "signer_refused"
+    },
+    {
+      "name": "signer refusal 401 of a delegated call",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":401,\"error\":\"no\",\"code\":\"signer_refused\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "refused",
+      "frontCode": "signer_refused"
+    },
+    {
+      "name": "signer refusal 408",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":408,\"error\":\"slow\",\"code\":\"signer_refused\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "signer_refused"
+    },
+    {
+      "name": "signer refusal 500",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":500,\"error\":\"down\",\"code\":\"signer_refused\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown",
+      "frontCode": "signer_refused"
+    },
+    {
+      "name": "signer refusal 502 with no code",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":502,\"error\":\"down\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown"
+    },
+    {
+      "name": "signer status 499",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":499,\"error\":\"x\",\"code\":\"signer_refused\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "refused",
+      "frontCode": "signer_refused"
+    },
+    {
+      "name": "signer status 400 as text",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":\"400\",\"error\":\"x\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown"
+    },
+    {
+      "name": "the front does not know the outcome",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"outcome\":\"unknown\",\"error\":\"lost\",\"code\":\"outcome_unknown\"},\"isError\":true}}",
+      "code": "outcome-unknown",
+      "outcome": "unknown",
+      "frontCode": "outcome_unknown"
+    },
+    {
+      "name": "front full",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"outcome\":\"overload\",\"error\":\"full\",\"code\":\"front_full\"},\"isError\":true}}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "front_full"
+    },
+    {
+      "name": "admission closed",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"outcome\":\"overload\",\"error\":\"closed\",\"code\":\"admission_closed\"},\"isError\":true}}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "admission_closed"
+    },
+    {
+      "name": "the call rate window, with no code",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"outcome\":\"overload\",\"error\":\"window\",\"retryAfterSeconds\":3},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown"
+    },
+    {
+      "name": "front identity unavailable",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":503,\"code\":\"front_identity_unavailable\",\"error\":\"x\"},\"isError\":true}}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "front_identity_unavailable"
+    },
+    {
+      "name": "front dial refused",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":503,\"code\":\"front_dial_refused\",\"error\":\"x\"},\"isError\":true}}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "front_dial_refused"
+    },
+    {
+      "name": "descriptor snapshot not served",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":409,\"error\":\"gone\",\"code\":\"descriptor-snapshot-not-served\"},\"isError\":true}}",
+      "code": "snapshot-not-served",
+      "outcome": "not-started",
+      "frontCode": "descriptor-snapshot-not-served"
+    },
+    {
+      "name": "snapshot not taken",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":409,\"error\":\"x\",\"code\":\"snapshot_not_taken\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "refused",
+      "frontCode": "snapshot_not_taken"
+    },
+    {
+      "name": "a tool error with no structured content",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a front code not of the safe form is not copied",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"refused\"}],\"structuredContent\":{\"session\":\"{session}\",\"status\":400,\"error\":\"x\",\"code\":\"Signer Refused\"},\"isError\":true}}",
+      "code": "gateway-refused",
+      "outcome": "refused"
+    },
+    {
+      "name": "401 on a call",
+      "request": "call",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "www-authenticate": "Bearer resource_metadata=\"https://gateway.example/.well-known/oauth-protected-resource\""
+      },
+      "body": "{\"error\":\"unauthenticated\",\"code\":\"unauthenticated\"}",
+      "code": "unauthenticated",
+      "outcome": "refused",
+      "frontCode": "unauthenticated"
+    },
+    {
+      "name": "403",
+      "request": "call",
+      "status": 403,
+      "contentType": "application/json",
+      "body": "{\"error\":\"origin refused\",\"code\":\"origin_refused\"}",
+      "code": "forbidden",
+      "outcome": "not-started",
+      "frontCode": "origin_refused"
+    },
+    {
+      "name": "404 as plain text",
+      "request": "call",
+      "status": 404,
+      "contentType": "text/plain",
+      "body": "not found",
+      "code": "refused-by-front",
+      "outcome": "not-started"
+    },
+    {
+      "name": "404 with another code",
+      "request": "call",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "{\"error\":\"x\",\"code\":\"no_route\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started",
+      "frontCode": "no_route"
+    },
+    {
+      "name": "404 with the session code as plain text",
+      "request": "call",
+      "status": 404,
+      "contentType": "text/plain",
+      "body": "{\"error\":\"no such session\",\"code\":\"transport_session_unknown\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started"
+    },
+    {
+      "name": "404 with the session code in another case",
+      "request": "call",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "{\"error\":\"no such session\",\"code\":\"Transport_Session_Unknown\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started"
+    },
+    {
+      "name": "400",
+      "request": "call",
+      "status": 400,
+      "contentType": "application/json",
+      "body": "{\"error\":\"x\",\"code\":\"transport_session_required\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started",
+      "frontCode": "transport_session_required"
+    },
+    {
+      "name": "406",
+      "request": "call",
+      "status": 406,
+      "contentType": "application/json",
+      "body": "{\"error\":\"accept\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started"
+    },
+    {
+      "name": "413",
+      "request": "call",
+      "status": 413,
+      "contentType": "application/json",
+      "body": "{\"error\":\"too large\",\"code\":\"message_too_large\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started",
+      "frontCode": "message_too_large"
+    },
+    {
+      "name": "429",
+      "request": "call",
+      "status": 429,
+      "contentType": "application/json",
+      "body": "{\"error\":\"x\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started"
+    },
+    {
+      "name": "503 sessions full",
+      "request": "call",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"sessions_full\"}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "sessions_full"
+    },
+    {
+      "name": "503 front full",
+      "request": "call",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"front_full\"}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "front_full"
+    },
+    {
+      "name": "503 with no code",
+      "request": "call",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"unavailable\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "503 with another code",
+      "request": "call",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"x\",\"code\":\"maintenance\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "500",
+      "request": "call",
+      "status": 500,
+      "body": "",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "502 as html",
+      "request": "call",
+      "status": 502,
+      "contentType": "text/html",
+      "body": "<html>bad gateway</html>",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "302 to the same origin",
+      "request": "call",
+      "status": 302,
+      "headers": {
+        "location": "/mcp/other"
+      },
+      "body": "",
+      "code": "redirected",
+      "outcome": "not-started"
+    },
+    {
+      "name": "307 to another origin",
+      "request": "call",
+      "status": 307,
+      "headers": {
+        "location": "https://elsewhere.example/mcp"
+      },
+      "body": "",
+      "code": "redirected",
+      "outcome": "not-started"
+    },
+    {
+      "name": "204",
+      "request": "call",
+      "status": 204,
+      "body": "",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a JSON-RPC error",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{\"code\":-32602,\"message\":\"invalid params\"}}",
+      "code": "rpc-error",
+      "outcome": "not-started"
+    },
+    {
+      "name": "a JSON-RPC error with no message",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{\"code\":-32602}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a JSON-RPC error with a code not an integer",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{\"code\":1.5,\"message\":\"x\"}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "200 as html",
+      "request": "call",
+      "status": 200,
+      "contentType": "text/html",
+      "body": "<html></html>",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "200 with no content type",
+      "request": "call",
+      "status": 200,
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[]}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "not JSON",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "content after the value",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[]}} {}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a member named twice",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[],\"content\":[]}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a lone surrogate",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\\ud800\"}]}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "another id",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{\"content\":[]}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "the id as text",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"result\":{\"content\":[]}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "both result and error",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{},\"error\":{\"code\":1,\"message\":\"x\"}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "neither result nor error",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a member more",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[]},\"note\":1}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a result that is a list",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[]}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "another JSON-RPC version",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"1.0\",\"id\":{id},\"result\":{\"content\":[]}}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "bytes that are not UTF-8",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "code": "malformed-answer",
+      "outcome": "unknown",
+      "bodyParts": [
+        "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"",
+        {
+          "base64": "/w"
+        },
+        "\"}]}}"
+      ]
+    },
+    {
+      "name": "a two-byte UTF-8 character inside a string",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "bodyParts": [
+        "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"",
+        {
+          "base64": "w6k"
+        },
+        "\"}]}}"
+      ],
+      "code": null
+    },
+    {
+      "name": "a byte order mark",
+      "request": "call",
+      "status": 200,
+      "contentType": "application/json",
+      "code": "malformed-answer",
+      "outcome": "unknown",
+      "bodyParts": [
+        {
+          "base64": "77u/"
+        },
+        "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[]}}"
+      ]
+    },
+    {
+      "name": "the listing as served",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": null
+    },
+    {
+      "name": "an experimental member false",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\",\"experimental\":false}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": null
+    },
+    {
+      "name": "no descriptor digest in the listing",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": null
+    },
+    {
+      "name": "an experimental tool listed as such",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "tools": [
+        "sibling"
+      ],
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.sibling\",\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"experimental\":true,\"descriptorDigest\":\"sha256:d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": null
+    },
+    {
+      "name": "an experimental tool listed with no experimental member",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "tools": [
+        "sibling"
+      ],
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.sibling\",\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "taxonomy-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "a cursor",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}],\"nextCursor\":\"2\"}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "a cursor that is null",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}],\"nextCursor\":null}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "tools not a list",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":{}}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "no tools member",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "a name listed twice",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "an entry not an object",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},\"tickets.query\"]}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "an entry with no name",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"inputSchema\":{}}]}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "the tool unlisted",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "tool-unlisted",
+      "outcome": "not-started"
+    },
+    {
+      "name": "the tool under its bare name",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "tool-unlisted",
+      "outcome": "not-started"
+    },
+    {
+      "name": "no _meta",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "snapshot-unnamed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "_meta not an object",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"_meta\":\"x\"}]}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "no snapshot digest",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "snapshot-unnamed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another snapshot digest",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "snapshot-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "no statement digest",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "statement-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another statement digest",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"sha256:c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "statement-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another operation",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"discover\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "taxonomy-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another effect",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"act\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "taxonomy-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "a check kind the approval has none of",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\",\"checkKind\":\"rehearse\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "taxonomy-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "experimental where the approval is not",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\",\"experimental\":true}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "taxonomy-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "experimental as text",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\",\"experimental\":\"true\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "list-malformed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another descriptor digest",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"tickets.query\",\"inputSchema\":{\"type\":\"object\"},\"_meta\":{\"operation\":\"read\",\"effect\":\"read-external\",\"descriptorDigest\":\"sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"io.judgment-pack/descriptorSnapshot\":\"{snapshot}\",\"io.judgment-pack/descriptorStatement\":\"{statement}\"}},{\"name\":\"engine.seal\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+      "code": "snapshot-changed",
+      "outcome": "not-started"
+    },
+    {
+      "name": "401 on a listing",
+      "request": "list",
+      "status": 401,
+      "contentType": "application/json",
+      "body": "{\"error\":\"unauthenticated\",\"code\":\"unauthenticated\"}",
+      "code": "unauthenticated",
+      "outcome": "not-started",
+      "frontCode": "unauthenticated"
+    },
+    {
+      "name": "a JSON-RPC error on a listing",
+      "request": "list",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{\"code\":-32601,\"message\":\"no\"}}",
+      "code": "rpc-error",
+      "outcome": "not-started"
+    },
+    {
+      "name": "a redirect on a listing",
+      "request": "list",
+      "status": 301,
+      "headers": {
+        "location": "/mcp"
+      },
+      "body": "",
+      "code": "redirected",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another protocol version",
+      "request": "initialize",
+      "status": 200,
+      "contentType": "application/json",
+      "headers": {
+        "mcp-session-id": "session-0001"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"{authority}\",\"version\":\"1\"}}}",
+      "code": "protocol-mismatch",
+      "outcome": "not-started"
+    },
+    {
+      "name": "no tools capability",
+      "request": "initialize",
+      "status": 200,
+      "contentType": "application/json",
+      "headers": {
+        "mcp-session-id": "session-0001"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"serverInfo\":{\"name\":\"{authority}\",\"version\":\"1\"}}}",
+      "code": "protocol-mismatch",
+      "outcome": "not-started"
+    },
+    {
+      "name": "another server name",
+      "request": "initialize",
+      "status": 200,
+      "contentType": "application/json",
+      "headers": {
+        "mcp-session-id": "session-0001"
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"gateway:other\",\"version\":\"1\"}}}",
+      "code": "protocol-mismatch",
+      "outcome": "not-started"
+    },
+    {
+      "name": "no session id",
+      "request": "initialize",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"{authority}\",\"version\":\"1\"}}}",
+      "code": "protocol-mismatch",
+      "outcome": "not-started"
+    },
+    {
+      "name": "401 on initialize",
+      "request": "initialize",
+      "status": 401,
+      "contentType": "application/json",
+      "body": "{\"error\":\"unauthenticated\",\"code\":\"unauthenticated\"}",
+      "code": "unauthenticated",
+      "outcome": "not-started",
+      "frontCode": "unauthenticated"
+    },
+    {
+      "name": "503 sessions full on initialize",
+      "request": "initialize",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"sessions_full\"}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "sessions_full"
+    },
+    {
+      "name": "503 admission closed on initialize",
+      "request": "initialize",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"closed\",\"code\":\"admission_closed\"}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "admission_closed"
+    },
+    {
+      "name": "the session code on initialize, which names no session",
+      "request": "initialize",
+      "status": 404,
+      "contentType": "application/json",
+      "body": "{\"error\":\"no such session\",\"code\":\"transport_session_unknown\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started",
+      "frontCode": "transport_session_unknown"
+    },
+    {
+      "name": "a redirect on initialize",
+      "request": "initialize",
+      "status": 308,
+      "headers": {
+        "location": "https://elsewhere.example/mcp"
+      },
+      "body": "",
+      "code": "redirected",
+      "outcome": "not-started"
+    }
+  ]
+}
