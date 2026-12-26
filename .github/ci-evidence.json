@@ -166,6 +166,7 @@
           "BODY_PARSER_PROBE_ROOT",
           "UNDICI_PROBE_ROOT",
           "NODE_USE_ENV_PROXY",
+          "NODE_TLS_REJECT_UNAUTHORIZED",
           "GORACE",
           "GODEBUG",
           "CGO_ENABLED",

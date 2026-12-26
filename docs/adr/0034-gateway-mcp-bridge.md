@@ -160,8 +160,12 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   before the call leaves the host and withholds a receipt of another scope (ADR-0029).
 - **On `401`.** The helper refuses the request (`unauthenticated`). It does not retry, does not
   read the challenge's metadata address, fetches no document and starts no authorization flow. The
-  next request asks the callback again, so a host that refreshed its token is served on its next
-  call. On `initialize` or a listing the outcome is `not-started`. On a `tools/call` it is
+  next request asks the callback again, so a token refreshed after a call's `401` is used on the
+  next request. A `401` on a listing is different: the package reads an observation that fails as
+  one that changed ("The pin", above) and refuses the source for the rest of the run, as it does
+  for every other refusal of a listing (a full front, a timeout, a dropped connection). Within a
+  run, "try again" holds for a call's own request only. On `initialize` or a listing the outcome
+  is `not-started`. On a `tools/call` it is
   `refused`: the front may have forwarded the call, and the `401` may be the signer refusing the
   bearer. A delegated call's `401` arrives as a tool error from the signer, and is refused as one
   (`gateway-refused`), never as a refused bearer.
@@ -196,7 +200,10 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   whose TLS configuration skips verification (`transport-refused`). In Go the host gives a
   `*http.Transport` or nothing. Any other round tripper is refused with the same code, since the
   helper cannot read what it does with certificates. The TypeScript helper takes no transport
-  setting from the host.
+  setting from the host, and refuses to be made (`transport-refused`) in a process that tells Node
+  to accept any certificate, `NODE_TLS_REJECT_UNAUTHORIZED` set to `0` (found in the v0.20.0
+  release review). Not established: the variable set after the helper is made, which Node reads at
+  each connection.
 
 ### 4. The descriptor snapshot pin
 

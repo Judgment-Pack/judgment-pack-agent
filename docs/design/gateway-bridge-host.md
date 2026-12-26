@@ -198,8 +198,10 @@ func (run RunCredentials) Credentials(ctx context.Context, request gatewaybridge
 - **Answer under the request's signal.** The callback gets the request's signal (Go: its
   context). A callback that throws, answers after the signal ends or answers another shape refuses
   the request (`credentials-unavailable`), and nothing is sent.
-- **The bearer.** Not empty, at most 8 KiB, visible ASCII only. The next request asks again, so a
-  token refreshed after a `401` is used on the next call.
+- **The bearer.** Not empty, at most 8 KiB, visible ASCII only. The next request asks again. A
+  token refreshed after a call's `401` is used on the next request. A `401` on a listing ends the
+  source for the run ("Refusals", below), so keep the token current before each request rather
+  than refreshing after a refusal.
 - **The delegation.** In a delegated run every call needs one (`delegation-missing`). In a run with
   no delegation a delegation is refused (`delegation-unexpected`). Listings, `initialize` and the
   end of the session carry the bearer only. The authorization value is at most 256 bytes, the proof
@@ -244,7 +246,10 @@ needs a new approval, a new helper and a new run.
 **TypeScript.** The helper uses the platform's own `fetch` and takes no transport setting from the
 host. It refuses to be made (`transport-refused`) in a process where Node sends `fetch` through a
 proxy from the environment: `NODE_USE_ENV_PROXY` set to a value other than empty, `0` or `false`,
-or `--use-env-proxy` on the command line or in `NODE_OPTIONS`. Run the host without them.
+or `--use-env-proxy` on the command line or in `NODE_OPTIONS`. Run the host without them. It
+refuses the same way in a process that tells Node to accept any certificate,
+`NODE_TLS_REJECT_UNAUTHORIZED` set to `0`: the bearer would go to whatever answers for the
+endpoint. Give Node the gateway's certificate authority (`NODE_EXTRA_CA_CERTS`) instead.
 
 **Go.** Leave `Options.Transport` nil for the helper's own transport: Go's default settings, with no
 proxy from the environment. Or give an `*http.Transport`; the helper copies it when it is made, so a
@@ -264,7 +269,8 @@ Every refusal is a `GatewayBridgeRefusal` in TypeScript and a `*gatewaybridge.Re
 fixed `code` and an outcome. In both languages it is a tool failure of class `tool-failed`, so the
 harness records it as the call's failure.
 
-- `not-started`: the call did not reach the gateway's tool. The run may try again.
+- `not-started`: the request did not reach the gateway's tool. A call refused so may be sent
+  again. A listing refused so ends the source for the run (below the table).
 - `refused`: the front or the signer refused it.
 - `unknown`: it may have run. Find out from the gateway's records before sending it again.
 
@@ -301,15 +307,26 @@ delegation.
 | `connection-failed` | the connection failed or dropped | unknown | Find out before any retry. |
 | `answer-too-large` | an answer past its bound | unknown | Find out before any retry; check the endpoint. |
 | `malformed-answer` | an answer that is not one JSON-RPC response to the request | unknown | Find out before any retry; check that the endpoint is the front. |
-| `snapshot-changed` | the listing names another snapshot than the pin | not-started | The source is refused for the run. Take a new approval. |
+| `snapshot-changed` | the listing names another snapshot than the pin, or a listed tool's descriptor digest differs from it | not-started | The source is refused for the run. Take a new approval. |
 | `statement-changed` | the listing names another statement than the pin | not-started | The source is refused for the run. Take a new approval. |
 | `tool-unlisted` | an authorized tool is not listed | not-started | The source is refused for the run. Check the gateway's declaration. |
-| `taxonomy-changed` | a listed tool's taxonomy or descriptor digest differs from the pin | not-started | The source is refused for the run. Take a new approval. |
+| `taxonomy-changed` | a listed tool's taxonomy differs from the pin | not-started | The source is refused for the run. Take a new approval. |
 | `snapshot-unnamed` | the listing names no snapshot | not-started | The source is refused for the run. The gateway must pin a snapshot for the platform. |
 | `list-malformed` | the listing is not as the front sends one | not-started | The source is refused for the run. Check the endpoint. |
 
-The last six are the observation's. The harness then refuses every tool of the source for the rest
-of the run, before any call.
+The last six are the observation's alone. The harness then refuses every tool of the source for the
+rest of the run, before any call.
+
+**Any refusal at an observation ends the source for the run**, not only those six. The harness
+asks the helper for the snapshot it observes before each call, the helper lists the front's tools,
+and the harness reads a listing that failed as a listing that changed. So a `401`, a `busy`
+front, a timeout or a dropped connection at that listing (`unauthenticated`, `busy`, `timeout`,
+`connection-failed`, `transport-session-expired` and the rest) refuses that call and every later
+call of the source in the run, with nothing sent for them. The host then sees the harness's
+violation, which says the tool list is no longer the approved one, and not the helper's code.
+"Try again" in the table holds for a call's own request. After a refused listing, try again in a
+new run with a new helper. An expired token usually shows at a listing first: answer a current
+token from the callback every time.
 
 A call runs under the source's call bound, 30 seconds by default. The front waits up to 45 seconds
 for the gateway, so a slow read can end `timeout` with an unknown outcome under the default. A host
@@ -329,6 +346,9 @@ that needs more raises the bound in its policy. An observation is bounded by the
   The Go helper ends it.
 - **A replaced `fetch` or another proxy (TypeScript).** A `fetch` replaced before the helper's module
   loads, or a proxy set by any means other than Node's environment switch, is not noticed.
+- **Certificate checks turned off later (TypeScript).** Node reads `NODE_TLS_REJECT_UNAUTHORIZED`
+  at each connection. The helper reads it when it is made, so a process that sets it to `0`
+  afterwards is not noticed.
 - **The front's listing is not signed.** An observation compares the listing with the pin; the
   signed proof is the receipt, which the harness verifies.
 - **Out of scope.** Tokens and DPoP proofs are the host's to obtain, refresh and make. The helper
