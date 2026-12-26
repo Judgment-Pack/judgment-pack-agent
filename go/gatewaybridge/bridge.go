@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the helper's version, the one its module releases at, in lockstep with the harness.
-const Version = "0.19.0"
+const Version = "0.20.0"
 
 // ClientName is the name the helper gives the front on initialize.
 const ClientName = "judgment-pack-gateway-bridge"
