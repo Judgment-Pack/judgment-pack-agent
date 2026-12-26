@@ -637,6 +637,25 @@ describe('the endpoint (test 9)', () => {
       expect([endpoint, refusal.code, refusal.outcome]).toEqual([endpoint, 'endpoint-refused', 'not-started'])
     }
   })
+  it('refuses at make, with nothing sent, a process set to accept any certificate', async () => {
+    const front = await start()
+    const earlier = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    try {
+      for (const [value, refusedHere] of [['0', true], ['1', false], ['', false], ['false', false], [undefined, false]] as const) {
+        if (value === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = value
+        const made = await make(front).then(() => undefined, (e: unknown) => e)
+        if (refusedHere) {
+          expect(made).toBeInstanceOf(GatewayBridgeRefusal)
+          expect([value, (made as GatewayBridgeRefusal).code, (made as GatewayBridgeRefusal).outcome]).toEqual([value, 'transport-refused', 'not-started'])
+        } else {
+          expect([value, made]).toEqual([value, undefined])
+        }
+      }
+    } finally {
+      if (earlier === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = earlier
+    }
+    expect(front.seen).toEqual([])
+  })
   it('refuses at make, with nothing sent, a process that sends fetch through a proxy from the environment', async () => {
     const front = await start()
     const earlier = { variable: process.env.NODE_USE_ENV_PROXY, options: process.env.NODE_OPTIONS }

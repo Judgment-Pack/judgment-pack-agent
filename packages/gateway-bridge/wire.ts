@@ -22,6 +22,16 @@ export function envProxySet(): boolean {
   return [...process.execArgv, ...options.split(/\s+/)].some(arg => PROXY_FLAG.test(arg.replace(/^["']+/, '')))
 }
 
+/**
+ * Whether the process tells Node to accept any certificate (`NODE_TLS_REJECT_UNAUTHORIZED` set to
+ * `0`, the one value Node reads so). The platform's `fetch` would then send the bearer to whatever
+ * answers for the endpoint. Node reads the variable at each connection, so one set after the
+ * helper is made is not seen here.
+ */
+export function tlsChecksOff(): boolean {
+  return process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0'
+}
+
 export const PROTOCOL_VERSION = '2025-06-18'
 /** The front's bound on one message (`mcpMaxMessageBytes`). */
 export const MESSAGE_BYTES = 1 << 20
