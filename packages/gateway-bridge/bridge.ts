@@ -6,7 +6,7 @@ import type { ToolTaxonomy } from '@judgment-pack/harness/toolTaxonomy'
 import { credentialHeaders, type CredentialRequest, type GatewayCredentialsCallback } from './credentials.js'
 import { readEndpoint, type Endpoint } from './endpoint.js'
 import { GatewayBridgeRefusal, refusal, type GatewayBridgeOutcome } from './refusal.js'
-import { ERROR_BYTES, MESSAGE_BYTES, PROTOCOL_VERSION, Unanswered, envProxySet, exchange, frontCode, object, strictJSON, type Answer } from './wire.js'
+import { ERROR_BYTES, MESSAGE_BYTES, PROTOCOL_VERSION, Unanswered, envProxySet, exchange, frontCode, object, strictJSON, tlsChecksOff, type Answer } from './wire.js'
 
 /** The helper's version, the one its package releases at, in lockstep with the harness. */
 export const GATEWAY_BRIDGE_VERSION = '0.20.0'
@@ -390,6 +390,9 @@ export async function createGatewayBridge(options: GatewayBridgeOptions): Promis
   if (!object(options)) throw refusal('transport-refused', 'not-started')
   // The platform's fetch set to take a proxy from the environment would carry every request there (ADR-0034 §3).
   if (envProxySet()) throw refusal('transport-refused', 'not-started')
+  // A process set to accept any certificate would send the bearer to an unverified peer (ADR-0034 §3), the
+  // weakening Go refuses in a transport.
+  if (tlsChecksOff()) throw refusal('transport-refused', 'not-started')
   const endpoint = readEndpoint(options.endpoint)
   const pin = await readPin(options.pin)
   if (typeof options.credentials !== 'function') throw refusal('credentials-unavailable', 'not-started')

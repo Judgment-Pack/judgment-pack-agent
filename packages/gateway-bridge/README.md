@@ -60,8 +60,10 @@ The helper uses the platform's own `fetch` and takes no proxy. It refuses to be 
 (`transport-refused`) in a process where Node is set to send `fetch` through a proxy from the
 environment: `NODE_USE_ENV_PROXY` set to a value other than empty, `0` or `false`, or
 `--use-env-proxy` on the command line or in `NODE_OPTIONS`. A proxy would see every request, and
-for a plain-http loopback endpoint the bearer in clear. What the helper cannot see is not
-covered: a `fetch` replaced before the helper's module loads, or a proxy set some other way.
+for a plain-http loopback endpoint the bearer in clear. It refuses the same way in a process
+that tells Node to accept any certificate (`NODE_TLS_REJECT_UNAUTHORIZED` set to `0`). What the
+helper cannot see is not covered: a `fetch` replaced before the helper's module loads, a proxy
+set some other way, or certificate checks turned off after the helper is made.
 
 ## Refusals
 
