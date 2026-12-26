@@ -9,7 +9,7 @@ import { GatewayBridgeRefusal, refusal, type GatewayBridgeOutcome } from './refu
 import { ERROR_BYTES, MESSAGE_BYTES, PROTOCOL_VERSION, Unanswered, envProxySet, exchange, frontCode, object, strictJSON, tlsChecksOff, type Answer } from './wire.js'
 
 /** The helper's version, the one its package releases at, in lockstep with the harness. */
-export const GATEWAY_BRIDGE_VERSION = '0.19.0'
+export const GATEWAY_BRIDGE_VERSION = '0.20.0'
 export const CLIENT_NAME = 'judgment-pack-gateway-bridge'
 
 /** A call's answer: four receipt envelopes' bound, the bound the package's verifier reads within, plus the JSON-RPC wrapper. */

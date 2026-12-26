@@ -58,7 +58,9 @@ rule.
    - sets the same version for the gateway bridge helper: `version` and the
      `@judgment-pack/harness` peer in `packages/gateway-bridge/package.json`, its entry of
      `package-lock.json`, `GATEWAY_BRIDGE_VERSION` in `packages/gateway-bridge/bridge.ts` and
-     `Version` in `go/gatewaybridge/bridge.go`. A test in each language holds the constant to the
+     `Version` in `go/gatewaybridge/bridge.go`, and the `clientInfo` version in the `initialize`
+     request of the shared vectors, `contract/testdata/gateway-bridge/requests.json`, which both
+     helpers are held to byte for byte. A test in each language holds the constant to the
      manifest and the lockfile, and the workflow refuses a tag when either package, or the peer, is
      at another version;
    - finalises `docs/releases/<tag>.md`: what the package is, what the release holds and what it

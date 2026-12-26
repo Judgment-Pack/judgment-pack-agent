@@ -47,7 +47,7 @@
         "mcp-protocol-version": "2025-06-18",
         "authorization": "Bearer {bearer}"
       },
-      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"judgment-pack-gateway-bridge\",\"version\":\"0.19.0\"}}}"
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"judgment-pack-gateway-bridge\",\"version\":\"0.20.0\"}}}"
     },
     {
       "name": "initialized",
