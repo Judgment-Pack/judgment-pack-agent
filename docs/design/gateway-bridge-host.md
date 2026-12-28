@@ -137,7 +137,9 @@ Rules for the host:
   both languages: the harness hands such a call no gateway context (`not-admitted`), and under a
   delegation bound to a scope identifier it refuses the source before the call.
 - **Close the helper when the run ends.** Closing ends the front session. Every later call and
-  observation is refused (`not-admitted`).
+  observation is refused (`not-admitted`). Closing while the session's `initialize` is in flight
+  waits for it, within the helper's observation bound, sends no `notifications/initialized` after
+  it, and ends the session the front opened.
 - **Name the source as the gateway serves it.** `id` and `trust` are the host's. Where the front
   serves a scope, declare it as the source's `gatewayScope`: the helper sends no scope, and the
   harness refuses a receipt of another scope.
@@ -340,9 +342,6 @@ that needs more raises the bound in its policy. An observation is bounded by the
 
 - **One helper for each run and principal** is a rule for the host. The helper does not enforce it.
   A helper shared between runs or principals shares one front session.
-- **Closing during the first `initialize` (TypeScript).** `close()` aborts an `initialize` still in
-  flight, but a session the front already made is not ended. It lasts until the front's idle limit.
-  The Go helper ends it.
 - **A replaced `fetch` or another proxy (TypeScript).** A `fetch` replaced before the helper's module
   loads, or a proxy set by any means other than Node's environment switch, is not noticed.
 - **Certificate checks turned off later (TypeScript).** Node reads `NODE_TLS_REJECT_UNAUTHORIZED`

@@ -243,14 +243,22 @@ class Bridge {
     return value.result
   }
 
-  /** `initialize` and its `notifications/initialized`, under the helper's own bound; one at a time, shared by every waiter. */
+  /**
+   * `initialize` and its `notifications/initialized`, under the helper's own bound; one at a time, shared by every waiter.
+   * None is begun once the helper is closed.
+   */
   private open(): Promise<string> {
+    if (this.closed) return Promise.reject(refusal('not-admitted', 'not-started'))
     this.opening ??= this.initialize().finally(() => { this.opening = undefined })
     return this.opening
   }
 
+  /**
+   * Under the helper's own bound only, never ended by `close`: `close` waits for it and ends the session the front
+   * opened (ADR-0034 §2). Once the helper is closed the notice is not sent, and the session is left for `close` to end.
+   */
   private async initialize(): Promise<string> {
-    const signal = this.bound()
+    const signal = AbortSignal.timeout(this.milliseconds)
     const message = this.message('initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: CLIENT_NAME, version: GATEWAY_BRIDGE_VERSION } })
     const { answer, id } = await this.post('initialize', undefined, message, signal, INITIALIZE_ANSWER_BYTES)
     const result = this.result('initialize', answer, id)
@@ -258,11 +266,18 @@ class Bridge {
     if (result.protocolVersion !== PROTOCOL_VERSION || !object(capabilities) || !object(capabilities.tools) || !object(server) || server.name !== this.pin.trust.authority) throw refusal('protocol-mismatch', 'not-started')
     const session = answer.session
     if (session === null || !SESSION_ID.test(session)) throw refusal('protocol-mismatch', 'not-started')
-    const note = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
-    const noted = (await this.post('initialized', session, note, signal, ERROR_BYTES)).answer
-    if (noted.status !== 202) this.result('initialized', noted, Number.NaN)
-    if (this.closed) throw refusal('not-admitted', 'not-started')
+    try {
+      if (!this.closed) {
+        const note = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
+        const noted = (await this.post('initialized', session, note, signal, ERROR_BYTES)).answer
+        if (noted.status !== 202) this.result('initialized', noted, Number.NaN)
+      }
+    } catch (error) {
+      if (!this.closed) throw error
+    }
+    // Kept even when the helper was closed meanwhile: `close` reads it after this initialize ends and ends it.
     this.session = session
+    if (this.closed) throw refusal('not-admitted', 'not-started')
     return session
   }
 
@@ -342,10 +357,12 @@ class Bridge {
     }
   }
 
+  /** Ends the observations in flight, waits for an initialize in flight, and ends the session the front opened. */
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
     this.closing.abort()
+    await this.opening?.catch(() => undefined)
     const session = this.session
     this.session = undefined
     if (session === undefined) return

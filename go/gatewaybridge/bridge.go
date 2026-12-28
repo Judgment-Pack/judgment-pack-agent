@@ -132,16 +132,13 @@ type Bridge struct {
 	transport   *http.Transport
 	client      *http.Client
 
-	closing context.Context
-	stop    context.CancelFunc
-
 	mu      sync.Mutex
 	session string
 	opening *opening
 	closed  bool
 	id      int64
-	// work is the initialize in flight and every observation and call admitted before Close;
-	// cancels are the observations', which Close ends.
+	// work is the initialize in flight and every observation and call admitted before Close, which
+	// Close waits for; cancels are the observations', which Close ends.
 	work      sync.WaitGroup
 	cancels   map[int64]context.CancelFunc
 	nextWork  int64
@@ -176,10 +173,9 @@ func New(options Options) (*Bridge, error) {
 	if timeout < time.Millisecond || timeout > ObservationTimeoutMax {
 		return nil, refusal(TransportRefused, NotStarted)
 	}
-	closing, stop := context.WithCancel(context.Background())
 	return &Bridge{
 		endpoint: target, credentials: options.Credentials, pin: pin, source: copySource(options.Source), timeout: timeout,
-		transport: transport, client: client(transport), closing: closing, stop: stop, cancels: map[int64]context.CancelFunc{},
+		transport: transport, client: client(transport), cancels: map[int64]context.CancelFunc{},
 	}, nil
 }
 
@@ -449,26 +445,33 @@ func (b *Bridge) open() (*opening, error) {
 	return b.opening, nil
 }
 
+// initialize runs under the helper's own bound only, never ended by Close: Close waits for it and
+// ends the session the front opened (ADR-0034 §2).
 func (b *Bridge) initialize(o *opening) {
 	defer b.work.Done()
-	ctx, cancel := context.WithTimeout(b.closing, b.timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), b.timeout)
 	session, err := b.handshake(ctx)
 	cancel()
 	b.mu.Lock()
 	b.opening = nil
-	if err == nil {
+	if session != "" && (err == nil || b.closed) {
 		// The session is kept even when Close began meanwhile: Close reads it after this goroutine
 		// ends and sends the DELETE for it. The waiters are refused.
 		b.session = session
-		if b.closed {
-			session, err = "", refusal(NotAdmitted, NotStarted)
-		}
+	}
+	if b.closed {
+		session, err = "", refusal(NotAdmitted, NotStarted)
+	} else if err != nil {
+		session = ""
 	}
 	o.session, o.err = session, err
 	b.mu.Unlock()
 	close(o.done)
 }
 
+// handshake is the initialize and its notice. Once the initialize's answer is read it returns the
+// session the front opened, with the error of what followed; once the helper is closed the notice
+// is not sent.
 func (b *Bridge) handshake(ctx context.Context) (string, error) {
 	params := `{"protocolVersion":` + runcontext.QuoteJSON(ProtocolVersion) + `,"capabilities":{},"clientInfo":{"name":` + runcontext.QuoteJSON(ClientName) + `,"version":` + runcontext.QuoteJSON(Version) + `}}`
 	if err := message("initialize", params); err != nil {
@@ -490,13 +493,19 @@ func (b *Bridge) handshake(ctx context.Context) (string, error) {
 	if !got.hasSession || !sessionID.MatchString(got.session) {
 		return "", refusal(ProtocolMismatch, NotStarted)
 	}
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return got.session, nil
+	}
 	noted, _, err := b.post(ctx, PurposeInitialized, got.session, "", "", ErrorBytes, nil)
 	if err != nil {
-		return "", err
+		return got.session, err
 	}
 	if noted.status != 202 {
 		if _, err := result(PurposeInitialized, noted, 0); err != nil {
-			return "", err
+			return got.session, err
 		}
 	}
 	return got.session, nil
@@ -768,8 +777,9 @@ func toolError(content *runcontext.Value) *Refusal {
 }
 
 // Close ends the transport session. Every later call and observation is refused not-admitted. It
-// ends the observations and the initialize in flight, waits for the calls in flight (each under its
-// own context), sends the DELETE with credentials asked for it, and closes the helper's idle
+// ends the observations in flight, waits for the initialize in flight (within the observation
+// timeout, so the session the front opens is ended too) and the calls in flight (each under its own
+// context), sends the DELETE with credentials asked for it, and closes the helper's idle
 // connections, so no goroutine of the helper outlives it. Its failures are not kept or shown: the
 // session ends at the front's idle bound otherwise.
 func (b *Bridge) Close() error {
@@ -780,7 +790,6 @@ func (b *Bridge) Close() error {
 func (b *Bridge) close() {
 	b.mu.Lock()
 	b.closed = true
-	b.stop()
 	for _, cancel := range b.cancels {
 		cancel()
 	}

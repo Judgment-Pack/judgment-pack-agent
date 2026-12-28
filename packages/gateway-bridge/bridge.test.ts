@@ -538,6 +538,47 @@ describe('failures (test 7)', () => {
     expect(front.seen.length).toBe(count)
   })
 
+  it('ends the session the front opened when close runs during its initialize, and sends no notice after close', async () => {
+    // Close runs while the front holds the initialize, or the notice after it; the front then answers as it would.
+    for (const held of ['initialize', 'initialized'] as const) {
+      const front = await start()
+      let arrived!: () => void, release!: () => void
+      const there = new Promise<void>(resolve => { arrived = resolve })
+      const answered = new Promise<void>(resolve => { release = resolve })
+      front.on(held, async (seen, response, self) => { arrived(); await answered; self.profile(held, seen, response) })
+      const { bridge, asked } = await make(front)
+      const observing = bridge.currentDescriptorSnapshot().then(() => undefined, (error: unknown) => error)
+      await there
+      const closing = bridge.close()
+      release()
+      await closing
+      expect(await observing).toBeInstanceOf(GatewayBridgeRefusal)
+      const want = held === 'initialize' ? ['initialize', 'DELETE'] : ['initialize', 'notifications/initialized', 'DELETE']
+      expect([held, front.methods()]).toEqual([held, want])
+      expect([held, front.seen.at(-1)!.headers['mcp-session-id']]).toEqual([held, 'session-0001'])
+      expect([held, [...front.sessions]]).toEqual([held, []])
+      expect([held, asked.map(r => r.purpose)]).toEqual([held, want.map(m => m === 'DELETE' ? 'end' : m === 'initialize' ? 'initialize' : 'initialized')])
+      await front.close()
+    }
+  })
+
+  it('opens no session after close for a call that meets the unknown-session answer', async () => {
+    const front = await start()
+    const { bridge } = await make(front)
+    await bridge.currentDescriptorSnapshot()
+    let arrived!: () => void, release!: () => void
+    const there = new Promise<void>(resolve => { arrived = resolve })
+    const answered = new Promise<void>(resolve => { release = resolve })
+    front.on('call', async (_seen, response) => { arrived(); await answered; answer(response, 404, { error: 'no such session', code: 'transport_session_unknown' }) })
+    const calling = execute(bridge, 'query')({ id: 7 }, admitted().signal).then(() => undefined, (error: unknown) => error)
+    await there
+    await bridge.close()
+    release()
+    const refusal = await calling as GatewayBridgeRefusal
+    expect([refusal.code, refusal.outcome]).toEqual(['not-admitted', 'not-started'])
+    expect(front.methods()).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'DELETE'])
+  })
+
   it('refuses a connection that fails, unknown', async () => {
     const front = await start()
     const { bridge } = await make(front)
