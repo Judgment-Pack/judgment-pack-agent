@@ -31,9 +31,10 @@ export interface HostHooks {
  beforeModel?:(request:Readonly<HookModelRequest>,signal:AbortSignal)=>Awaitable<Answer<{body:string}>>
  /** After a model call, with its answer whole: observe or refuse it. A hook never changes what the model wrote. */
  afterModel?:(answer:Readonly<HookModelAnswer>,signal:AbortSignal)=>Awaitable<Answer<never>>
- /** Before a tool call, with the call as the model proposed it (after the output guard): change its arguments, or refuse it. */
+ /** Before a call of a host tool, with the call as the model proposed it (after the output guard): change its arguments, or
+  * refuse it. The package's own tools, delegate_tasks among them, pass no tool hook (ADR-0033, #470). */
  beforeTool?:(call:Readonly<HookToolCall>,signal:AbortSignal)=>Awaitable<Answer<{args:Record<string,unknown>}>>
- /** After a tool call, with its result (a receipt already verified): replace the result, or refuse it. */
+ /** After a call of a host tool, with its result (a receipt already verified): replace the result, or refuse it. */
  afterTool?:(result:Readonly<HookToolResult>,signal:AbortSignal)=>Awaitable<Answer<{result:McpToolResult}>>
  /** At an approval asked for and answered: observe or refuse. A hook never grants. */
  approval?:(approval:Readonly<HookApproval>,signal:AbortSignal)=>Awaitable<Answer<never>>

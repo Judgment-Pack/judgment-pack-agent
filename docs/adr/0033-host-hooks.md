@@ -84,6 +84,33 @@ physical call), not model listings and not the agent capability's own requests: 
 refuses a run that sets a model hook (configuration, nothing sent) rather than run it unhooked. Tool hooks see the
 host's declared tools, not the package's own tools.
 
+*2026-12-28 (#470).* The delegation coordinator adds its own tools to the host's before the run's
+context opens: `delegate_tasks`, and `delegate_plan_steps` in a task-steps run. Until v0.20.0 both
+languages hooked them as the host's, so a before-tool hook that changed every call's arguments
+broke a delegation. They now carry the package's mark (Go `runcontext.PackageTool`, with a mark only
+the package's internal code holds; TypeScript the tool's identity, kept in a module no export
+reaches, and carried to the copies the package makes), and neither tool hook is called for them.
+The package's other tools (the edit tools, `remember`, the context readers, `load_tool`,
+`load_skill`, `unload_skill`, `request_review`, `update_plan`, `complete_plan_step` and
+`request_budget_increase`) were never hooked. A host's tool is hooked as before: what a hook
+receives, the order and the refusals are unchanged, and it is held by the tool, not its name. A
+host cannot declare a tool under a name the package reserves ("Context tool names are reserved by
+Desk."), nor `delegate_tasks` where the coordinator offers it ("Delegation profiles and tool names
+must be unique."); a host tool named `delegate_tasks` in a run without the coordinator is the host's, and
+hooked.
+
+So a host cannot police delegation through tool hooks. What it has: whether delegation is offered
+at all (`withDelegation`, `delegate.With`, and in Go a run's `Children`); the profiles it gives the
+coordinator, which bound each child's tools, budget and time limit; under a delegation (ADR-0029),
+`delegate_tasks` admitted against the delegation that stands and each child's link issued or
+refused by the host's child port, a refusal recorded as `delegation refused`; and each child's own
+calls of host tools, which run under the parent's hooks. The after-model hook sees the answer that
+holds a `delegate_tasks` call and may refuse it, but only whole, which ends the run. Not
+established: that the agent capability's handoff (Go's `delegate_tasks` there is never executed
+through the boundary) and `delegate_plan_steps` are exercised by a test in both languages; the
+marked `delegate_tasks` is, in both, and the Go boundary is tested for a registered
+`delegate_plan_steps`.
+
 ## Resume
 - **A replaced result is recorded beside the original.** Under a run store the durable writer runs
   the after-tool hook once the call's receipt has verified, outside its lock. The row's `result`

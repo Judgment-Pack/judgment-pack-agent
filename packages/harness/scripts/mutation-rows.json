@@ -18973,6 +18973,18 @@
    "status": "caught",
    "origin": "agent#377",
    "note": "declarationProblem. Without it a changed descriptor is never observed and a read names the approved digest as current. Caught at toolDescriptor.test.ts > refuses a descriptor with no observer."
+  },
+  {
+   "name": "#470 delegate_tasks is not the package's own tool",
+   "file": "delegation.ts",
+   "find": "packageTool({...delegationTool(profiles),execute:(args,toolSignal)=>executeDelegation(readDelegationRequest(args),toolSignal)})",
+   "replace": "({...delegationTool(profiles),execute:(args,toolSignal)=>executeDelegation(readDelegationRequest(args),toolSignal)})",
+   "tests": [
+    "delegationResults.test.ts"
+   ],
+   "status": "caught",
+   "origin": "agent#470",
+   "note": "Without the mark the host's before-tool hook rewrites delegate_tasks' arguments and no child runs. Caught at delegationResults.test.ts > the host's tool hooks > pass the package's delegate_tasks and hold the host's tool. Go twin (by hand): runcontext.PackageTool removed from delegateTool in adapter/delegate/batch.go; caught at ^TestToolHooksHoldTheHostsToolsAndNotThePackagesDelegation$."
   }
  ]
 }

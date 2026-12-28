@@ -2179,8 +2179,9 @@ func ContextualSessionWithEnrollment(ctx context.Context, session Session, enrol
 			kept = &KeptRead{Runtime: false}
 		}
 		actualExecute := declared.Execute
-		// ADR-0033: the host's hooks hold each call of a tool the host declared; the package's own tools pass none.
-		hooked := hostDeclared[declared.Name] && held.hooks() != nil
+		// ADR-0033: the host's hooks hold each call of a tool the host declared; the package's own tools pass none, the
+		// delegation tools the coordinator adds to the host's among them (#470).
+		hooked := hostDeclared[declared.Name] && !packageOwned(declared) && held.hooks() != nil
 		inner := func(ctx context.Context, args json.RawMessage) (ToolResult, error) {
 			if !hooked || held.hooks().AfterTool == nil {
 				return held.ExecuteDurableHost(ctx, declared, args, actualExecute)

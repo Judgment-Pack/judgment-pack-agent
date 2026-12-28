@@ -1,5 +1,6 @@
 import {copyHistoryEnvelope} from '../history/view'
 import {runHook,hookDigest,hookRefusalDetail,changedStrings,keepReplacement,HOOK_ANSWER_UNREADABLE,HOOK_RECORDED_WRITE_REFUSAL,type AfterToolHold} from '../hooks'
+import {packageOwned} from './packageTools'
 import {repeatPolicy} from '../repeatTools'
 import {repeatReminder} from '../prompt'
 import {TurnRouteOwner,routingPolicyFromMembers,enforceRouteClassifierCeiling} from '../storage/turnRouteOwner'
@@ -1202,9 +1203,10 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  context.execution.planLeftOut=context.leftOut.has('plan')
  context.execution.budgetLeftOut=context.leftOut.has('budget')
  context.review.leftOut=context.leftOut.has('review')
- // ADR-0033: the host's hooks before and after each call of a tool the host declared; the package's own tools pass none.
+ // ADR-0033: the host's hooks before and after each call of a tool the host declared; the package's own tools pass none,
+ // the delegation tools the coordinator adds to the host's among them (#470), held by the tool, not its name.
  // The hooks are read once, here, and copied: a host that changes its own object afterwards does not change the session's.
- const hooks=session.hooks?Object.freeze({...session.hooks}):undefined,hookedTools=new Set(hooks?.beforeTool||hooks?.afterTool?session.hostTools.map(t=>t.name):[])
+ const hooks=session.hooks?Object.freeze({...session.hooks}):undefined,hookedTools=new Set<HostTool>(hooks?.beforeTool||hooks?.afterTool?session.hostTools.filter(t=>!packageOwned(t)):[])
  // hook_applied names a call id by the guardrail's rule (ADR-0031): 1 to 256 UTF-16 code units, as Go's does, so the two records of one call join.
  const hookCallId=(callId?:string)=>callId===undefined||callId===''||callId.length>256?{}:{callId}
  const beforeToolHook=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{
@@ -1226,7 +1228,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
  // given that stored replacement, its hook not run again and no second hook_applied made. With no writer it runs here.
  const hostedExecute=async(tool:HostTool,args:Record<string,unknown>,signal:AbortSignal,callId?:string,admission?:ReceiptAdmission)=>{
   const afterTool=hooks?.afterTool
-  if(!afterTool||!hookedTools.has(tool.name))return executeHost(tool,args,signal,callId,admission)
+  if(!afterTool||!hookedTools.has(tool))return executeHost(tool,args,signal,callId,admission)
   const hold:AfterToolHold={ran:false,replayed:false,run:async result=>{
    hold.ran=true
    let body:import('../engine').McpToolResult
@@ -1249,7 +1251,7 @@ export async function contextualSession<T extends EngineSession>(session:T,engin
   const receipt=(result as {receipt?:unknown}).receipt
   return (!admission&&receipt!==undefined?{...structuredClone(shown),receipt}:structuredClone(shown)) as import('../engine').McpToolResult
  }
- const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,(detail,callId)=>context.refuse(REMEMBER,detail,'memory refused',undefined,callId),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args,callId);if(holdsInfinity(args))throw new DurableRequestUnrecordable();if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));if(hookedTools.has(tool.name))args=await beforeToolHook(tool,args,signal,callId);await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>hostedExecute(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
+ const hostTools=[...session.hostTools,...(session.context?.objective||session.childDefinition||session.context?.phase==='plan'||session.context?.artifactProposals===false||context.leftOut.has('edits')?[]:context.drafts.tools()),...(session.context?.objective||session.childDefinition||context.leftOut.has('remember')?[]:[rememberTool(()=>context.execution.state,context.policy,(detail,callId)=>context.refuse(REMEMBER,detail,'memory refused',undefined,callId),event=>context.memoryNotice(event),patch=>context.execution.mutate(patch))]),...context.ledger.tools(),...(context.catalogue?[context.sources!.loadTool()]:[]),...(context.skills?.offered?[context.skills.loadTool(),context.skills.unloadTool()]:[]),...(context.review.offered&&!context.leftOut.has('review')?[context.reviewTool()]:[]),...(session.allowConversation?[...(context.leftOut.has('plan')?[]:[context.execution.tool(),context.execution.completionTool()]),...(context.leftOut.has('budget')?[]:[context.execution.budgetTool()])]:[])].map(tool=>copyTaskDelegationTool(tool,{...tool,annotations:taxonomyAnnotations(tool.taxonomy!.effect),execute:async(args:Record<string,unknown>,signal:AbortSignal,callId?:string)=>{context.admit(tool.name,'host',args,callId);if(holdsInfinity(args))throw new DurableRequestUnrecordable();if(!isEdit(tool.name))args=context.output.value(args,outputWhere(tool.name));if(hookedTools.has(tool))args=await beforeToolHook(tool,args,signal,callId);await session.context?.authorize?.(signal);await stands(tool,signal,callId);const run=(given:Record<string,unknown>,bounded:AbortSignal)=>{const admission=receiptAdmission(bounded);return context.execution.wrapRead(tool.name,a=>hostedExecute(tool,a,bounded,callId,admission),tool.contextPolicy,tool.effect==='read'||!tool.effect&&tool.delegation==='read',own.has(tool.name)?{runtime:false}:undefined,admission)(given)};return context.sources?context.sources.call(tool,args,signal,run,callId):run(args,signal)}}))
  const routePolicy=routingPolicyFromMembers(context.resolvedPolicy)
  if(routePolicy&&!session.childDefinition&&!session.context?.objective)context.turnRoute=new TurnRouteOwner(context,session,routePolicy,hostTools)
  // ADR-0008: the act call the person approved runs through the host's own execute, as every call of it would.
