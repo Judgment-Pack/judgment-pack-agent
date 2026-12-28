@@ -18,8 +18,11 @@ This page shows a host using the helper. The code on it is compiled: the TypeScr
 **TypeScript.** Each release carries two archives at one version:
 `judgment-pack-harness-<version>.tgz` and `judgment-pack-gateway-bridge-<version>.tgz`, with their
 checksums and one build-provenance attestation over both ([releasing.md](../releasing.md)). Nothing
-is published to a package registry. Install both archives into the host's project. The helper has
-one peer, the harness at exactly its own version, and no other dependency.
+is published to a package registry. Before installing, check each archive and `checksums.txt`
+against the attestation, and each archive against `checksums.txt`, as
+[Verifying a release by hand](../releasing.md#verifying-a-release-by-hand) shows. Then install both
+archives into the host's project. The helper has one peer, the harness at exactly its own version,
+and no other dependency.
 
 Install the harness once. The helper reads each call's receipt session from the copy of the harness
 it resolves. A second copy, such as one nested under the helper, holds no session, so every call is
