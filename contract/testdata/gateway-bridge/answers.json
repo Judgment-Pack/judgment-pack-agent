@@ -1,5 +1,5 @@
 {
-  "description": "Each answer of a front to one request of the gateway bridge helper, and the refusal code and outcome the helper gives (ADR-0034 §4 and §6). code null: the helper takes the answer. For a call, the observation before it is answered as served; for a listing, initialize is. A body is text with placeholders, or bodyParts: text with placeholders and raw bytes as base64, joined in order. Every value is synthetic.",
+  "description": "Each answer of a front to one request of the gateway bridge helper, and the refusal code and outcome the helper gives (ADR-0034 §4 and §6). code null: the helper takes the answer. For a call, the observation before it is answered as served; for a listing, initialize is. A body is text with placeholders, or bodyParts: text with placeholders and raw bytes as base64, joined in order. Every value is synthetic. sent: how many times the request is sent, 1 where absent; an observation lists once more after a passing failure (a 401, 429 or 503, on initialize or the listing), and the second answer is the one the refusal names.",
   "source": {
     "adr": "docs/adr/0034-gateway-mcp-bridge.md",
     "gateway": [
@@ -876,7 +876,8 @@
       "body": "{\"error\":\"unauthenticated\",\"code\":\"unauthenticated\"}",
       "code": "unauthenticated",
       "outcome": "not-started",
-      "frontCode": "unauthenticated"
+      "frontCode": "unauthenticated",
+      "sent": 2
     },
     {
       "name": "a JSON-RPC error on a listing",
@@ -897,6 +898,79 @@
       "body": "",
       "code": "redirected",
       "outcome": "not-started"
+    },
+    {
+      "name": "503 front full on a listing",
+      "request": "list",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"full\",\"code\":\"front_full\"}",
+      "code": "busy",
+      "outcome": "not-started",
+      "frontCode": "front_full",
+      "sent": 2
+    },
+    {
+      "name": "503 with no code on a listing",
+      "request": "list",
+      "status": 503,
+      "contentType": "application/json",
+      "body": "{\"error\":\"unavailable\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown",
+      "sent": 2
+    },
+    {
+      "name": "429 on a listing",
+      "request": "list",
+      "status": 429,
+      "contentType": "application/json",
+      "headers": {
+        "retry-after": "0"
+      },
+      "body": "{\"error\":\"slow down\",\"code\":\"rate_reached\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started",
+      "frontCode": "rate_reached",
+      "sent": 2
+    },
+    {
+      "name": "403 on a listing",
+      "request": "list",
+      "status": 403,
+      "contentType": "application/json",
+      "body": "{\"error\":\"forbidden\",\"code\":\"forbidden\"}",
+      "code": "forbidden",
+      "outcome": "not-started",
+      "frontCode": "forbidden"
+    },
+    {
+      "name": "another 4xx on a listing",
+      "request": "list",
+      "status": 400,
+      "contentType": "application/json",
+      "body": "{\"error\":\"bad request\",\"code\":\"bad_request\"}",
+      "code": "refused-by-front",
+      "outcome": "not-started",
+      "frontCode": "bad_request"
+    },
+    {
+      "name": "500 on a listing",
+      "request": "list",
+      "status": 500,
+      "contentType": "application/json",
+      "body": "{\"error\":\"failed\"}",
+      "code": "malformed-answer",
+      "outcome": "unknown"
+    },
+    {
+      "name": "a listing that is not JSON",
+      "request": "list",
+      "status": 200,
+      "contentType": "text/plain",
+      "body": "tools",
+      "code": "malformed-answer",
+      "outcome": "unknown"
     },
     {
       "name": "another protocol version",
@@ -951,7 +1025,8 @@
       "body": "{\"error\":\"unauthenticated\",\"code\":\"unauthenticated\"}",
       "code": "unauthenticated",
       "outcome": "not-started",
-      "frontCode": "unauthenticated"
+      "frontCode": "unauthenticated",
+      "sent": 2
     },
     {
       "name": "503 sessions full on initialize",
@@ -961,7 +1036,8 @@
       "body": "{\"error\":\"full\",\"code\":\"sessions_full\"}",
       "code": "busy",
       "outcome": "not-started",
-      "frontCode": "sessions_full"
+      "frontCode": "sessions_full",
+      "sent": 2
     },
     {
       "name": "503 admission closed on initialize",
@@ -971,7 +1047,8 @@
       "body": "{\"error\":\"closed\",\"code\":\"admission_closed\"}",
       "code": "busy",
       "outcome": "not-started",
-      "frontCode": "admission_closed"
+      "frontCode": "admission_closed",
+      "sent": 2
     },
     {
       "name": "500 sessions full on initialize",

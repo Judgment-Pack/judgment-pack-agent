@@ -44,6 +44,8 @@ export interface Answer {
   readonly json: boolean
   /** The `Mcp-Session-Id` the answer names, or null. */
   readonly session: string | null
+  /** The `Retry-After` the answer names, or null. */
+  readonly retryAfter: string | null
   /** The body, or `'too-large'` where it passed the bound and was dropped. */
   readonly body: Uint8Array | 'too-large'
 }
@@ -108,7 +110,7 @@ export async function exchange(endpoint: Endpoint, method: 'POST' | 'DELETE', he
   } catch {
     throw new Unanswered(signal.aborted ? 'aborted' : 'connection-failed')
   }
-  return { status: response.status, json: mediaTypeJSON(response.headers.get('content-type')), session: response.headers.get('mcp-session-id'), body: read }
+  return { status: response.status, json: mediaTypeJSON(response.headers.get('content-type')), session: response.headers.get('mcp-session-id'), retryAfter: response.headers.get('retry-after'), body: read }
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })

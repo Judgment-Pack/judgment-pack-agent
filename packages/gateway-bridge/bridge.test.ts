@@ -1,6 +1,7 @@
 // The helper against a scripted front on a loopback port (ADR-0034, tests 3 to 9). No installed program is
 // launched and nothing leaves the loopback interface. Every credential is a synthetic canary.
 import { readFileSync } from 'node:fs'
+import type { ServerResponse } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beginGatewayInvocation } from '@judgment-pack/harness/gatewayReceipt'
 import { declareSources, dispatchAdmission, SourceGate, toolListDigest } from '@judgment-pack/harness/toolSources'
@@ -14,7 +15,7 @@ import {
   createGatewayBridge, GatewayBridgeRefusal, type CredentialRequest, type GatewayBridgeOptions, type GatewayCredentials, type GatewayCredentialsCallback
 } from './index.js'
 import { ARTIFACT, BINDING, STATEMENT, callResult, envelope, execute, fixture, listed, type Fixture } from './testing/fixtures.js'
-import { Front, answer, rpc } from './testing/front.js'
+import { Front, answer, rpc, type Seen } from './testing/front.js'
 
 const CANARY = 'canary-bearer-5f1e0c'
 const fronts: Front[] = []
@@ -700,6 +701,184 @@ describe('the one resend (test 8)', () => {
     front.expire()
     await bridge.currentDescriptorSnapshot()
     expect(front.methods()).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/list', 'initialize', 'notifications/initialized', 'tools/list'])
+  })
+})
+
+describe('a listing that fails for a passing reason (note of 2026-12-28)', () => {
+  const lists = (front: Front) => front.seen.filter(s => s.json?.method === 'tools/list')
+  type Fail = (seen: Seen, response: ServerResponse, front: Front) => void
+  // Each passing failure of a first listing, with the refusal it gives when the second fails the same way.
+  const passing: [string, Fail, string, string][] = [
+    ['a 503 that names the busy front', (_s, r) => answer(r, 503, { error: 'full', code: 'front_full' }), 'busy', 'not-started'],
+    ['a 503 with no code', (_s, r) => answer(r, 503, { error: 'unavailable' }), 'malformed-answer', 'unknown'],
+    ['a 429', (_s, r) => answer(r, 429, { error: 'slow down' }), 'refused-by-front', 'not-started'],
+    ['a 401', (_s, r) => answer(r, 401, { error: 'unauthenticated', code: 'unauthenticated' }), 'unauthenticated', 'not-started'],
+    ['a dropped connection', (_s, r) => { r.socket?.destroy() }, 'connection-failed', 'unknown']
+  ]
+  const once = (front: Front, fail: Fail) => {
+    let first = true
+    front.on('list', (seen, response, self) => { if (first) { first = false; fail(seen, response, self) } else self.profile('list', seen, response) })
+  }
+
+  const firsts: [string, Fail][] = [...passing.map(([name, fail]): [string, Fail] => [name, fail]), ['a listing that does not answer within its share of the bound', () => undefined]]
+  for (const [name, fail] of firsts) {
+    it(`lists once more after ${name}, with the callback asked again, and takes the second answer`, async () => {
+      const front = await start()
+      once(front, fail)
+      const { bridge, asked } = await make(front, { observationMilliseconds: 1_000 })
+      expect(await bridge.currentDescriptorSnapshot()).toEqual(Uint8Array.from(front.fixture.bytes))
+      expect(lists(front)).toHaveLength(2)
+      expect(asked.filter(r => r.purpose === 'list')).toHaveLength(2)
+      const [one, two] = lists(front)
+      expect(one!.headers.authorization).not.toBe(two!.headers.authorization)
+      expect(two!.headers.authorization).toBe(`Bearer synthetic-bearer-${asked.length}`)
+    })
+  }
+
+  it('opens the session once more after a passing failure of its initialize', async () => {
+    const front = await start()
+    let first = true
+    front.on('initialize', (seen, response, self) => { if (first) { first = false; answer(response, 503, { error: 'full', code: 'sessions_full' }) } else self.profile('initialize', seen, response) })
+    const { bridge, asked } = await make(front)
+    await bridge.currentDescriptorSnapshot()
+    expect(front.methods()).toEqual(['initialize', 'initialize', 'notifications/initialized', 'tools/list'])
+    expect(asked.filter(r => r.purpose === 'initialize')).toHaveLength(2)
+  })
+
+  for (const [name, fail, code, outcome] of passing) {
+    it(`refuses as before when the second listing meets ${name} too, and sends no third`, async () => {
+      const front = await start()
+      front.on('list', fail)
+      const { bridge } = await make(front)
+      const refusal = await refused(bridge.currentDescriptorSnapshot())
+      expect([refusal.code, refusal.outcome]).toEqual([code, outcome])
+      expect(lists(front)).toHaveLength(2)
+    })
+  }
+
+  const final: [string, Fail, string][] = [
+    ['a 403', (_s, r) => answer(r, 403, { error: 'forbidden', code: 'forbidden' }), 'forbidden'],
+    ['another 4xx', (_s, r) => answer(r, 400, { error: 'bad request' }), 'refused-by-front'],
+    ['a 404 that is not the unknown-session answer', (_s, r) => answer(r, 404, { error: 'not found', code: 'not_found' }), 'refused-by-front'],
+    ['a 500', (_s, r) => answer(r, 500, { error: 'failed' }), 'malformed-answer'],
+    ['a redirect to the same endpoint', (_s, r) => { r.writeHead(307, { location: '/mcp' }); r.end() }, 'redirected'],
+    ['a listing that is not JSON', (_s, r) => { r.writeHead(200, { 'content-type': 'text/plain' }); r.end('tools') }, 'malformed-answer'],
+    ['a JSON-RPC error', (s, r) => answer(r, 200, { jsonrpc: '2.0', id: s.json?.id, error: { code: -32602, message: 'invalid' } }), 'rpc-error'],
+    ['a listing that names another snapshot', (s, r, self) => answer(r, 200, rpc(s, { tools: [listed(self.fixture, 'query', m => { m['io.judgment-pack/descriptorSnapshot'] = 'sha256:' + 'c1'.repeat(32) })] })), 'snapshot-changed']
+  ]
+  for (const [name, fail, code] of final) {
+    it(`sends no second listing after ${name}`, async () => {
+      const front = await start()
+      front.on('list', fail)
+      const { bridge } = await make(front)
+      expect((await refused(bridge.currentDescriptorSnapshot())).code).toBe(code)
+      expect(lists(front)).toHaveLength(1)
+    })
+  }
+
+  it('compares the second answer as it would a first: a changed listing is refused', async () => {
+    const front = await start()
+    front.on('list', (seen, response) => lists(front).length === 1 ? answer(response, 503, { error: 'unavailable' }) : answer(response, 200, rpc(seen, { tools: [listed(front.fixture, 'query', m => { m.effect = 'act' })] })))
+    const { bridge } = await make(front)
+    expect((await refused(bridge.currentDescriptorSnapshot())).code).toBe('taxonomy-changed')
+    expect(lists(front)).toHaveLength(2)
+  })
+
+  it('counts the one resend after an unknown session as the second listing', async () => {
+    // The unknown session first, then a passing failure: no third listing.
+    const front = await start()
+    const { bridge } = await make(front)
+    await bridge.currentDescriptorSnapshot()
+    front.expire()
+    front.on('list', (seen, response, self) => lists(front).length === 2 ? self.profile('list', seen, response) : answer(response, 503, { error: 'unavailable' }))
+    expect((await refused(bridge.currentDescriptorSnapshot())).code).toBe('malformed-answer')
+    expect(lists(front)).toHaveLength(3)
+    // A passing failure first, then the unknown session: refused as after the one resend.
+    const second = await start()
+    const made = await make(second)
+    await made.bridge.currentDescriptorSnapshot()
+    second.on('list', (seen, response, self) => { if (lists(second).length === 2) { second.expire(); answer(response, 503, { error: 'unavailable' }) } else self.profile('list', seen, response) })
+    const refusal = await refused(made.bridge.currentDescriptorSnapshot())
+    expect([refusal.code, refusal.outcome]).toEqual(['transport-session-expired', 'not-started'])
+    expect(lists(second)).toHaveLength(3)
+  })
+
+  it('holds the two listings within the observation\'s one bound', async () => {
+    const front = await start()
+    front.on('list', () => undefined)
+    const { bridge } = await make(front, { observationMilliseconds: 1_000 })
+    const started = performance.now()
+    const refusal = await refused(bridge.currentDescriptorSnapshot())
+    const took = performance.now() - started
+    expect([refusal.code, refusal.outcome]).toEqual(['timeout', 'unknown'])
+    expect(lists(front)).toHaveLength(2)
+    // The first listing has half the bound and the second what is left: the two end with the bound.
+    expect(took).toBeGreaterThanOrEqual(950)
+    expect(took).toBeLessThan(1_400)
+  })
+
+  it('waits the time the front names, up to the cap, and gives up at once where no time would be left', async () => {
+    const front = await start()
+    const at: number[] = []
+    front.on('list', (seen, response, self) => { at.push(performance.now()); if (at.length === 1) answer(response, 503, { error: 'unavailable' }, { 'retry-after': '3600' }); else self.profile('list', seen, response) })
+    const { bridge } = await make(front, { observationMilliseconds: 5_000 })
+    await bridge.currentDescriptorSnapshot()
+    expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(950)
+    expect(at[1]! - at[0]!).toBeLessThan(2_500)
+    // A wait that would leave the second listing no time: the first failure, at once.
+    const short = await start()
+    short.on('list', (_s, response) => answer(response, 503, { error: 'unavailable' }, { 'retry-after': '1' }))
+    const made = await make(short, { observationMilliseconds: 900 })
+    const started = performance.now()
+    const refusal = await refused(made.bridge.currentDescriptorSnapshot())
+    expect([refusal.code, refusal.outcome]).toEqual(['malformed-answer', 'unknown'])
+    expect(performance.now() - started).toBeLessThan(800)
+    expect(lists(short)).toHaveLength(1)
+  })
+
+  it('ends the wait at once on close, and sends nothing after it', async () => {
+    const front = await start()
+    front.on('list', (_s, response) => answer(response, 503, { error: 'unavailable' }, { 'retry-after': '1' }))
+    const { bridge, asked } = await make(front)
+    // The helper's wait is the one timer of 1,000 ms set from this process's own code.
+    let waiting!: () => void
+    const paused = new Promise<void>(resolve => { waiting = resolve })
+    const real = globalThis.setTimeout
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, milliseconds?: number) => {
+      if (milliseconds === 1_000) waiting()
+      return real(handler, milliseconds)
+    }) as typeof setTimeout)
+    try {
+      const started = performance.now()
+      const observing = refused(bridge.currentDescriptorSnapshot())
+      await paused
+      await bridge.close()
+      const refusal = await observing
+      expect(performance.now() - started).toBeLessThan(900)
+      expect([refusal.code, refusal.outcome]).toEqual(['malformed-answer', 'unknown'])
+      expect(lists(front)).toHaveLength(1)
+      expect(asked.filter(r => r.purpose === 'list')).toHaveLength(1)
+      expect(front.methods().at(-1)).toBe('DELETE')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps the source through one passing failure of a listing, and ends it for the run after two', async () => {
+    const front = await start()
+    const { bridge } = await make(front)
+    const { gate, offered } = await gateFor(bridge.tools[0]!)
+    let failures = 1
+    front.on('list', (seen, response, self) => { if (failures-- > 0) answer(response, 503, { error: 'unavailable' }); else self.profile('list', seen, response) })
+    await gate.call(offered, { id: 7 }, new AbortController().signal, offered.execute, 'call-1')
+    expect(calls(front)).toHaveLength(1)
+    failures = 2
+    await expect(gate.call(offered, { id: 7 }, new AbortController().signal, offered.execute, 'call-2')).rejects.toThrow()
+    expect(lists(front)).toHaveLength(4)
+    // The front lists as served again; the source stays refused for the run, and no call is sent.
+    delete front.handlers.list
+    await expect(gate.call(offered, { id: 7 }, new AbortController().signal, offered.execute, 'call-3')).rejects.toThrow()
+    expect(calls(front)).toHaveLength(1)
   })
 })
 

@@ -32,6 +32,7 @@ type answer struct {
 	json       bool
 	session    string
 	hasSession bool
+	retryAfter string
 	body       []byte
 	tooLarge   bool
 }
@@ -101,6 +102,7 @@ func (b *Bridge) exchange(ctx context.Context, method string, headers []header, 
 	contentType, present := joined(response.Header, "Content-Type")
 	out.json = mediaTypeJSON(contentType, present)
 	out.session, out.hasSession = joined(response.Header, "Mcp-Session-Id")
+	out.retryAfter, _ = joined(response.Header, "Retry-After")
 	if response.ContentLength > bound {
 		out.tooLarge = true
 		return out, 0
