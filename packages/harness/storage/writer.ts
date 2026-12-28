@@ -25,6 +25,7 @@ import {JOB_PAGE_LIMIT,JobCapabilityRefused,JobRefused,admitJobView,heldStartNot
 import {readingTool} from '../framing'
 import {canonicalJSON,exactArgumentsText,exactlyHeld} from '../context/chat'
 import {keepReplacement,hookDigest,type AfterToolHold} from '../hooks'
+import {carryPackageTool,packageTool} from '../context/packageTools'
 import {PRINCIPAL_CHANGED,openRunPrincipal,principalsChanged} from '../principal'
 import {authoredFailure} from '../failures'
 import {AIFailureError,DURABLE_REQUEST_UNRECORDABLE,classifyFailure,cutDetail,failure,normalizeFailure,restateFailure,wholeDetail,type AIFailure} from '../failures'
@@ -141,6 +142,7 @@ export interface DurableBinding {writer:RunWriter;scope:DurableScope;root:boolea
 // Registration is keyed by source-created tool identity. No name, symbol or wire member grants it.
 const taskDelegationTools=new WeakMap<HostTool,{binding:DurableBinding;schema:string}>()
 export function copyTaskDelegationTool(original:HostTool,wrapped:HostTool):HostTool{
+ carryPackageTool(original,wrapped)
  const held=taskDelegationTools.get(original)
  if(held){if(wrapped.name!==original.name||canonicalJSON(wrapped.inputSchema)!==held.schema)throw new ContinuationIdentityChanged();taskDelegationTools.set(wrapped,held)}
  return wrapped
@@ -317,7 +319,7 @@ export class RunWriter {
   if(!this.rootBinding(binding))throw new ContinuationIdentityChanged()
   const tool:HostTool={name:'delegate_plan_steps',taxonomy:{operation:'run',effect:'read'},description:'Delegate one to three distinct ready package steps from the exact current plan revision. Existing child and response limits remain in force. Completion requires a separate complete_plan_step call with acknowledged child evidence.',interaction:'delegation',inputSchema:{type:'object',properties:{planRevision:{type:'string',pattern:'^sha256:[a-f0-9]{64}$'},steps:{type:'array',minItems:1,maxItems:3,uniqueItems:true,items:{type:'string',pattern:'^step-[1-9][0-9]{0,15}$'}}},required:['planRevision','steps'],additionalProperties:false},execute:async(args,signal)=>execute(await normalizeTaskDelegation(tool,binding,args,signal)!,signal)}
   taskDelegationTools.set(tool,{binding:{...binding,scope:structuredClone(binding.scope)},schema:canonicalJSON(tool.inputSchema)})
-  return tool
+  return packageTool(tool)
  }
  private taskDelegationRequest(root:ExecutionCheckpoint,steps:string[]):DelegationRequest{
   const ready=readyTaskSteps(taskDefinitions(root.plan),taskStatuses(root.plan))

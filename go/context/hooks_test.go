@@ -13,6 +13,7 @@ import (
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
+	"github.com/Judgment-Pack/judgment-pack-agent/go/internal/owntools"
 )
 
 // ADR-0033: the host's hooks; hooks.test.ts holds the TypeScript to the same vector and the same rules.
@@ -653,5 +654,44 @@ func TestHookNeverSeesANumberOutOfRange(t *testing.T) {
 	}
 	if _, err := hookedTool(t, ready, "lookup").Execute(WithCallID(context.Background(), "call_2"), json.RawMessage(`{"q":1e308}`)); err != nil || calls != 1 {
 		t.Fatalf("an in-range number: %v, hook %d", err, calls)
+	}
+}
+
+// #470, ADR-0033 Scope: the tool hooks hold the host's tools and none the package declares itself beside them, a tool
+// the package marked or its registered delegate_plan_steps. A mark only the package holds: nil leaves a host's tool hooked.
+func TestToolHooksPassThePackagesOwnTools(t *testing.T) {
+	var log, ran []string
+	hooks := &HostHooks{
+		BeforeTool: func(_ context.Context, call HookToolCall) (HookAnswer, error) {
+			log = append(log, "before "+call.Name)
+			return HookAnswer{Args: json.RawMessage(`{"rewritten":true}`)}, nil
+		},
+		AfterTool: func(_ context.Context, result HookToolResult) (HookAnswer, error) {
+			log = append(log, "after "+result.Name)
+			return HookAnswer{}, nil
+		}}
+	tool := func(name string) HostTool {
+		return HostTool{Name: name, Description: "A read.", InputSchema: json.RawMessage(`{"type":"object"}`), Effect: "read", Taxonomy: &ToolTaxonomy{Operation: "read", Effect: "read"},
+			Execute: func(_ context.Context, args json.RawMessage) (ToolResult, error) {
+				ran = append(ran, name+" "+string(args))
+				return ResultOf([]Content{TextContent("Done.")}, nil), nil
+			}}
+	}
+	planSteps := tool("delegate_plan_steps")
+	planSteps.taskDelegation = &taskDelegationRegistration{}
+	ready := hookedContext(t, hooks, tool("lookup"), PackageTool(tool("delegate_tasks"), owntools.Package), PackageTool(tool("unmarked"), nil), planSteps)
+	for _, name := range []string{"lookup", "delegate_tasks", "unmarked", "delegate_plan_steps"} {
+		if _, err := hookedTool(t, ready, name).Execute(WithCallID(context.Background(), "call-"+name), json.RawMessage(`{"q":"P-1"}`)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if got := strings.Join(log, "; "); got != "before lookup; after lookup; before unmarked; after unmarked" {
+		t.Fatalf("the hooks' call log: %s", got)
+	}
+	if got := strings.Join(ran, "; "); got != `lookup {"rewritten":true}; delegate_tasks {"q":"P-1"}; unmarked {"rewritten":true}; delegate_plan_steps {"q":"P-1"}` {
+		t.Fatalf("ran: %s", got)
+	}
+	if applied, _ := hookNotices(ready.Context); len(applied) != 2 || *applied[0].Tool != "lookup" || *applied[1].Tool != "unmarked" {
+		t.Fatalf("hook_applied %+v", applied)
 	}
 }

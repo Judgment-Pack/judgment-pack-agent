@@ -14,6 +14,7 @@ import (
 	runcontext "github.com/Judgment-Pack/judgment-pack-agent/go/context"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
+	"github.com/Judgment-Pack/judgment-pack-agent/go/internal/owntools"
 )
 
 // planned is one task of a batch, ready to run.
@@ -32,7 +33,8 @@ func (c *coordinator) delegateTool() runcontext.HostTool {
 	declared := turn.DelegationTool(c.profiles)
 	var mu sync.Mutex
 	taxonomy := wire.CloneTaxonomy(wire.TaxonomyFromContract(declared.Taxonomy))
-	tool := runcontext.HostTool{Name: declared.Name, Taxonomy: taxonomy, Description: declared.Description, InputSchema: declared.InputSchema, Interaction: "delegation"}
+	// ADR-0033 (#470): delegate_tasks is the package's own tool, which the host's tool hooks never hold.
+	tool := runcontext.PackageTool(runcontext.HostTool{Name: declared.Name, Taxonomy: taxonomy, Description: declared.Description, InputSchema: declared.InputSchema, Interaction: "delegation"}, owntools.Package)
 	tool.Execute = func(ctx context.Context, args json.RawMessage) (runcontext.ToolResult, error) {
 		request, err := turn.ReadDelegationRequest(args)
 		if err != nil {

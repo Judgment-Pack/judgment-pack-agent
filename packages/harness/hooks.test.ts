@@ -14,6 +14,7 @@ import {writeRecord,recordsPolicy} from './records'
 import checkpointVector from '../../contract/vectors/hooks/checkpoint.json'
 import {ofType,sseTurn,streamed,toolTexts,vercelTurn,type EndpointRequest} from './testing/scripted'
 import vector from '../../contract/vectors/hooks/records.json'
+import {packageTool} from './context/packageTools'
 
 const digestOf=(text:string)=>'sha256:'+createHash('sha256').update(text).digest('hex')
 const SECRET='sk-live-4f9a0c1e7b2d8e3f6a5b4c3d2e1f0a9b'
@@ -339,5 +340,21 @@ describe('hook_applied call id',()=>{
    expect(applied).toHaveLength(1)
    expect(applied[0]!.callId).toBe(kept?id:undefined)
   }finally{context.close()}
+ })
+})
+
+// #470, ADR-0033 Scope: the tool hooks hold the host's tools and none the package declares itself beside them. The mark is
+// the tool's own, kept where no host reaches it: a host's tool of the same name and shape is hooked as before.
+describe('the package\'s own tools',()=>{
+ it('pass the hooks, before and after, and the host\'s tools beside them are held',async()=>{
+  const ran:string[]=[],log:string[]=[]
+  const tool=(name:string):HostTool=>({name,taxonomy:{operation:'read',effect:'read'},effect:'read',description:'A read.',inputSchema:{type:'object'},execute:async(args:Record<string,unknown>)=>{ran.push(`${name} ${JSON.stringify(args)}`);return {content:[{type:'text' as const,text:'Done.'}]}}})
+  const order=['lookup','delegate_tasks','unmarked']
+  const answer=(request:EndpointRequest)=>request.number<=order.length?streamed(sseTurn({tool:{name:order[request.number-1]!,args:{q:'P-1'}}})):streamed(sseTurn({text:'Done.'}))
+  const hooks:HostHooks={beforeTool:c=>{log.push(`before ${c.name}`);return {args:{rewritten:true}}},afterTool:c=>{log.push(`after ${c.name}`);return undefined}}
+  const {events}=await turn(hooks,answer,[tool('lookup'),packageTool(tool('delegate_tasks')),tool('unmarked')])
+  expect(log).toEqual(['before lookup','after lookup','before unmarked','after unmarked'])
+  expect(ran).toEqual(['lookup {"rewritten":true}','delegate_tasks {"q":"P-1"}','unmarked {"rewritten":true}'])
+  expect(ofType(events,'hook_applied').map(e=>e.tool)).toEqual(['lookup','unmarked'])
  })
 })
