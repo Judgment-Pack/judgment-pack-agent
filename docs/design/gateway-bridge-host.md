@@ -132,7 +132,10 @@ Rules for the host:
   A new principal, a new pin or a new run is a new helper.
 - **Declare the tools as the helper built them.** Each tool is declared on the helper's source,
   which carries `gatewayReceipt`, so the harness verifies every result before it keeps any of it.
-  Do not call a tool's `execute` yourself, and do not put it on another source.
+  Do not call a tool's `execute` yourself, and do not put it on another source. Put on a source
+  without `gatewayReceipt`, its call is refused with nothing sent, in a delegated run or not, in
+  both languages: the harness hands such a call no gateway context (`not-admitted`), and under a
+  delegation bound to a scope identifier it refuses the source before the call.
 - **Close the helper when the run ends.** Closing ends the front session. Every later call and
   observation is refused (`not-admitted`).
 - **Name the source as the gateway serves it.** `id` and `trust` are the host's. Where the front
@@ -335,10 +338,6 @@ that needs more raises the bound in its policy. An observation is bounded by the
 
 ## What the helper does not establish
 
-- **An `execute` moved to another source (TypeScript).** A host can copy a tool's `execute` onto a
-  source declared without `gatewayReceipt`. In a delegated run the harness still hands that call a
-  gateway context, so its result reaches the run unverified. The helper cannot see from a call which
-  declaration it came through. Declare the tools only as the helper built them.
 - **One helper for each run and principal** is a rule for the host. The helper does not enforce it.
   A helper shared between runs or principals shares one front session.
 - **Closing during the first `initialize` (TypeScript).** `close()` aborts an `initialize` still in

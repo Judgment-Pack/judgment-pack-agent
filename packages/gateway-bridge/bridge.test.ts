@@ -3,7 +3,8 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beginGatewayInvocation } from '@judgment-pack/harness/gatewayReceipt'
-import { declareSources, SourceGate } from '@judgment-pack/harness/toolSources'
+import { declareSources, dispatchAdmission, SourceGate, toolListDigest } from '@judgment-pack/harness/toolSources'
+import { openPrincipal } from '@judgment-pack/harness/principal'
 import { CONTEXT_DEFAULTS } from '@judgment-pack/harness/context/policy'
 import { GateViolation } from '@judgment-pack/harness/toolGate'
 import type { HostTool, McpToolResult } from '@judgment-pack/harness/engine'
@@ -108,6 +109,33 @@ describe('a run through a session (test 3)', () => {
     for (const value of [bridge.close, bridge.currentDescriptorSnapshot]) expect(value.length).toBe(0)
     expect(front.seen).toEqual([])
   })
+
+  // A host that copies a declaration's execute onto a source of its own without gatewayReceipt gets no gateway context
+  // for the call, delegated or not, so the helper sends nothing and no result of it reaches the run unverified. Under a
+  // chain bound to a scope identifier the package refuses the source before the call; otherwise the helper refuses it.
+  const scopeVectors = JSON.parse(readFileSync(new URL('../../contract/vectors/principal/scope-binding.json', import.meta.url), 'utf8'))
+  for (const [chain, kind, fixed] of [['none', 'gateway', undefined], ['none', 'custom', undefined], ['unbound-root', 'gateway', undefined], ['bound-root', 'gateway', 'scope-a']] as const) {
+    it(`gives no call of an executor lifted onto a ${kind} source without gatewayReceipt a gateway context (delegation: ${chain})`, async () => {
+      const front = await start()
+      const { bridge, asked } = await make(front, { credentials: request => ({ bearer: 'synthetic-bearer', ...(request.purpose === 'call' && chain !== 'none' ? { delegation: { authorization: 'DPoP synthetic-credential', chain: '{"links":[]}' } } : {}) }) })
+      const own = bridge.tools[0]!
+      const described = { name: own.name, description: own.description, inputSchema: own.inputSchema, taxonomy: own.taxonomy }
+      const source = { kind, id: 'mine', trust: 'connected', verifyReceipt: () => true, toolListDigest: await toolListDigest([described] as never), ...(kind === 'gateway' ? { gatewayScope: { authority: 'gateway:test', source: 'tickets/live', ...(fixed === undefined ? {} : { scope: fixed }) } } : {}) }
+      const lifted: HostTool = { ...described, execute: own.execute, source: source as HostTool['source'] }
+      const declared = await declareSources([lifted], [])
+      const rows: SourceFigures[] = []
+      const gate = new SourceGate(declared.entries, declared.sources, CONTEXT_DEFAULTS, 'marker', (name, detail) => new GateViolation(name, detail), () => rows)
+      if (chain !== 'none') {
+        const statement = scopeVectors.statements.find((s: { name: string }) => s.name === chain).chain
+        gate.usePrincipal(await openPrincipal({ chain: JSON.stringify(statement), keys: scopeVectors.keys, software: scopeVectors.software, audience: scopeVectors.audience, clock: () => Date.parse('2026-10-30T01:00:00.000Z'), admission: () => ({ admission: 'admit' }) } as never))
+      }
+      const offered = declared.hostTools[0]!
+      const outcome = await gate.call(offered, { id: 7 }, new AbortController().signal, async (args, signal) => { await dispatchAdmission(signal)?.(); return offered.execute(args, signal) }).then(() => undefined, (error: unknown) => error)
+      if (chain === 'bound-root') expect(outcome).toBeInstanceOf(GateViolation)
+      else expect([(outcome as GatewayBridgeRefusal).code, (outcome as GatewayBridgeRefusal).outcome]).toEqual(['not-admitted', 'not-started'])
+      expect([front.seen, asked]).toEqual([[], []])
+    })
+  }
 })
 
 describe('credentials (test 4)', () => {
