@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync,readFileSync,realpathSync,statfsSync,writeFileSync} from 'node:fs'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {runCommand,runProducerSession} from './gateway-receipt-process.mjs'
+import {requireGoTestsPassed,requireVitestTestsPassed,runCommand,runProducerSession} from './gateway-receipt-process.mjs'
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..')
 const sha=v=>createHash('sha256').update(v).digest('hex')
@@ -61,14 +61,21 @@ console.log('gateway receipts evidence: '+work)
 await runProducerSession(producer,['-test.run','^TestAgentConsumerReceiptProducer$','-test.v','-test.timeout=10m30s'],{
  cwd:join(source,'go'),env,fixture,logPath:producerLog,signal:abort.signal,expectedExecutable:producer,
  runConsumers:async({remaining,checkAlive,command:consumerCommand})=>{
-  await consumerCommand(consumer,['-test.run','^Test(GatewayReceipt|TaxonomyIntegration)','-test.v','-test.timeout=90s'],{cwd:join(root,'go/context'),env,milliseconds:Math.min(90000,remaining())})
+  // Each consumer passes only where its live tests ran and passed: a skipped or unmatched live test refuses the check.
+  const go=async(program,pattern,cwd,names)=>requireGoTestsPassed(await consumerCommand(program,['-test.run',pattern,'-test.v','-test.timeout=90s'],{cwd,env,milliseconds:Math.min(90000,remaining()),outputLimit:16*1024*1024,requireCompleteOutput:true}),names)
+  const vitest=async(cwd,files,name)=>{
+   const report=join(work,name+'.vitest.json')
+   await consumerCommand(join(root,'node_modules/.bin/vitest'),['run',...files,'--reporter=default','--reporter=json','--outputFile.json='+report],{cwd,env,milliseconds:Math.min(90000,remaining())})
+   requireVitestTestsPassed(JSON.parse(readFileSync(report,'utf8')),files)
+  }
+  await go(consumer,'^Test(GatewayReceipt|TaxonomyIntegration)',join(root,'go/context'),['TestGatewayReceiptActualProducerSourceGate','TestGatewayReceiptActualProducerConcurrentSwap','TestGatewayReceiptActualProducerRunsAtEngineVersion58','TestGatewayReceiptActualProducerSessionIsTheLibrarysOwnValue','TestGatewayReceiptActualProducerEngine57MintedSessionIsRefused','TestGatewayReceiptActualProducerReusedValueIsRefused'])
   checkAlive()
-  await consumerCommand(join(root,'node_modules/.bin/vitest'),['run','gatewayReceipt.test.ts','taxonomyIntegration.test.ts'],{cwd:join(root,'packages/harness'),env,milliseconds:Math.min(90000,remaining())})
+  await vitest(join(root,'packages/harness'),['gatewayReceipt.test.ts','taxonomyIntegration.test.ts'],'harness')
   checkAlive()
   // The gateway bridge helper, as a host makes it, against the same front (ADR-0034, test 12).
-  await consumerCommand(bridge,['-test.run','^TestGatewayLive','-test.v','-test.timeout=90s'],{cwd:join(root,'go/gatewaybridge'),env,milliseconds:Math.min(90000,remaining())})
+  await go(bridge,'^TestGatewayLive',join(root,'go/gatewaybridge'),['TestGatewayLiveCallIsVerified','TestGatewayLiveEngine57IsWithheld','TestGatewayLiveAnotherStatementIsRefused'])
   checkAlive()
-  await consumerCommand(join(root,'node_modules/.bin/vitest'),['run','gatewayLive.test.ts'],{cwd:join(root,'packages/gateway-bridge'),env,milliseconds:Math.min(90000,remaining())})
+  await vitest(join(root,'packages/gateway-bridge'),['gatewayLive.test.ts'],'bridge')
   checkAlive()
  }
 })
