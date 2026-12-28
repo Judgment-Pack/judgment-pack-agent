@@ -220,6 +220,17 @@ class TheVersions(unittest.TestCase):
                     self.refused(change, '%s declares the peers %s; the tag %s needs exactly {"@judgment-pack/harness": "%s"}'
                                  % (named, json.dumps(peers), TAG, VERSION))
 
+    def test_a_peer_marked_in_peer_dependencies_meta_refuses(self):
+        """A harness peer marked optional would let an install hold no harness, or the host's other copy."""
+        for meta in ({'@judgment-pack/harness': {'optional': True}}, {'@judgment-pack/harness': {'optional': False}}):
+            for where in ('manifest', 'lockfile'):
+                with self.subTest(meta=meta, where=where):
+                    def change(lock, manifests, meta=meta, where=where):
+                        entry = manifests['packages/gateway-bridge'] if where == 'manifest' else lock['packages']['packages/gateway-bridge']
+                        entry['peerDependenciesMeta'] = meta
+                    named = 'packages/gateway-bridge/package.json' if where == 'manifest' else 'package-lock.json at packages/gateway-bridge'
+                    self.refused(change, "%s lists peerDependenciesMeta; the harness is the helper's one required peer" % named)
+
     def test_the_harness_as_a_dependency_of_the_helper_refuses(self):
         """A dependency on the harness would install a second copy beside the host's."""
         for field, value in (('dependencies', {'@judgment-pack/harness': VERSION}),

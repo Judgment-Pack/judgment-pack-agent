@@ -28,9 +28,12 @@ Make one helper for each run and principal. It holds one front session and one p
 
 Declare the tools as the helper builds them. Each is declared on `bridge.source`, which carries
 `gatewayReceipt`, so the harness verifies every result before anything of it is kept. The helper
-has no executor apart from these declarations. A tool's `execute` is for its own declaration only:
-put on a source declared without `gatewayReceipt`, its results would reach the run unverified, and
-the helper cannot see from a call which declaration it came through.
+has no executor apart from these declarations. A tool's `execute` is for its own declaration only.
+Put on a source declared without `gatewayReceipt`, its call is refused with nothing sent, in a
+delegated run or not: the harness hands such a call no gateway context, so the helper refuses it
+(`not-admitted`), and under a delegation bound to a scope identifier the harness refuses the source
+before the call. Put on another source that carries `gatewayReceipt`, the call runs, and the harness
+holds its result to that source's receipt verification.
 
 ## Credentials
 

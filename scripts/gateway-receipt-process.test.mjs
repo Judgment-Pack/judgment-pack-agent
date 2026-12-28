@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
-import {runCommand, runProducerSession} from './gateway-receipt-process.mjs'
+import {requireGoTestsPassed, requireVitestTestsPassed, runCommand, runProducerSession} from './gateway-receipt-process.mjs'
 
 const fixture = fileURLToPath(new URL('../tests/fixtures/gateway-receipts/process-child.mjs', import.meta.url))
 const events = []
@@ -241,4 +241,36 @@ test('a primitive cancellation reason still refuses a successful producer sessio
     controller.abort('primitive cancellation')
     await delay(1)
   }}), /primitive cancellation/)
+})
+
+test('a Go consumer passes only where each named live test passed and none was skipped', () => {
+  const ran = '=== RUN   TestLiveOne\n--- PASS: TestLiveOne (0.01s)\n=== RUN   TestLiveTwo\n    --- PASS: TestLiveTwo/part (0.00s)\n--- PASS: TestLiveTwo (0.02s)\nPASS\n'
+  requireGoTestsPassed(ran, ['TestLiveOne', 'TestLiveTwo'])
+  assert.throws(() => requireGoTestsPassed('testing: warning: no tests to run\nPASS\n', ['TestLiveOne']), /ran no test/)
+  assert.throws(() => requireGoTestsPassed('=== RUN   TestLiveOne\n    one_test.go:38: no fixture\n--- SKIP: TestLiveOne (0.00s)\nPASS\n', ['TestLiveOne']), /skipped TestLiveOne/)
+  assert.throws(() => requireGoTestsPassed(ran + '    --- SKIP: TestLiveTwo/other (0.00s)\n', ['TestLiveOne']), /skipped TestLiveTwo\/other/)
+  // A test renamed out of the pattern, and a subtest that passed under the name: neither is the named test passing.
+  assert.throws(() => requireGoTestsPassed(ran, ['TestLiveOne', 'TestLiveThree']), /did not pass TestLiveThree/)
+  assert.throws(() => requireGoTestsPassed('    --- PASS: TestLiveThree (0.00s)\n', ['TestLiveThree']), /did not pass TestLiveThree/)
+  assert.throws(() => requireGoTestsPassed(ran, []), /needs/)
+  assert.throws(() => requireGoTestsPassed(ran, ['TestLive.*']), /not a Go test name/)
+})
+
+test('a vitest consumer passes only where each file ran tests and every test passed', () => {
+  const file = (name, ...statuses) => ({name: '/work/packages/p/' + name, status: 'passed', assertionResults: statuses.map((status, i) => ({title: 'live ' + i, fullName: 'live ' + i, status}))})
+  const report = (results, overrides = {}) => {
+    const tests = results.flatMap(r => r.assertionResults)
+    const count = status => tests.filter(t => t.status === status).length
+    return {success: true, numPassedTests: count('passed'), numPendingTests: count('skipped') + count('pending'), numTodoTests: count('todo'), numFailedTests: count('failed'), testResults: results, ...overrides}
+  }
+  requireVitestTestsPassed(report([file('a.test.ts', 'passed', 'passed'), file('b.test.ts', 'passed')]), ['a.test.ts', 'b.test.ts'])
+  // Skipped without the fixture: vitest exits 0 and reports success.
+  assert.throws(() => requireVitestTestsPassed(report([file('a.test.ts', 'skipped', 'skipped')]), ['a.test.ts']), /did not pass "live 0" \(skipped\)/)
+  assert.throws(() => requireVitestTestsPassed(report([file('a.test.ts', 'passed', 'todo')]), ['a.test.ts']), /\(todo\)/)
+  assert.throws(() => requireVitestTestsPassed(report([file('a.test.ts', 'passed')]), ['a.test.ts', 'b.test.ts']), /ran no test of b.test.ts/)
+  assert.throws(() => requireVitestTestsPassed(report([file('a.test.ts')]), ['a.test.ts']), /ran no test of a.test.ts/)
+  assert.throws(() => requireVitestTestsPassed(report([]), ['a.test.ts']), /did not pass any test/)
+  assert.throws(() => requireVitestTestsPassed(report([file('a.test.ts', 'passed')], {success: false}), ['a.test.ts']), /hold together/)
+  assert.throws(() => requireVitestTestsPassed(report([file('a.test.ts', 'passed')], {numPendingTests: 1}), ['a.test.ts']), /hold together/)
+  assert.throws(() => requireVitestTestsPassed(undefined, ['a.test.ts']), /did not pass any test/)
 })

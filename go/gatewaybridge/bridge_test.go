@@ -561,13 +561,21 @@ func TestACallRunsOnlyThroughTheHelpersOwnDeclarations(t *testing.T) {
 	tools := b.Tools()
 	_, err := tools[0].Execute(context.Background(), json.RawMessage(`{"id":7}`))
 	wantRefusal(t, err, NotAdmitted, NotStarted)
-	lifted := tools[0]
-	lifted.Source = &runcontext.ToolSource{Kind: "custom", ID: "elsewhere", Trust: "connected", Version: "1"}
-	done := callThroughGate(t, []runcontext.HostTool{lifted}, "query", `{"id":7}`, "")
-	if done.ran {
+	// Lifted onto a source the package declares and runs, a gateway one or another, that carries no
+	// gateway receipt: the package hands the call no gateway invocation, so the helper refuses it.
+	for _, kind := range []string{"custom", "gateway"} {
+		lifted := tools[0]
+		lifted.Source = &runcontext.ToolSource{Kind: kind, ID: "elsewhere", Trust: "connected", Version: "1",
+			VerifyReceipt:  func(context.Context, runcontext.ReceiptEvidence) (bool, error) { return true, nil },
+			ToolListDigest: runcontext.ToolListDigest([]runcontext.ListedTool{{Name: lifted.Name, Description: lifted.Description, InputSchema: lifted.InputSchema, Taxonomy: lifted.Taxonomy}})}
+		if kind == "gateway" {
+			lifted.Source.GatewayScope = &runcontext.GatewayScope{Authority: "gateway:test", Source: "tickets/live"}
+		}
+		done := callThroughGate(t, []runcontext.HostTool{lifted}, "query", `{"id":7}`, "")
+		if done.declared != nil || !done.ran || done.receiptSession != "" {
+			t.Fatalf("%s: declared %v, ran %v, receipt session %q", kind, done.declared, done.ran, done.receiptSession)
+		}
 		wantRefusal(t, done.err, NotAdmitted, NotStarted)
-	} else if done.declared == nil && done.gateErr == nil {
-		t.Fatal("the lifted call was neither run nor refused")
 	}
 	// Declared as a host tool of its own: the package runs it with no gateway invocation.
 	plain := tools[0]
@@ -586,7 +594,7 @@ func TestACallRunsOnlyThroughTheHelpersOwnDeclarations(t *testing.T) {
 		t.Fatalf("sent %v", fr.methods())
 	}
 	// Through the helper's own declarations the package verifies the front's receipt and keeps it.
-	done = callThroughGate(t, b.Tools(), "query", `{"id":7}`, "")
+	done := callThroughGate(t, b.Tools(), "query", `{"id":7}`, "")
 	if done.err != nil || done.gateErr != nil {
 		t.Fatalf("the declared call: %v, %v", done.err, done.gateErr)
 	}
@@ -767,12 +775,16 @@ func TestClose(t *testing.T) {
 		t.Fatalf("%d goroutines after Close, %d before", n, baseline)
 	}
 
-	// Close while the initialize is in flight ends it, and nothing outlives Close.
+	// Close while the initialize is in flight waits for it and ends the session it opened, and nothing
+	// outlives Close.
 	stuck := startFront(t, f, nil, "127.0.0.1")
 	hold := make(chan struct{})
 	unhold := sync.OnceFunc(func() { close(hold) })
 	defer unhold()
-	stuck.on("initialize", func(_ seen, _ http.ResponseWriter) { <-hold })
+	stuck.on("initialize", func(s seen, w http.ResponseWriter) {
+		<-hold
+		stuck.profile("initialize", s, w)
+	})
 	baseline = runtime.NumGoroutine()
 	waiting, err := New(Options{Endpoint: stuck.url, Source: Source{ID: "tickets", Trust: "connected"}, Pin: f.pin(), Credentials: bearer("b")})
 	if err != nil {
@@ -783,11 +795,17 @@ func TestClose(t *testing.T) {
 	for stuck.count("initialize") < 1 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	_ = waiting.Close()
+	ended := make(chan struct{})
+	go func() { _ = waiting.Close(); close(ended) }()
 	if err := <-result; err == nil {
-		t.Fatal("an observation passed while its initialize was ended")
+		t.Fatal("an observation passed while the helper was closing")
 	}
+	closingBegun(waiting)
 	unhold()
+	<-ended
+	if got := strings.Join(stuck.methods(), ","); got != "initialize,DELETE" {
+		t.Fatalf("sent %s", got)
+	}
 	stuck.server.CloseClientConnections()
 	if n := settledGoroutines(baseline); n > baseline {
 		t.Fatalf("%d goroutines after Close, %d before", n, baseline)
@@ -806,28 +824,88 @@ func waitFor(t *testing.T, what string, holds func() bool) {
 	}
 }
 
-// Close that begins while an initialize is finishing: the waiter is refused, and Close still ends
-// the session the front opened, with the DELETE naming it. The flag Close sets first is set while
-// the front answers the notice, so the initialize finishes after Close began and before it waits.
-func TestCloseDuringAnInitializeEndsTheSession(t *testing.T) {
-	f := newFixture(t)
-	fr := startFront(t, f, nil, "127.0.0.1")
-	b := makeBridge(t, fr, bearer("b"))
-	fr.on("initialized", func(s seen, w http.ResponseWriter) {
+// closingBegun returns once Close has set the flag it sets first, with no sleep: Close sets it before
+// it waits for anything.
+func closingBegun(b *Bridge) {
+	for {
 		b.mu.Lock()
-		b.closed = true
+		closed := b.closed
 		b.mu.Unlock()
-		fr.profile("initialized", s, w)
-	})
-	wantRefusal(t, observe(b), NotAdmitted, NotStarted)
-	_ = b.Close()
-	sent := fr.requests()
-	if got := strings.Join(fr.methods(), ","); got != "initialize,notifications/initialized,DELETE" {
-		t.Fatalf("sent %s", got)
+		if closed {
+			return
+		}
+		runtime.Gosched()
 	}
-	session := sent[1].header.Get("Mcp-Session-Id")
-	if session == "" || sent[2].header.Get("Mcp-Session-Id") != session {
-		t.Fatalf("the DELETE named %q, the session is %q", sent[2].header.Get("Mcp-Session-Id"), session)
+}
+
+// Close that begins while the front holds the initialize, or the notice after it: Close waits for it,
+// sends no notice once it began, and ends the session the front opened, with the DELETE naming it.
+// The front answers only after Close set its flag, as it would, or refusing the notice: the session
+// it opened is ended either way.
+func TestCloseDuringAnInitializeEndsTheSession(t *testing.T) {
+	for _, held := range []string{"initialize", "initialized", "initialized refused"} {
+		t.Run(held, func(t *testing.T) {
+			kind, refuse := strings.CutSuffix(held, " refused")
+			f := newFixture(t)
+			fr := startFront(t, f, nil, "127.0.0.1")
+			arrived, release := make(chan struct{}), make(chan struct{})
+			unrelease := sync.OnceFunc(func() { close(release) })
+			defer unrelease()
+			fr.on(kind, func(s seen, w http.ResponseWriter) {
+				close(arrived)
+				<-release
+				if refuse {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				fr.profile(kind, s, w)
+			})
+			var mu sync.Mutex
+			var purposes []Purpose
+			b := makeBridge(t, fr, func(_ context.Context, r CredentialRequest) (Credentials, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				purposes = append(purposes, r.Purpose)
+				return Credentials{Bearer: "b"}, nil
+			})
+			observed := make(chan error, 1)
+			go func() { observed <- observe(b) }()
+			<-arrived
+			ended := make(chan struct{})
+			go func() { _ = b.Close(); close(ended) }()
+			closingBegun(b)
+			unrelease()
+			<-ended
+			if err := <-observed; err == nil {
+				t.Fatal("an observation passed while the helper was closing")
+			}
+			want, asked := "initialize,DELETE", "initialize,end"
+			if kind == "initialized" {
+				want, asked = "initialize,notifications/initialized,DELETE", "initialize,initialized,end"
+			}
+			if got := strings.Join(fr.methods(), ","); got != want {
+				t.Fatalf("sent %s", got)
+			}
+			mu.Lock()
+			names := []string{}
+			for _, purpose := range purposes {
+				names = append(names, string(purpose))
+			}
+			mu.Unlock()
+			if got := strings.Join(names, ","); got != asked {
+				t.Fatalf("asked for %s", got)
+			}
+			sent := fr.requests()
+			if got := sent[len(sent)-1].header.Get("Mcp-Session-Id"); got != "session-0001" {
+				t.Fatalf("the DELETE named %q", got)
+			}
+			fr.mu.Lock()
+			open := len(fr.sessions)
+			fr.mu.Unlock()
+			if open != 0 {
+				t.Fatalf("%d sessions left open at the front", open)
+			}
+		})
 	}
 }
 

@@ -18,8 +18,11 @@ This page shows a host using the helper. The code on it is compiled: the TypeScr
 **TypeScript.** Each release carries two archives at one version:
 `judgment-pack-harness-<version>.tgz` and `judgment-pack-gateway-bridge-<version>.tgz`, with their
 checksums and one build-provenance attestation over both ([releasing.md](../releasing.md)). Nothing
-is published to a package registry. Install both archives into the host's project. The helper has
-one peer, the harness at exactly its own version, and no other dependency.
+is published to a package registry. Before installing, check each archive and `checksums.txt`
+against the attestation, and each archive against `checksums.txt`, as
+[Verifying a release by hand](../releasing.md#verifying-a-release-by-hand) shows. Then install both
+archives into the host's project. The helper has one peer, the harness at exactly its own version,
+and no other dependency.
 
 Install the harness once. The helper reads each call's receipt session from the copy of the harness
 it resolves. A second copy, such as one nested under the helper, holds no session, so every call is
@@ -132,9 +135,14 @@ Rules for the host:
   A new principal, a new pin or a new run is a new helper.
 - **Declare the tools as the helper built them.** Each tool is declared on the helper's source,
   which carries `gatewayReceipt`, so the harness verifies every result before it keeps any of it.
-  Do not call a tool's `execute` yourself, and do not put it on another source.
+  Do not call a tool's `execute` yourself, and do not put it on another source. Put on a source
+  without `gatewayReceipt`, its call is refused with nothing sent, in a delegated run or not, in
+  both languages: the harness hands such a call no gateway context (`not-admitted`), and under a
+  delegation bound to a scope identifier it refuses the source before the call.
 - **Close the helper when the run ends.** Closing ends the front session. Every later call and
-  observation is refused (`not-admitted`).
+  observation is refused (`not-admitted`). Closing while the session's `initialize` is in flight
+  waits for it, within the helper's observation bound, sends no `notifications/initialized` after
+  it, and ends the session the front opened.
 - **Name the source as the gateway serves it.** `id` and `trust` are the host's. Where the front
   serves a scope, declare it as the source's `gatewayScope`: the helper sends no scope, and the
   harness refuses a receipt of another scope.
@@ -335,15 +343,13 @@ that needs more raises the bound in its policy. An observation is bounded by the
 
 ## What the helper does not establish
 
-- **An `execute` moved to another source (TypeScript).** A host can copy a tool's `execute` onto a
-  source declared without `gatewayReceipt`. In a delegated run the harness still hands that call a
-  gateway context, so its result reaches the run unverified. The helper cannot see from a call which
-  declaration it came through. Declare the tools only as the helper built them.
-- **One helper for each run and principal** is a rule for the host. The helper does not enforce it.
-  A helper shared between runs or principals shares one front session.
-- **Closing during the first `initialize` (TypeScript).** `close()` aborts an `initialize` still in
-  flight, but a session the front already made is not ended. It lasts until the front's idle limit.
-  The Go helper ends it.
+- **One helper for each run and principal** is a rule for the host. The helper does not enforce it:
+  a call names no run or principal it could check. A helper shared between runs or principals
+  shares one front session and its rate window, so one caller's calls can be refused for the
+  other's, and one caller's close ends the other's tools. No result or receipt crosses between them.
+- **A context the host makes (TypeScript).** The package's internal `beginGatewayInvocation` can be
+  imported. A host that makes a gateway context with it and calls a tool's `execute` itself gets
+  the front's result, unverified, in its own code. Call tools only through the harness.
 - **A replaced `fetch` or another proxy (TypeScript).** A `fetch` replaced before the helper's module
   loads, or a proxy set by any means other than Node's environment switch, is not noticed.
 - **Certificate checks turned off later (TypeScript).** Node reads `NODE_TLS_REJECT_UNAUTHORIZED`

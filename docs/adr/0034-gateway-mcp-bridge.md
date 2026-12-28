@@ -96,7 +96,6 @@ in both, except where the Go package differs:
 - The credentials callback must not call `Close`: `Close` waits for the request the callback is
   serving, so it would wait on itself. A callback that ignores its context holds that request, and
   `Close` with it, until it returns.
-- A tool's executor lifted onto another declaration is held by the Go harness (§5).
 
 ### 2. Its own minimal client, over streamable HTTP only
 
@@ -255,12 +254,11 @@ with the one whose records a reader trusts. The helper refuses to run for a sour
 by its surface: a call runs only through the tool declarations the helper builds, each on the
 source it builds with `gatewayReceipt`, and the helper offers no executor of its own for a host to
 declare elsewhere. A call's gateway context names its receipt session and, in a delegated run, its
-scope; it does not name the declaration. The package also makes one for a delegated run's call to
-a source declared without `gatewayReceipt`, so the helper cannot refuse, from the call alone, an
-executor a host lifted out of its declaration into another. That is not established in TypeScript.
-The Go package holds it: the Go harness begins a gateway invocation only for a source that carries
-`gatewayReceipt`, and the key that carries it is unexported, so an executor lifted onto a source
-without one is refused (`not-admitted`) with nothing sent. Lifted onto another source that carries
+scope; it does not name the declaration. Both languages hold an executor lifted onto a source
+without `gatewayReceipt` (note of 2026-12-28): the call gets no gateway context and is refused
+(`not-admitted`) with nothing sent, or, under a delegation bound to a scope identifier, the package
+refuses the source before the call. The Go harness begins a gateway invocation only for a source
+that carries `gatewayReceipt`, under an unexported key. Lifted onto another source that carries
 `gatewayReceipt`, the call runs, and the package holds its result to that source's receipt
 verification.
 
@@ -480,3 +478,44 @@ The maintainer settled four choices before the build.
    (`descriptor-pin-missing`). With the pin, the package's verifier holds each signed receipt to
    the approved descriptors. Considered: allowing it, and documenting the weaker property. The
    hold on the descriptors would then rest on the front's unsigned listing data alone.
+
+## Note, 2026-12-28
+
+Issue #479. Moved out of "not established":
+
+- **An executor lifted onto a source without `gatewayReceipt`, in TypeScript.** It holds, and held
+  at v0.20.0: §5 said otherwise. The TypeScript package begins a gateway invocation for such a
+  source only in a run whose delegation is bound to a scope identifier, and under such a delegation
+  it refuses a gateway source without `gatewayReceipt` at binding and at every call, before the
+  invocation would begin (RFC 0030 §2). In every other run the call gets no gateway context, and
+  the helper refuses it (`not-admitted`) with nothing sent. A test holds the four postures: no
+  delegation on a gateway source and on another source, an unbound delegation, a bound one.
+- **Closing during an `initialize`.** In both languages, close cancelled an `initialize` in flight,
+  and a session the front had already opened lasted until the front's idle limit. The Go helper did
+  too; its test set the closed flag instead of calling close. Close now waits for the `initialize`,
+  within the observation bound, sends no `notifications/initialized` once it has begun, and ends
+  the session the front opened with a `DELETE`. Close can therefore take up to that bound (at most
+  30 seconds). No `initialize` begins after close.
+- **The release checks.** The release and the packed smoke refuse a harness peer marked in
+  `peerDependenciesMeta`. The receipt proof (test 12) refuses a consumer whose live tests were
+  skipped, matched nothing, or did not pass by name.
+
+Still not established:
+
+- **One helper for each run and principal.** It stays a rule for the host. The helper cannot tell
+  runs or principals apart: a call's gateway context names a receipt session and a scope, and no
+  run or principal, and the bearer may change between any two requests. Two callers on one helper
+  share the front's rate window, so one caller's calls can be refused (`gateway-refused`) for the
+  other's; one caller's close ends the other's tools (`not-admitted`); and the credentials callback
+  cannot tell which caller a listing or an `initialize` serves. No result or receipt crosses: each call
+  names its own receipt session, and the front holds each request to its own bearer. Enforcing the
+  rule needs the package's gateway context to name the run, a change to the harness's contract.
+- **A context made by the host (TypeScript).** The package's `beginGatewayInvocation` is internal
+  but reachable as a module of the package. A host that makes a context with it and calls a tool's
+  `execute` itself runs the call, and the result reaches only the host's own code, unverified. The
+  Go key is unexported.
+- **A replaced `fetch`, another proxy, a certificate setting changed later, and the unsigned
+  listing** (§3, §4): unchanged.
+- **A listing that fails for a passing reason.** The package reads a failed observation as a
+  changed one and refuses the source for the rest of the run. Whether a timeout, a busy front or a
+  dropped connection should refuse only the call is open.

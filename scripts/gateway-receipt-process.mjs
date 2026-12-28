@@ -244,3 +244,33 @@ export async function runProducerSession(program, argv, {
   if (failure) throw failure
   if (!completed) throw Error('producer consumer callback did not complete')
 }
+
+// A consumer command that exits 0 proves nothing where its live tests did not run: a test that skips without the
+// fixture, one renamed out of the -test.run pattern, and a file renamed away from the vitest filter all exit 0. These
+// read what the run reports and refuse unless the live tests ran and passed.
+
+/** Refuses Go `-test.v` output unless each of `names` passed as a top-level test and no test was skipped. */
+export function requireGoTestsPassed(output, names) {
+  if (typeof output !== 'string' || !Array.isArray(names) || names.length === 0) throw Error('a Go consumer check needs its output and the live tests it must run')
+  if (/^testing: warning: no tests to run$/m.test(output)) throw Error('the Go consumer ran no test')
+  const skipped = output.match(/^\s*--- SKIP: (\S+)/m)
+  if (skipped) throw Error('the Go consumer skipped ' + skipped[1])
+  for (const name of names) {
+    if (!/^Test[A-Za-z0-9_]*$/.test(name)) throw Error('not a Go test name: ' + name)
+    if (!new RegExp('^--- PASS: ' + name + ' \\(', 'm').test(output)) throw Error('the Go consumer did not pass ' + name)
+  }
+}
+
+/** Refuses a vitest JSON report unless each of `files` ran tests, and every test of the run passed. */
+export function requireVitestTestsPassed(report, files) {
+  if (!Array.isArray(files) || files.length === 0) throw Error('a vitest consumer check needs the files it must run')
+  const results = Array.isArray(report?.testResults) ? report.testResults : []
+  const tests = results.flatMap(result => Array.isArray(result?.assertionResults) ? result.assertionResults : [undefined])
+  const other = tests.find(test => test?.status !== 'passed')
+  if (results.length === 0 || other !== undefined) throw Error('the vitest consumer did not pass ' + (other === undefined ? 'any test' : JSON.stringify(other?.fullName ?? other?.title ?? null) + ' (' + (other?.status ?? 'no status') + ')'))
+  if (report.success !== true || report.numPendingTests !== 0 || report.numTodoTests !== 0 || report.numFailedTests !== 0 || report.numPassedTests !== tests.length) throw Error('the vitest consumer report does not hold together')
+  for (const file of files) {
+    const ran = results.filter(result => typeof result.name === 'string' && (result.name === file || result.name.endsWith('/' + file)))
+    if (ran.length !== 1 || ran[0].assertionResults.length === 0) throw Error('the vitest consumer ran no test of ' + file)
+  }
+}

@@ -293,9 +293,10 @@ jobs:
       # Both packages' versions are the tag without its v, or the job refuses:
       # each tarball's name and the version a consumer reads inside it must
       # agree with the tag. The helper names the harness as its one peer, at
-      # that exact version, and lists no dependency, so a host that installs
-      # both resolves one copy of the harness (ADR-0034, section 1). Anything
-      # else, in the manifest or the lockfile, refuses the release.
+      # that exact version, required (no peerDependenciesMeta), and lists no
+      # dependency, so a host that installs both resolves one copy of the
+      # harness (ADR-0034, section 1). Anything else, in the manifest or the
+      # lockfile, refuses the release.
       - name: Require the package versions to equal the tag
         id: version
         shell: bash
@@ -321,6 +322,8 @@ jobs:
                                ('package-lock.json at packages/gateway-bridge', lock.get('packages/gateway-bridge', {}))):
               if entry.get('peerDependencies') != peers:
                   problems.append('%s declares the peers %s; the tag %s needs exactly %s' % (where, json.dumps(entry.get('peerDependencies')), tag, json.dumps(peers)))
+              if entry.get('peerDependenciesMeta'):
+                  problems.append('%s lists peerDependenciesMeta; the harness is the helper\'s one required peer' % where)
               for field in ('dependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies'):
                   if entry.get(field):
                       problems.append('%s lists %s; the helper has the harness as its one peer and no dependency' % (where, field))
