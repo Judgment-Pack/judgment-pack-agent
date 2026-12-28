@@ -37,6 +37,16 @@ export function installedCopies(projectRoot,name){
  return found.sort()
 }
 
+/**
+ * Holds the installed helper's manifest to the release's rule (ADR-0034, section 1): at `version`, the harness its one
+ * peer at exactly that version, required (no peerDependenciesMeta), and no dependency of any kind.
+ */
+export function checkBridgeManifest(manifest,version){
+ assert.equal(manifest.version,version)
+ assert.deepEqual(manifest.peerDependencies,{[HARNESS]:version})
+ for(const field of ['dependencies','optionalDependencies','bundleDependencies','bundledDependencies','peerDependenciesMeta'])assert.equal(manifest[field],undefined,field)
+}
+
 /** The file a module at `from` loads for `specifier`, by Node's lookup through node_modules. */
 export const resolvedFrom=(from,specifier)=>realpathSync(createRequire(from).resolve(specifier))
 
@@ -115,10 +125,7 @@ export function bridgePackedSmoke(){
   writeFileSync(join(temporary,'package.json'),'{"private":true,"type":"module"}\n')
   execFileSync(npm,['install','--ignore-scripts','--no-audit','--no-fund',harness,bridge],{cwd:temporary,stdio:'inherit'})
   const bridgeRoot=join(temporary,'node_modules','@judgment-pack','gateway-bridge')
-  const manifest=JSON.parse(readFileSync(join(bridgeRoot,'package.json'),'utf8'))
-  assert.equal(manifest.version,version)
-  assert.deepEqual(manifest.peerDependencies,{[HARNESS]:version})
-  for(const field of ['dependencies','optionalDependencies','bundleDependencies','bundledDependencies'])assert.equal(manifest[field],undefined,field)
+  checkBridgeManifest(JSON.parse(readFileSync(join(bridgeRoot,'package.json'),'utf8')),version)
   // The helper's emitted modules import only Node's own modules and its one peer.
   inspectEmittedModules(bridgeRoot)
   validateRuntimeDependencies(bridgeRoot)
