@@ -13,6 +13,7 @@ import (
 	"github.com/Judgment-Pack/judgment-pack-agent/go/adapter/wire"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
+	"github.com/Judgment-Pack/judgment-pack-agent/go/internal/owntools"
 )
 
 // ADR-0033: the host's hooks before and after a model call and a tool call, and at an approval. A hook is the host's
@@ -71,7 +72,8 @@ type HostHooks struct {
 	BeforeModel func(context.Context, HookModelRequest) (HookAnswer, error)
 	// AfterModel may only refuse the answer: a hook never changes what the model wrote.
 	AfterModel func(context.Context, HookModelAnswer) (HookAnswer, error)
-	// BeforeTool may change the call's arguments or refuse it.
+	// BeforeTool may change the call's arguments or refuse it. It and AfterTool hold the calls of the host's tools; the
+	// package's own tools, delegate_tasks among them, pass neither (ADR-0033, #470).
 	BeforeTool func(context.Context, HookToolCall) (HookAnswer, error)
 	// AfterTool may replace the result or refuse it.
 	AfterTool func(context.Context, HookToolResult) (HookAnswer, error)
@@ -353,6 +355,22 @@ func (c *SessionContext) HookModelAnswer(ctx context.Context, role string, respo
 
 // HookRecordedWriteRefusal is why a before-tool hook's change to a write the durable writer records is refused (ADR-0033).
 const HookRecordedWriteRefusal = "a hook may not change a write the run records"
+
+// PackageTool marks a tool the package itself declares beside the host's tools, such as the delegation coordinator's
+// delegate_tasks (ADR-0033, #470): the host's before-tool and after-tool hooks hold none of its calls. Only the package
+// holds the mark; any other, nil among them, leaves the tool as it was.
+func PackageTool(tool HostTool, mark *owntools.Mark) HostTool {
+	if mark == owntools.Package {
+		tool.packageTool = true
+	}
+	return tool
+}
+
+// packageOwned is a tool the package declared itself among the session's host tools: one it marked, or its registered
+// delegate_plan_steps (RegisteredTaskDelegationTool), which only the run writer makes.
+func packageOwned(tool HostTool) bool {
+	return tool.packageTool || tool.taskDelegation != nil
+}
 
 // hookToolCall runs the host's before-tool hook on a call of a host tool, after the output guard and before the source
 // gate: a refusal refuses the call, and a change is the call the gate then holds. A call the person's approval binds is

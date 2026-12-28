@@ -28,6 +28,7 @@ import { dataMarker, frameData } from './framing'
 import { DelegationRefused, narrowChild, openChildPrincipal, refusalDetail, type PrincipalRecord, type RunPrincipal } from './principal'
 import { runModels, type RunModels } from './host'
 import { testCallCapFailure, resolveSessionPolicy, delegatedRoleSession, contextualSession, type ExecutionLink, type SessionContext } from './context/session'
+import { packageTool } from './context/packageTools'
 
 /** Shared execution policy. Feature adapters supply capabilities, never larger child allowances. */
 export interface DelegationOptions {
@@ -1040,7 +1041,8 @@ function delegationEngine(engine: Engine, options: DelegationOptions = {}): Engi
       commitReuse()
       return answered
     }
-    const delegate:HostTool={...delegationTool(profiles),execute:(args,toolSignal)=>executeDelegation(readDelegationRequest(args),toolSignal)}
+    // ADR-0033 (#470): delegate_tasks is the package's own tool, which the host's tool hooks never hold.
+    const delegate:HostTool=packageTool({...delegationTool(profiles),execute:(args,toolSignal)=>executeDelegation(readDelegationRequest(args),toolSignal)})
     const taskDelegate=persistence&&session.context?.taskSteps===true?persistence.writer.taskDelegationTool(persistence,executeDelegation):undefined
     const parentLink: ExecutionLink = {attach:context=>{
       shared.attach(context)

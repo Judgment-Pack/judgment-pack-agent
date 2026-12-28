@@ -172,7 +172,10 @@ type HostTool struct {
 	// Original-writer capability; absent from every public declaration and wire format.
 	taskDelegation *taskDelegationRegistration
 	// #229: a job tool's capability, absent from every public declaration and wire format as well.
-	job           *jobToolSeam
+	job *jobToolSeam
+	// ADR-0033 (#470): a tool the package declares itself beside the host's (PackageTool), which the host's tool hooks
+	// never hold; absent from every public declaration and wire format, and never set by a host.
+	packageTool   bool
 	Taxonomy      *wire.ToolTaxonomy
 	TaxonomyLimit *TaxonomyLimit
 	Annotations   map[string]bool

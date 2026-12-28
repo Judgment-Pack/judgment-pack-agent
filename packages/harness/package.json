@@ -44,7 +44,8 @@
     "./history/captureCollector": null,
     "./history/nativeBindings": null,
     "./storage/nativePlanPause": null,
-    "./storage/leaseViewOwner": null
+    "./storage/leaseViewOwner": null,
+    "./context/packageTools": null
   },
   "files": [
     "dist",

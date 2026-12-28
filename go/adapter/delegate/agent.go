@@ -3,6 +3,7 @@ package delegate
 import (
 	"context"
 	"encoding/json"
+	"github.com/Judgment-Pack/judgment-pack-agent/go/internal/owntools"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/internal/providerrelease"
 	"strings"
 	"sync"
@@ -783,7 +784,8 @@ func (l agentLink) Attach(context *runcontext.SessionContext) {
 func (c *coordinator) handoffTool() runcontext.HostTool {
 	declared := turn.DelegationTool(c.profiles)
 	taxonomy := wire.CloneTaxonomy(wire.TaxonomyFromContract(declared.Taxonomy))
-	tool := runcontext.HostTool{Name: declared.Name, Taxonomy: taxonomy, Description: declared.Description, InputSchema: declared.InputSchema, Interaction: "delegation"}
+	// ADR-0033 (#470): the package's own tool, which the host's tool hooks never hold.
+	tool := runcontext.PackageTool(runcontext.HostTool{Name: declared.Name, Taxonomy: taxonomy, Description: declared.Description, InputSchema: declared.InputSchema, Interaction: "delegation"}, owntools.Package)
 	tool.Execute = func(context.Context, json.RawMessage) (runcontext.ToolResult, error) {
 		return runcontext.ToolResult{}, failure.Authored("configuration", "delegate_tasks ends the parent's invocation on an agent capability; it is never awaited inside it. No task was started.", "desk")
 	}

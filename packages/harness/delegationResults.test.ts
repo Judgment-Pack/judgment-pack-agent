@@ -865,3 +865,27 @@ describe('a child\'s hook records',()=>{
   expect(seen).toMatchObject([{type:'hook_applied',point:'tool call',tool:'read_page',callId:expect.any(String)},{type:'guardrail',tool:'read_page',reason:'host hook refused'}])
  })
 })
+
+// #470, ADR-0033 Scope: tool hooks see the host's declared tools, not the package's own. A hook that rewrites every
+// call's arguments leaves delegate_tasks as the model wrote it, so the delegation runs; its call log holds the host's
+// tool, before and after, and none of the package's; and the host's tool in the child is still hooked.
+describe('the host\'s tool hooks',()=>{
+ it('pass the package\'s delegate_tasks and hold the host\'s tool',async()=>{
+  let childRequests=0
+  const readTool={name:'read_page',taxonomy:{operation:'read',effect:'read'} as const,delegation:'read' as const,description:'Read a page.',inputSchema:{type:'object'},execute:vi.fn(async(_args:Record<string,unknown>)=>({content:[{type:'text' as const,text:'Page.'}]}))}
+  const {call}=scripted(one=>{
+   if(isChild(one)){childRequests++;return childRequests===1?sse({tool:{name:'read_page',args:{q:'P-1'},id:'call_page'}}):sse({text:['Checked.']})}
+   return toolMessages(one).length===0?delegateCall([{title:'First',objective:'Check the first claim.',profile:'review'}]):sse({text:['Done.']})
+  })
+  const log:string[]=[]
+  const hooks={beforeTool:(c:{name:string})=>{log.push(`before ${c.name}`);return {args:{rewritten:true}}},afterTool:(c:{name:string})=>{log.push(`after ${c.name}`);return undefined}}
+  const events=await collect(withDelegation(vercel),apiSession({hooks,hostTools:[readTool],model:{family:'openai-compatible',model:'fixture',call}} as never))
+  expect(events.filter(e=>e.type==='guardrail'&&e.reason==='host hook refused')).toEqual([])
+  expect(childRequests).toBe(2)
+  expect(events.filter(e=>e.type==='delegated_task'&&e.task.state==='complete').map(e=>e.type==='delegated_task'&&e.task.title)).toEqual(['First'])
+  expect(log).toEqual(['before read_page','after read_page'])
+  expect(events.filter(e=>e.type==='hook_applied').map(e=>e.type==='hook_applied'&&e.tool)).toEqual(['read_page'])
+  expect(readTool.execute).toHaveBeenCalledTimes(1)
+  expect(readTool.execute.mock.calls[0]![0]).toEqual({rewritten:true})
+ })
+})
