@@ -561,13 +561,21 @@ func TestACallRunsOnlyThroughTheHelpersOwnDeclarations(t *testing.T) {
 	tools := b.Tools()
 	_, err := tools[0].Execute(context.Background(), json.RawMessage(`{"id":7}`))
 	wantRefusal(t, err, NotAdmitted, NotStarted)
-	lifted := tools[0]
-	lifted.Source = &runcontext.ToolSource{Kind: "custom", ID: "elsewhere", Trust: "connected", Version: "1"}
-	done := callThroughGate(t, []runcontext.HostTool{lifted}, "query", `{"id":7}`, "")
-	if done.ran {
+	// Lifted onto a source the package declares and runs, a gateway one or another, that carries no
+	// gateway receipt: the package hands the call no gateway invocation, so the helper refuses it.
+	for _, kind := range []string{"custom", "gateway"} {
+		lifted := tools[0]
+		lifted.Source = &runcontext.ToolSource{Kind: kind, ID: "elsewhere", Trust: "connected", Version: "1",
+			VerifyReceipt: func(context.Context, runcontext.ReceiptEvidence) (bool, error) { return true, nil },
+			ToolListDigest: runcontext.ToolListDigest([]runcontext.ListedTool{{Name: lifted.Name, Description: lifted.Description, InputSchema: lifted.InputSchema, Taxonomy: lifted.Taxonomy}})}
+		if kind == "gateway" {
+			lifted.Source.GatewayScope = &runcontext.GatewayScope{Authority: "gateway:test", Source: "tickets/live"}
+		}
+		done := callThroughGate(t, []runcontext.HostTool{lifted}, "query", `{"id":7}`, "")
+		if done.declared != nil || !done.ran || done.receiptSession != "" {
+			t.Fatalf("%s: declared %v, ran %v, receipt session %q", kind, done.declared, done.ran, done.receiptSession)
+		}
 		wantRefusal(t, done.err, NotAdmitted, NotStarted)
-	} else if done.declared == nil && done.gateErr == nil {
-		t.Fatal("the lifted call was neither run nor refused")
 	}
 	// Declared as a host tool of its own: the package runs it with no gateway invocation.
 	plain := tools[0]
@@ -586,7 +594,7 @@ func TestACallRunsOnlyThroughTheHelpersOwnDeclarations(t *testing.T) {
 		t.Fatalf("sent %v", fr.methods())
 	}
 	// Through the helper's own declarations the package verifies the front's receipt and keeps it.
-	done = callThroughGate(t, b.Tools(), "query", `{"id":7}`, "")
+	done := callThroughGate(t, b.Tools(), "query", `{"id":7}`, "")
 	if done.err != nil || done.gateErr != nil {
 		t.Fatalf("the declared call: %v, %v", done.err, done.gateErr)
 	}
