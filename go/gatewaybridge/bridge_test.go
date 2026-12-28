@@ -566,7 +566,7 @@ func TestACallRunsOnlyThroughTheHelpersOwnDeclarations(t *testing.T) {
 	for _, kind := range []string{"custom", "gateway"} {
 		lifted := tools[0]
 		lifted.Source = &runcontext.ToolSource{Kind: kind, ID: "elsewhere", Trust: "connected", Version: "1",
-			VerifyReceipt: func(context.Context, runcontext.ReceiptEvidence) (bool, error) { return true, nil },
+			VerifyReceipt:  func(context.Context, runcontext.ReceiptEvidence) (bool, error) { return true, nil },
 			ToolListDigest: runcontext.ToolListDigest([]runcontext.ListedTool{{Name: lifted.Name, Description: lifted.Description, InputSchema: lifted.InputSchema, Taxonomy: lifted.Taxonomy}})}
 		if kind == "gateway" {
 			lifted.Source.GatewayScope = &runcontext.GatewayScope{Authority: "gateway:test", Source: "tickets/live"}
