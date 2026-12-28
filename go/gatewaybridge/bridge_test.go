@@ -832,19 +832,25 @@ func closingBegun(b *Bridge) {
 
 // Close that begins while the front holds the initialize, or the notice after it: Close waits for it,
 // sends no notice once it began, and ends the session the front opened, with the DELETE naming it.
-// The front answers only after Close set its flag.
+// The front answers only after Close set its flag, as it would, or refusing the notice: the session
+// it opened is ended either way.
 func TestCloseDuringAnInitializeEndsTheSession(t *testing.T) {
-	for _, held := range []string{"initialize", "initialized"} {
+	for _, held := range []string{"initialize", "initialized", "initialized refused"} {
 		t.Run(held, func(t *testing.T) {
+			kind, refuse := strings.CutSuffix(held, " refused")
 			f := newFixture(t)
 			fr := startFront(t, f, nil, "127.0.0.1")
 			arrived, release := make(chan struct{}), make(chan struct{})
 			unrelease := sync.OnceFunc(func() { close(release) })
 			defer unrelease()
-			fr.on(held, func(s seen, w http.ResponseWriter) {
+			fr.on(kind, func(s seen, w http.ResponseWriter) {
 				close(arrived)
 				<-release
-				fr.profile(held, s, w)
+				if refuse {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				fr.profile(kind, s, w)
 			})
 			var mu sync.Mutex
 			var purposes []Purpose
@@ -866,7 +872,7 @@ func TestCloseDuringAnInitializeEndsTheSession(t *testing.T) {
 				t.Fatal("an observation passed while the helper was closing")
 			}
 			want, asked := "initialize,DELETE", "initialize,end"
-			if held == "initialized" {
+			if kind == "initialized" {
 				want, asked = "initialize,notifications/initialized,DELETE", "initialize,initialized,end"
 			}
 			if got := strings.Join(fr.methods(), ","); got != want {
