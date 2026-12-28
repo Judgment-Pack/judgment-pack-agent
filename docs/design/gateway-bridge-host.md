@@ -142,7 +142,9 @@ Rules for the host:
 - **Close the helper when the run ends.** Closing ends the front session. Every later call and
   observation is refused (`not-admitted`). Closing while the session's `initialize` is in flight
   waits for it, within the helper's observation bound, sends no `notifications/initialized` after
-  it, and ends the session the front opened.
+  it, and ends the session the front opened. A second close answers when the first has ended the
+  session. Never close the helper from the credentials callback, in either language: close waits
+  for the request the callback is serving.
 - **Name the source as the gateway serves it.** `id` and `trust` are the host's. Where the front
   serves a scope, declare it as the source's `gatewayScope`: the helper sends no scope, and the
   harness refuses a receipt of another scope.
@@ -207,9 +209,10 @@ func (run RunCredentials) Credentials(ctx context.Context, request gatewaybridge
   context). A callback that throws, answers after the signal ends or answers another shape refuses
   the request (`credentials-unavailable`), and nothing is sent.
 - **The bearer.** Not empty, at most 8 KiB, visible ASCII only. The next request asks again. A
-  token refreshed after a call's `401` is used on the next request. A `401` on a listing ends the
-  source for the run ("Refusals", below), so keep the token current before each request rather
-  than refreshing after a refusal.
+  token refreshed after a call's `401` is used on the next request. After a `401` on a listing the
+  helper lists once more and asks the callback again; a second `401` ends the source for the run
+  ("Refusals", below). So keep the token current before each request rather than relying on that
+  one retry.
 - **The delegation.** In a delegated run every call needs one (`delegation-missing`). In a run with
   no delegation a delegation is refused (`delegation-unexpected`). Listings, `initialize` and the
   end of the session carry the bearer only. The authorization value is at most 256 bytes, the proof
@@ -327,14 +330,25 @@ rest of the run, before any call.
 
 **Any refusal at an observation ends the source for the run**, not only those six. The harness
 asks the helper for the snapshot it observes before each call, the helper lists the front's tools,
-and the harness reads a listing that failed as a listing that changed. So a `401`, a `busy`
-front, a timeout or a dropped connection at that listing (`unauthenticated`, `busy`, `timeout`,
-`connection-failed`, `transport-session-expired` and the rest) refuses that call and every later
-call of the source in the run, with nothing sent for them. The host then sees the harness's
-violation, which says the tool list is no longer the approved one, and not the helper's code.
-"Try again" in the table holds for a call's own request. After a refused listing, try again in a
-new run with a new helper. An expired token usually shows at a listing first: answer a current
+and the harness reads a listing that failed as a listing that changed. One failure for a passing
+reason no longer does that: the helper lists once more before it gives up, within the same
+observation bound (10 seconds by default), and the second answer is checked as a first one is. The
+passing reasons are a timeout, a failed or dropped connection, and a front that answered `503`,
+`429` or `401`, at the listing or at the `initialize` that opens its session. Between the two the
+helper waits only for a `Retry-After` the front names in seconds, and for at most one second. An
+expired session already had its one resend, and that resend is the second listing.
+
+Two failures do end the source: if the second listing fails too, or the first failed for any other
+reason (a `403`, another `4xx`, a redirect, an answer that fails a check), that call and every later
+call of the source in the run are refused, with nothing sent for them. The host then sees the
+harness's violation, which says the tool list is no longer the approved one, and not the helper's
+code. "Try again" in the table holds for a call's own request. After a refused listing, try again
+in a new run with a new helper. An expired token usually shows at a listing first: answer a current
 token from the callback every time.
+
+Each listing now has at most half the observation bound before the helper ends it and lists once
+more. A front that takes longer than that for every listing fails the observation where it used to
+answer; raise the bound (at most 30 seconds) for such a front.
 
 A call runs under the source's call bound, 30 seconds by default. The front waits up to 45 seconds
 for the gateway, so a slow read can end `timeout` with an unknown outcome under the default. A host

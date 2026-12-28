@@ -39,6 +39,9 @@ const (
 	statementMeta = "io.judgment-pack/descriptorStatement"
 	expiredCode   = "transport_session_unknown"
 	notServed     = "descriptor-snapshot-not-served"
+	// retryWait is the longest wait a front's Retry-After is honoured for between an observation's
+	// two listings.
+	retryWait = time.Second
 	// widestID is the widest id the helper draws, so a message checked once is within the bound
 	// whatever id it is sent under.
 	widestID = 9007199254740991
@@ -52,6 +55,7 @@ var (
 	overloadCodes = map[string]bool{"front_full": true, "admission_closed": true}
 	unsentCodes   = map[string]bool{"front_identity_unavailable": true, "front_dial_refused": true}
 	sessionID     = regexp.MustCompile(`^[!-~]{1,256}$`)
+	waitSeconds   = regexp.MustCompile(`^[0-9]{1,9}$`)
 )
 
 // Pin is what the person approved, as the host gives it to the helper.
@@ -143,6 +147,9 @@ type Bridge struct {
 	cancels   map[int64]context.CancelFunc
 	nextWork  int64
 	closeOnce sync.Once
+	// paused, where set, is told when an observation begins its wait before the second listing:
+	// for the helper's own tests only.
+	paused func(time.Duration)
 }
 
 // New makes the helper. Nothing is sent: the transport, the endpoint, the pin and the tools are
@@ -373,30 +380,49 @@ func integer(v *runcontext.Value) bool {
 	return !math.IsInf(n, 0) && n == math.Trunc(n)
 }
 
+// namedWait is the wait an answer names in Retry-After, as whole seconds, within the cap; a date or
+// any other form names none.
+func namedWait(a answer) time.Duration {
+	if !waitSeconds.MatchString(a.retryAfter) {
+		return 0
+	}
+	seconds, _ := strconv.Atoi(a.retryAfter)
+	return min(time.Duration(seconds)*time.Second, retryWait)
+}
+
+// refused is the refusal an answer's status other than 200 gives.
+func refused(purpose Purpose, a answer) *Refusal {
+	code, text := frontCode(a)
+	var front any
+	if text {
+		front = code
+	}
+	switch {
+	case a.status == 401:
+		outcome := NotStarted
+		if purpose == PurposeCall {
+			outcome = Refused
+		}
+		return refusalWith(Unauthenticated, outcome, front)
+	case a.status == 403:
+		return refusalWith(Forbidden, NotStarted, front)
+	case a.status >= 400 && a.status < 500:
+		return refusalWith(RefusedByFront, NotStarted, front)
+	case a.status == 503 && text && busyCodes[code]:
+		return refusalWith(Busy, NotStarted, front)
+	}
+	return refusal(MalformedAnswer, Unknown)
+}
+
 // result is the answer's JSON-RPC result, or the refusal its status, framing or error names. id 0
 // matches no answer.
 func result(purpose Purpose, a answer, id int64) (*runcontext.Value, error) {
 	if a.status != 200 {
-		code, text := frontCode(a)
-		var front any
-		if text {
-			front = code
+		r := refused(purpose, a)
+		if a.status == 401 || a.status == 429 || a.status == 503 {
+			r.passing, r.wait = true, namedWait(a)
 		}
-		switch {
-		case a.status == 401:
-			outcome := NotStarted
-			if purpose == PurposeCall {
-				outcome = Refused
-			}
-			return nil, refusalWith(Unauthenticated, outcome, front)
-		case a.status == 403:
-			return nil, refusalWith(Forbidden, NotStarted, front)
-		case a.status >= 400 && a.status < 500:
-			return nil, refusalWith(RefusedByFront, NotStarted, front)
-		case a.status == 503 && text && busyCodes[code]:
-			return nil, refusalWith(Busy, NotStarted, front)
-		}
-		return nil, refusal(MalformedAnswer, Unknown)
+		return nil, r
 	}
 	if !a.json {
 		return nil, refusal(MalformedAnswer, Unknown)
@@ -537,12 +563,22 @@ func (b *Bridge) current(ctx context.Context) (string, error) {
 // renew is the session after expired met the front's unknown-session answer: a new one, opened once
 // for every request that met it.
 func (b *Bridge) renew(ctx context.Context, expired string) (string, error) {
+	b.forget(expired)
+	return b.current(ctx)
+}
+
+func (b *Bridge) forget(expired string) {
 	b.mu.Lock()
 	if b.session == expired {
 		b.session = ""
 	}
 	b.mu.Unlock()
-	return b.current(ctx)
+}
+
+func (b *Bridge) isClosed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed
 }
 
 // expired is whether an answer is the front's answer to an unknown transport session, the one answer
@@ -597,7 +633,7 @@ func (b *Bridge) CurrentDescriptorSnapshot(ctx context.Context) ([]byte, error) 
 		return nil, err
 	}
 	defer b.end(work)
-	listed, err := b.send(bounded, PurposeList, "tools/list", "{}", ListAnswerBytes, nil)
+	listed, err := b.list(bounded)
 	if err != nil {
 		return nil, err
 	}
@@ -605,6 +641,101 @@ func (b *Bridge) CurrentDescriptorSnapshot(ctx context.Context) ([]byte, error) 
 		return nil, err
 	}
 	return append([]byte{}, b.pin.bytes...), nil
+}
+
+// list is an observation's listing, and once more after a passing failure (ADR-0034, note of
+// 2026-12-28). The two share the observation's bound: the first has at most half of what is left of
+// it, the second the rest. The answer that ends the observation is compared with the pin, whichever
+// listing it answered.
+func (b *Bridge) list(bounded context.Context) (*runcontext.Value, error) {
+	share := b.timeout
+	if deadline, ok := bounded.Deadline(); ok {
+		share = time.Until(deadline)
+	}
+	first, stop := context.WithTimeout(bounded, max(share/2, time.Millisecond))
+	defer stop()
+	ctx := first
+	for last := false; ; last = true {
+		listed, resend, err := b.listOnce(ctx, last)
+		if err == nil && !resend {
+			return listed, nil
+		}
+		if err != nil {
+			if last {
+				return nil, err
+			}
+			wait, ok := b.passing(err, ctx, bounded)
+			if !ok || !b.pause(bounded, wait) {
+				return nil, err
+			}
+		}
+		ctx = bounded
+	}
+}
+
+// listOnce is one listing in the current session. The front's answer to an unknown session forgets
+// that session and answers resend, for the observation's second listing to open a new one; on the
+// second listing it is refused.
+func (b *Bridge) listOnce(ctx context.Context, last bool) (*runcontext.Value, bool, error) {
+	session, err := b.current(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	got, id, err := b.post(ctx, PurposeList, session, "tools/list", "{}", ListAnswerBytes, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if expired(got, session) {
+		if last {
+			return nil, false, refusal(TransportSessionExpired, NotStarted)
+		}
+		b.forget(session)
+		return nil, true, nil
+	}
+	listed, err := result(PurposeList, got, id)
+	return listed, false, err
+}
+
+// passing is whether a first listing's failure is a passing one, and the wait before the second: its
+// own share of the bound ran out, the connection failed, or the front answered 401, 429 or 503 (with
+// the wait it named). Never once the helper is closed, the caller's context ended or the
+// observation's bound passed.
+func (b *Bridge) passing(err error, try, bounded context.Context) (time.Duration, bool) {
+	if bounded.Err() != nil || b.isClosed() {
+		return 0, false
+	}
+	if try.Err() != nil {
+		return 0, true
+	}
+	r, ok := err.(*Refusal)
+	if !ok {
+		return 0, false
+	}
+	if r.Code == ConnectionFailed {
+		return 0, true
+	}
+	return r.wait, r.passing
+}
+
+// pause waits before the second listing, within the observation's bound: false where no time would be
+// left, or once the bound ends (Close ends it at once).
+func (b *Bridge) pause(bounded context.Context, wait time.Duration) bool {
+	if deadline, ok := bounded.Deadline(); ok && wait >= time.Until(deadline) {
+		return false
+	}
+	if wait > 0 {
+		if b.paused != nil {
+			b.paused(wait)
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-bounded.Done():
+			return false
+		}
+	}
+	return bounded.Err() == nil && !b.isClosed()
 }
 
 // compare is the observation's checks (ADR-0034 §4, 2), each authorized tool against the pin.

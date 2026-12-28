@@ -2,6 +2,7 @@ package gatewaybridge
 
 import (
 	"regexp"
+	"time"
 
 	"github.com/Judgment-Pack/judgment-pack-agent/go/contract"
 	"github.com/Judgment-Pack/judgment-pack-agent/go/failure"
@@ -120,6 +121,10 @@ type Refusal struct {
 	Code      Code
 	Outcome   Outcome
 	FrontCode string
+	// passing is a 401, 429 or 503 answer, after which an observation lists once more, and wait the
+	// time the answer named, within the cap. Neither reaches the host.
+	passing bool
+	wait    time.Duration
 }
 
 func refusal(code Code, outcome Outcome) *Refusal {

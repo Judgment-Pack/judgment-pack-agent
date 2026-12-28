@@ -13,7 +13,7 @@ const requests = read('requests.json')
 const answers = read('answers.json')
 
 interface Sent { name: string; purpose: string; method: string; headers: Record<string, string>; body: string }
-interface Case { name: string; request: 'initialize' | 'list' | 'call'; status: number; contentType?: string; headers?: Record<string, string>; tools?: string[]; body?: string; bodyParts?: (string | { base64: string })[]; code: string | null; outcome?: string; frontCode?: string }
+interface Case { name: string; request: 'initialize' | 'list' | 'call'; status: number; contentType?: string; headers?: Record<string, string>; tools?: string[]; body?: string; bodyParts?: (string | { base64: string })[]; code: string | null; outcome?: string; frontCode?: string; sent?: number }
 
 const fronts: Front[] = []
 afterEach(async () => { await Promise.all(fronts.splice(0).map(f => f.close())) })
@@ -117,9 +117,10 @@ describe('each front answer and the refusal it gives', () => {
         expect({ code: refusal.code, outcome: refusal.outcome, frontCode: refusal.frontCode }).toEqual({ code: c.code, outcome: c.outcome, frontCode: c.frontCode })
         expect(refusal.failure.outcome).toBe(c.outcome)
       }
-      // No answer is ever followed by sending the request again.
+      // An answer is followed by the request sent again only where the vector says so: an observation's second
+      // listing after a passing failure.
       const method = { initialize: 'initialize', list: 'tools/list', call: 'tools/call' }[c.request]
-      expect(front.methods().filter(m => m === method)).toHaveLength(1)
+      expect(front.methods().filter(m => m === method)).toHaveLength(c.sent ?? 1)
     })
   }
 })

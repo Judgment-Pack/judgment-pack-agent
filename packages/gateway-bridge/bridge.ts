@@ -32,6 +32,13 @@ const UNSENT = new Set(['front_identity_unavailable', 'front_dial_refused'])
 const EXPIRED = 'transport_session_unknown'
 const NOT_SERVED = 'descriptor-snapshot-not-served'
 const SESSION_ID = /^[!-~]{1,256}$/
+/** The longest wait a front's `Retry-After` is honoured for between an observation's two listings. */
+const RETRY_WAIT_MILLISECONDS = 1_000
+/**
+ * The front's answers an observation lists once more after (`401`, `429`, `503`), each with the wait the answer named,
+ * as milliseconds within the cap. Kept beside the refusal, never on it: nothing of it reaches the host.
+ */
+const PASSING = new WeakMap<GatewayBridgeRefusal, number>()
 
 /** What the person approved, as the host gives it to the helper. */
 export interface GatewayBridgePin {
@@ -148,6 +155,13 @@ function inputSchema(snapshot: DescriptorSnapshot, tool: string): Record<string,
   return schema
 }
 
+/** The wait an answer names in `Retry-After`, as whole seconds, within the cap; a date or any other form names none. */
+function namedWait(answer: Answer): number {
+  const named = answer.retryAfter
+  if (named === null || !/^[0-9]{1,9}$/.test(named)) return 0
+  return Math.min(Number(named) * 1000, RETRY_WAIT_MILLISECONDS)
+}
+
 /** Whether an answer is the front's answer to an unknown transport session, the one answer a request is sent again for. */
 function expired(answer: Answer, sentSession: string | undefined): boolean {
   return sentSession !== undefined && answer.status === 404 && answer.json && frontCode(answer) === EXPIRED
@@ -171,6 +185,7 @@ class Bridge {
   private session: string | undefined
   private opening: Promise<string> | undefined
   private closed = false
+  private ended: Promise<void> | undefined
   private readonly closing = new AbortController()
   private id = 0
 
@@ -220,12 +235,9 @@ class Bridge {
   private result(purpose: Purpose, answer: Answer, id: number): Record<string, unknown> {
     const { status } = answer
     if (status !== 200) {
-      const code = frontCode(answer)
-      if (status === 401) throw refusal('unauthenticated', purpose === 'call' ? 'refused' : 'not-started', code)
-      if (status === 403) throw refusal('forbidden', 'not-started', code)
-      if (status >= 400 && status < 500) throw refusal('refused-by-front', 'not-started', code)
-      if (status === 503 && typeof code === 'string' && BUSY.has(code)) throw refusal('busy', 'not-started', code)
-      throw refusal('malformed-answer', 'unknown')
+      const failed = this.refused(purpose, answer)
+      if (status === 401 || status === 429 || status === 503) PASSING.set(failed, namedWait(answer))
+      throw failed
     }
     if (!answer.json) throw refusal('malformed-answer', 'unknown')
     if (answer.body === 'too-large') throw refusal('answer-too-large', 'unknown')
@@ -241,6 +253,17 @@ class Bridge {
     }
     if (!object(value.result)) throw refusal('malformed-answer', 'unknown')
     return value.result
+  }
+
+  /** The refusal an answer's status other than 200 gives. */
+  private refused(purpose: Purpose, answer: Answer): GatewayBridgeRefusal {
+    const { status } = answer
+    const code = frontCode(answer)
+    if (status === 401) return refusal('unauthenticated', purpose === 'call' ? 'refused' : 'not-started', code)
+    if (status === 403) return refusal('forbidden', 'not-started', code)
+    if (status >= 400 && status < 500) return refusal('refused-by-front', 'not-started', code)
+    if (status === 503 && typeof code === 'string' && BUSY.has(code)) return refusal('busy', 'not-started', code)
+    return refusal('malformed-answer', 'unknown')
   }
 
   /**
@@ -287,8 +310,12 @@ class Bridge {
 
   /** The session after `expiredSession` met the front's unknown-session answer: a new one, opened once for every request that met it. */
   private renew(expiredSession: string, signal: AbortSignal): Promise<string> {
-    if (this.session === expiredSession) this.session = undefined
+    this.forget(expiredSession)
     return this.current(signal)
+  }
+
+  private forget(expiredSession: string): void {
+    if (this.session === expiredSession) this.session = undefined
   }
 
   /**
@@ -307,12 +334,70 @@ class Bridge {
     return this.result(purpose, sent.answer, sent.id)
   }
 
+  /**
+   * One observation: a listing, and once more after a passing failure (ADR-0034, note of 2026-12-28). The two share
+   * the observation's bound: the first has at most half of it, the second what is left. The answer that ends the
+   * observation is compared with the pin, whichever listing it answered.
+   */
   async observe(): Promise<Uint8Array> {
     if (this.closed) throw refusal('not-admitted', 'not-started')
-    const signal = this.bound()
-    const result = await this.send('list', this.message('tools/list', {}), signal, LIST_ANSWER_BYTES)
+    const whole = this.bound()
+    const deadline = performance.now() + this.milliseconds
+    const message = this.message('tools/list', {})
+    let signal = AbortSignal.any([whole, AbortSignal.timeout(Math.ceil(this.milliseconds / 2))])
+    let result: Record<string, unknown> | undefined
+    for (let last = false; result === undefined; last = true) {
+      try {
+        result = await this.listOnce(message, signal, last)
+      } catch (error) {
+        if (last) throw error
+        const wait = this.passing(error, signal, whole)
+        if (wait === undefined || !await this.pause(wait, deadline, whole)) throw error
+      }
+      signal = whole
+    }
     this.compare(result)
     return Uint8Array.from(this.pin.bytes)
+  }
+
+  /**
+   * One listing in the current session. The front's answer to an unknown session forgets that session and answers
+   * `undefined`, for the observation's second listing to open a new one; on the second listing it is refused.
+   */
+  private async listOnce(message: Message, signal: AbortSignal, last: boolean): Promise<Record<string, unknown> | undefined> {
+    const session = await this.current(signal)
+    const sent = await this.post('list', session, message, signal, LIST_ANSWER_BYTES)
+    if (expired(sent.answer, session)) {
+      if (last) throw refusal('transport-session-expired', 'not-started')
+      this.forget(session)
+      return undefined
+    }
+    return this.result('list', sent.answer, sent.id)
+  }
+
+  /**
+   * Whether a first listing's failure is a passing one, and the wait before the second: its own share of the bound
+   * ran out, the connection failed, or the front answered `401`, `429` or `503` (with the wait it named). Never once
+   * the helper is closed or the observation's bound has passed.
+   */
+  private passing(error: unknown, signal: AbortSignal, whole: AbortSignal): number | undefined {
+    if (this.closed || whole.aborted) return undefined
+    if (signal.aborted) return 0
+    if (!(error instanceof GatewayBridgeRefusal)) return undefined
+    if (error.code === 'connection-failed') return 0
+    return PASSING.get(error)
+  }
+
+  /** Waits before the second listing, within the observation's bound; false where no time would be left, or on close. */
+  private pause(wait: number, deadline: number, whole: AbortSignal): Promise<boolean> {
+    if (this.closed || whole.aborted || wait >= deadline - performance.now()) return Promise.resolve(false)
+    if (wait === 0) return Promise.resolve(true)
+    return new Promise<boolean>(resolve => {
+      const done = (waited: boolean) => { clearTimeout(timer); whole.removeEventListener('abort', stop); resolve(waited && !this.closed && !whole.aborted) }
+      const stop = () => done(false)
+      const timer = setTimeout(() => done(true), wait)
+      whole.addEventListener('abort', stop, { once: true })
+    })
   }
 
   /** The observation's checks (ADR-0034 §4, 2), each authorized tool against the pin. */
@@ -357,9 +442,13 @@ class Bridge {
     }
   }
 
-  /** Ends the observations in flight, waits for an initialize in flight, and ends the session the front opened. */
-  async close(): Promise<void> {
-    if (this.closed) return
+  /** Ends the observations in flight, waits for an initialize in flight, and ends the session the front opened; a second close waits for the first. */
+  close(): Promise<void> {
+    this.ended ??= this.end()
+    return this.ended
+  }
+
+  private async end(): Promise<void> {
     this.closed = true
     this.closing.abort()
     await this.opening?.catch(() => undefined)

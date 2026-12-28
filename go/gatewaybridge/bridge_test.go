@@ -1067,3 +1067,416 @@ func TestTheDeclarations(t *testing.T) {
 		t.Fatalf("the package refuses the declarations: %v", err)
 	}
 }
+
+// numbered is a callback answering a new bearer for each request, with the purposes it was asked for.
+func numbered() (CredentialsFunc, func() []Purpose) {
+	var mu sync.Mutex
+	var asked []Purpose
+	return func(_ context.Context, r CredentialRequest) (Credentials, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, r.Purpose)
+			return Credentials{Bearer: fmt.Sprintf("synthetic-bearer-%d", len(asked))}, nil
+		}, func() []Purpose {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]Purpose{}, asked...)
+		}
+}
+
+func countOf(purposes []Purpose, p Purpose) int {
+	n := 0
+	for _, got := range purposes {
+		if got == p {
+			n++
+		}
+	}
+	return n
+}
+
+func listings(fr *front) []seen {
+	out := []seen{}
+	for _, s := range fr.requests() {
+		if s.json["method"] == "tools/list" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+type listFailure func(fr *front, s seen, w http.ResponseWriter)
+
+// The passing failures of a first listing, with the refusal each gives when the second listing meets
+// it too.
+var passingFailures = []struct {
+	name    string
+	fail    listFailure
+	code    Code
+	outcome Outcome
+}{
+	{"a 503 that names the busy front", func(_ *front, _ seen, w http.ResponseWriter) {
+		reply(w, 503, map[string]any{"error": "full", "code": "front_full"}, nil)
+	}, Busy, NotStarted},
+	{"a 503 with no code", func(_ *front, _ seen, w http.ResponseWriter) {
+		reply(w, 503, map[string]any{"error": "unavailable"}, nil)
+	}, MalformedAnswer, Unknown},
+	{"a 429", func(_ *front, _ seen, w http.ResponseWriter) {
+		reply(w, 429, map[string]any{"error": "slow down"}, nil)
+	}, RefusedByFront, NotStarted},
+	{"a 401", func(_ *front, _ seen, w http.ResponseWriter) {
+		reply(w, 401, map[string]any{"error": "unauthenticated", "code": "unauthenticated"}, nil)
+	}, Unauthenticated, NotStarted},
+	{"a dropped connection", func(_ *front, _ seen, _ http.ResponseWriter) { panic(http.ErrAbortHandler) }, ConnectionFailed, Unknown},
+}
+
+// held is a listing the front does not answer until release is closed: before the front's cleanup.
+func held(release <-chan struct{}) listFailure {
+	return func(_ *front, _ seen, _ http.ResponseWriter) { <-release }
+}
+
+// A listing that fails for a passing reason is sent once more, with the callback asked again, and the
+// second answer is the observation's (ADR-0034, note of 2026-12-28).
+func TestAPassingFailureIsListedOnceMore(t *testing.T) {
+	f := newFixture(t)
+	cases := append([]struct {
+		name    string
+		fail    listFailure
+		code    Code
+		outcome Outcome
+	}{}, passingFailures...)
+	cases = append(cases, struct {
+		name    string
+		fail    listFailure
+		code    Code
+		outcome Outcome
+	}{"a listing that does not answer within its share of the bound", nil, Timeout, Unknown})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fail := c.fail
+			if fail == nil {
+				release := make(chan struct{})
+				defer close(release)
+				fail = held(release)
+			}
+			fr := startFront(t, f, nil, "127.0.0.1")
+			var first atomic.Bool
+			first.Store(true)
+			fr.on("list", func(s seen, w http.ResponseWriter) {
+				if first.Swap(false) {
+					fail(fr, s, w)
+					return
+				}
+				fr.profile("list", s, w)
+			})
+			credentials, asked := numbered()
+			b := makeBridge(t, fr, credentials, func(o *Options) { o.ObservationTimeout = time.Second })
+			got, err := b.CurrentDescriptorSnapshot(context.Background())
+			if err != nil || !bytes.Equal(got, f.bytes) {
+				t.Fatalf("got %d bytes, %v", len(got), err)
+			}
+			sent := listings(fr)
+			if len(sent) != 2 || countOf(asked(), PurposeList) != 2 {
+				t.Fatalf("%d listings, asked %v", len(sent), asked())
+			}
+			if sent[0].header.Get("Authorization") == sent[1].header.Get("Authorization") {
+				t.Fatal("the second listing carries the first one's bearer")
+			}
+		})
+	}
+	t.Run("a passing listFailure of the initialize", func(t *testing.T) {
+		fr := startFront(t, f, nil, "127.0.0.1")
+		var first atomic.Bool
+		first.Store(true)
+		fr.on("initialize", func(s seen, w http.ResponseWriter) {
+			if first.Swap(false) {
+				reply(w, 503, map[string]any{"error": "full", "code": "sessions_full"}, nil)
+				return
+			}
+			fr.profile("initialize", s, w)
+		})
+		credentials, asked := numbered()
+		b := makeBridge(t, fr, credentials)
+		if err := observe(b); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(fr.methods(), " "); got != "initialize initialize notifications/initialized tools/list" || countOf(asked(), PurposeInitialize) != 2 {
+			t.Fatalf("sent %s, asked %v", got, asked())
+		}
+	})
+	for _, c := range passingFailures {
+		t.Run("twice: "+c.name, func(t *testing.T) {
+			fr := startFront(t, f, nil, "127.0.0.1")
+			fr.on("list", func(s seen, w http.ResponseWriter) { c.fail(fr, s, w) })
+			b := makeBridge(t, fr, bearer("b"))
+			wantRefusal(t, observe(b), c.code, c.outcome)
+			if n := len(listings(fr)); n != 2 {
+				t.Fatalf("%d listings", n)
+			}
+		})
+	}
+}
+
+// A listFailure that is not a passing one is the observation's at once, with no second listing.
+func TestAFinalFailureIsNotListedAgain(t *testing.T) {
+	f := newFixture(t)
+	cases := []struct {
+		name string
+		fail listFailure
+		code Code
+	}{
+		{"a 403", func(_ *front, _ seen, w http.ResponseWriter) {
+			reply(w, 403, map[string]any{"error": "forbidden", "code": "forbidden"}, nil)
+		}, Forbidden},
+		{"another 4xx", func(_ *front, _ seen, w http.ResponseWriter) {
+			reply(w, 400, map[string]any{"error": "bad request"}, nil)
+		}, RefusedByFront},
+		{"a 404 that is not the unknown-session answer", func(_ *front, _ seen, w http.ResponseWriter) {
+			reply(w, 404, map[string]any{"error": "not found", "code": "not_found"}, nil)
+		}, RefusedByFront},
+		{"a 500", func(_ *front, _ seen, w http.ResponseWriter) { reply(w, 500, map[string]any{"error": "failed"}, nil) }, MalformedAnswer},
+		{"a redirect to the same endpoint", func(_ *front, _ seen, w http.ResponseWriter) {
+			w.Header().Set("Location", "/mcp")
+			w.WriteHeader(307)
+		}, Redirected},
+		{"a listing that is not JSON", func(_ *front, _ seen, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("tools"))
+		}, MalformedAnswer},
+		{"a JSON-RPC error", func(_ *front, s seen, w http.ResponseWriter) {
+			reply(w, 200, map[string]any{"jsonrpc": "2.0", "id": s.id(), "error": map[string]any{"code": -32602, "message": "invalid"}}, nil)
+		}, RPCError},
+		{"a listing that names another snapshot", func(fr *front, s seen, w http.ResponseWriter) {
+			tool := fr.fixture.listed("query")
+			tool["_meta"].(map[string]any)[snapshotMeta] = "sha256:" + strings.Repeat("c1", 32)
+			reply(w, 200, rpc(s, map[string]any{"tools": []any{tool}}), nil)
+		}, SnapshotChanged},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fr := startFront(t, f, nil, "127.0.0.1")
+			fr.on("list", func(s seen, w http.ResponseWriter) { c.fail(fr, s, w) })
+			b := makeBridge(t, fr, bearer("b"))
+			if r := refusalOf(t, observe(b)); r.Code != c.code {
+				t.Fatalf("got %s, want %s", r.Code, c.code)
+			}
+			if n := len(listings(fr)); n != 1 {
+				t.Fatalf("%d listings", n)
+			}
+		})
+	}
+	t.Run("the caller's context ended", func(t *testing.T) {
+		fr := startFront(t, f, nil, "127.0.0.1")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fr.on("list", func(_ seen, w http.ResponseWriter) {
+			cancel()
+			reply(w, 503, map[string]any{"error": "unavailable"}, nil)
+		})
+		b := makeBridge(t, fr, bearer("b"))
+		if _, err := b.CurrentDescriptorSnapshot(ctx); err == nil {
+			t.Fatal("observed")
+		}
+		if n := len(listings(fr)); n != 1 {
+			t.Fatalf("%d listings", n)
+		}
+	})
+}
+
+// The second answer is compared with the pin as a first would be: a changed listing is refused.
+func TestTheSecondListingIsComparedAsAFirst(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	fr.on("list", func(s seen, w http.ResponseWriter) {
+		if len(listings(fr)) == 1 {
+			reply(w, 503, map[string]any{"error": "unavailable"}, nil)
+			return
+		}
+		tool := fr.fixture.listed("query")
+		tool["_meta"].(map[string]any)["effect"] = "act"
+		reply(w, 200, rpc(s, map[string]any{"tools": []any{tool}}), nil)
+	})
+	b := makeBridge(t, fr, bearer("b"))
+	wantRefusal(t, observe(b), TaxonomyChanged, NotStarted)
+	if n := len(listings(fr)); n != 2 {
+		t.Fatalf("%d listings", n)
+	}
+}
+
+// The one resend after an unknown session is the observation's second listing: no third is sent.
+func TestTheResendIsTheSecondListing(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	b := makeBridge(t, fr, bearer("b"))
+	if err := observe(b); err != nil {
+		t.Fatal(err)
+	}
+	fr.expire()
+	fr.on("list", func(s seen, w http.ResponseWriter) {
+		if len(listings(fr)) == 2 {
+			fr.profile("list", s, w)
+			return
+		}
+		reply(w, 503, map[string]any{"error": "unavailable"}, nil)
+	})
+	wantRefusal(t, observe(b), MalformedAnswer, Unknown)
+	if n := len(listings(fr)); n != 3 {
+		t.Fatalf("%d listings", n)
+	}
+	// A passing listFailure first, then the unknown session: refused as after the one resend.
+	second := startFront(t, f, nil, "127.0.0.1")
+	made := makeBridge(t, second, bearer("b"))
+	if err := observe(made); err != nil {
+		t.Fatal(err)
+	}
+	second.on("list", func(s seen, w http.ResponseWriter) {
+		if len(listings(second)) == 2 {
+			second.expire()
+			reply(w, 503, map[string]any{"error": "unavailable"}, nil)
+			return
+		}
+		second.profile("list", s, w)
+	})
+	wantRefusal(t, observe(made), TransportSessionExpired, NotStarted)
+	if n := len(listings(second)); n != 3 {
+		t.Fatalf("%d listings", n)
+	}
+}
+
+// The two listings share the observation's one bound: the first has half, the second what is left.
+func TestTheTwoListingsShareOneBound(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	release := make(chan struct{})
+	defer close(release)
+	hold := held(release)
+	fr.on("list", func(s seen, w http.ResponseWriter) { hold(fr, s, w) })
+	b := makeBridge(t, fr, bearer("b"), func(o *Options) { o.ObservationTimeout = time.Second })
+	started := time.Now()
+	err := observe(b)
+	took := time.Since(started)
+	wantRefusal(t, err, Timeout, Unknown)
+	if n := len(listings(fr)); n != 2 {
+		t.Fatalf("%d listings", n)
+	}
+	if took < 950*time.Millisecond || took >= 1400*time.Millisecond {
+		t.Fatalf("the observation took %v under a bound of 1s", took)
+	}
+}
+
+// The wait a front names is honoured up to the cap; where it would leave the second listing no time,
+// the first listFailure is the observation's at once.
+func TestTheNamedWait(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	var mu sync.Mutex
+	var at []time.Time
+	fr.on("list", func(s seen, w http.ResponseWriter) {
+		mu.Lock()
+		at = append(at, time.Now())
+		n := len(at)
+		mu.Unlock()
+		if n == 1 {
+			reply(w, 503, map[string]any{"error": "unavailable"}, map[string]string{"Retry-After": "3600"})
+			return
+		}
+		fr.profile("list", s, w)
+	})
+	b := makeBridge(t, fr, bearer("b"), func(o *Options) { o.ObservationTimeout = 5 * time.Second })
+	if err := observe(b); err != nil {
+		t.Fatal(err)
+	}
+	if gap := at[1].Sub(at[0]); gap < 950*time.Millisecond || gap >= 2500*time.Millisecond {
+		t.Fatalf("waited %v", gap)
+	}
+	short := startFront(t, f, nil, "127.0.0.1")
+	short.on("list", func(_ seen, w http.ResponseWriter) {
+		reply(w, 503, map[string]any{"error": "unavailable"}, map[string]string{"Retry-After": "1"})
+	})
+	made := makeBridge(t, short, bearer("b"), func(o *Options) { o.ObservationTimeout = 900 * time.Millisecond })
+	started := time.Now()
+	wantRefusal(t, observe(made), MalformedAnswer, Unknown)
+	if took := time.Since(started); took >= 800*time.Millisecond {
+		t.Fatalf("gave up after %v", took)
+	}
+	if n := len(listings(short)); n != 1 {
+		t.Fatalf("%d listings", n)
+	}
+}
+
+// Close during the wait ends it at once, and nothing is sent after close but the DELETE.
+func TestCloseEndsTheWait(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	fr.on("list", func(_ seen, w http.ResponseWriter) {
+		reply(w, 503, map[string]any{"error": "unavailable"}, map[string]string{"Retry-After": "1"})
+	})
+	credentials, asked := numbered()
+	b := makeBridge(t, fr, credentials)
+	waiting := make(chan time.Duration, 1)
+	b.paused = func(d time.Duration) { waiting <- d }
+	started := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- observe(b) }()
+	if d := <-waiting; d != time.Second {
+		t.Fatalf("waits %v", d)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, <-done, MalformedAnswer, Unknown)
+	if took := time.Since(started); took >= 900*time.Millisecond {
+		t.Fatalf("the observation ended after %v", took)
+	}
+	if n := len(listings(fr)); n != 1 || countOf(asked(), PurposeList) != 1 {
+		t.Fatalf("%d listings, asked %v", n, asked())
+	}
+	if methods := fr.methods(); methods[len(methods)-1] != "DELETE" {
+		t.Fatalf("sent %v", methods)
+	}
+}
+
+// Through the package: one passing listFailure of a listing keeps the source, and two end it for the run.
+func TestAPassingFailureKeepsTheSourceAndTwoEndIt(t *testing.T) {
+	f := newFixture(t)
+	fr := startFront(t, f, nil, "127.0.0.1")
+	b := makeBridge(t, fr, bearer("b"))
+	declared, err := runcontext.DeclareSources(b.Tools(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered := declared.HostTools[0]
+	rows := []contract.ProvenanceSourceFigures{}
+	policy := runcontext.Defaults
+	gate := runcontext.NewSourceGate(declared, &policy, "marker", "json-schema", func() *[]contract.ProvenanceSourceFigures { return &rows }, nil)
+	call := func() error {
+		_, err := gate.Call(context.Background(), offered.Name, json.RawMessage(`{"id":7}`), offered.Execute)
+		return err
+	}
+	var failures atomic.Int32
+	failures.Store(1)
+	fr.on("list", func(s seen, w http.ResponseWriter) {
+		if failures.Add(-1) >= 0 {
+			reply(w, 503, map[string]any{"error": "unavailable"}, nil)
+			return
+		}
+		fr.profile("list", s, w)
+	})
+	if err := call(); err != nil {
+		t.Fatalf("one passing listFailure ended the call: %v", err)
+	}
+	failures.Store(2)
+	if err := call(); err == nil {
+		t.Fatal("two failed listings did not end the call")
+	}
+	if n := len(listings(fr)); n != 4 {
+		t.Fatalf("%d listings", n)
+	}
+	// The front lists as served again; the source stays refused for the run, and no call is sent.
+	fr.on("list", nil)
+	if err := call(); err == nil {
+		t.Fatal("the source was not refused for the run")
+	}
+	if n := fr.count("tools/call"); n != 1 {
+		t.Fatalf("%d calls", n)
+	}
+}

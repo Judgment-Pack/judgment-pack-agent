@@ -64,6 +64,7 @@ type answerCase struct {
 	Code        *string           `json:"code"`
 	Outcome     string            `json:"outcome"`
 	FrontCode   string            `json:"frontCode"`
+	Sent        int               `json:"sent"`
 }
 
 func readVector(t *testing.T, name string, into any) {
@@ -323,10 +324,15 @@ func TestVectorsEachAnswerAndItsRefusal(t *testing.T) {
 					t.Fatalf("the failure is %+v", r.Failure())
 				}
 			}
-			// No answer is ever followed by sending the request again.
+			// An answer is followed by the request sent again only where the vector says so: an
+			// observation's second listing after a passing failure.
 			method := map[string]string{"initialize": "initialize", "list": "tools/list", "call": "tools/call"}[c.Request]
-			if n := fr.count(method); n != 1 {
-				t.Fatalf("%s sent %d times", method, n)
+			want := c.Sent
+			if want == 0 {
+				want = 1
+			}
+			if n := fr.count(method); n != want {
+				t.Fatalf("%s sent %d times, want %d", method, n, want)
 			}
 		})
 	}

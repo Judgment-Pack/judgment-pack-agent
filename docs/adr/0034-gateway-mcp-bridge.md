@@ -93,9 +93,12 @@ in both, except where the Go package differs:
   uses for arguments no JSON text carries (`request-too-large`).
 - A transport that takes its proxy from the environment is refused (`transport-refused`), where the
   TypeScript package refuses a process set to send `fetch` through one (§3).
-- The credentials callback must not call `Close`: `Close` waits for the request the callback is
-  serving, so it would wait on itself. A callback that ignores its context holds that request, and
-  `Close` with it, until it returns.
+
+In both languages the credentials callback must not call close. Close waits for the request the
+callback is serving, so it would wait on itself. In Go, `Close` waits for every request in flight:
+a callback that ignores its context holds that request, and `Close` with it, until it returns. In
+TypeScript, `close()` waits for an `initialize` in flight: a callback that waits for `close()` while
+serving it holds the `initialize`, and `close()` with it, until the `initialize`'s own bound ends.
 
 ### 2. Its own minimal client, over streamable HTTP only
 
@@ -161,10 +164,11 @@ URL and method it was handed. The helper never makes, changes, re-signs or reuse
   read the challenge's metadata address, fetches no document and starts no authorization flow. The
   next request asks the callback again, so a token refreshed after a call's `401` is used on the
   next request. A `401` on a listing is different: the package reads an observation that fails as
-  one that changed ("The pin", above) and refuses the source for the rest of the run, as it does
-  for every other refusal of a listing (a full front, a timeout, a dropped connection). Within a
-  run, "try again" holds for a call's own request only. On `initialize` or a listing the outcome
-  is `not-started`. On a `tools/call` it is
+  one that changed ("The pin", above) and refuses the source for the rest of the run. So the
+  observation lists once more after a `401`, with the callback asked again, as it does after the
+  other passing failures (note of 2026-12-28, below); a second refusal ends the source for the run.
+  Within a run, "try again" holds otherwise for a call's own request only. On `initialize` or a
+  listing the outcome is `not-started`. On a `tools/call` it is
   `refused`: the front may have forwarded the call, and the `401` may be the signer refusing the
   bearer. A delegated call's `401` arrives as a tool error from the signer, and is refused as one
   (`gateway-refused`), never as a refused bearer.
@@ -351,7 +355,8 @@ The observer's codes in §4 are thrown to the package, which latches the source.
   no longer deadline. The front's own forward deadline is 45 seconds, so under the default bound a
   slow acquisition ends `timeout` with an unknown outcome; a host that needs it raises the policy's
   bound. An observation has no signal from the package, so the helper bounds its `initialize` and
-  listing itself: 10 seconds by default, at most 30.
+  listing itself: 10 seconds by default, at most 30. An observation's two listings, where it sends
+  a second, share that one bound (note of 2026-12-28, below).
 - **Bounds.** A call's answer is read to at most four times `GATEWAY_RECEIPT_ENVELOPE_BYTES` plus
   4 KiB, the bound the package's verifier reads within plus the JSON-RPC wrapper. A listing is read
   to 8 MiB plus 64 KiB, the front's listing bound plus the wrapper. An `initialize` answer is read
@@ -472,7 +477,7 @@ The maintainer settled four choices before the build.
    replaced uses the new one. Then each call is sent once more. Both languages do the same.
    Considered: refusing the call, which loses a host's first call after each idle period (1,800
    seconds by default). A listing that meets an expired session is likewise sent once more; it
-   acquires nothing. An `initialize` carries no `Mcp-Session-Id`, so it never meets that `404`.
+   acquires nothing. That resend is the observation's second listing (note of 2026-12-28, below). An `initialize` carries no `Mcp-Session-Id`, so it never meets that `404`.
 4. **The helper refuses to be made without a descriptor pin.** The host's trust must pin
    descriptor provenance for the binding (`trust.descriptors`), or the helper refuses
    (`descriptor-pin-missing`). With the pin, the package's verifier holds each signed receipt to
@@ -516,6 +521,55 @@ Still not established:
   Go key is unexported.
 - **A replaced `fetch`, another proxy, a certificate setting changed later, and the unsigned
   listing** (§3, §4): unchanged.
-- **A listing that fails for a passing reason.** The package reads a failed observation as a
-  changed one and refuses the source for the rest of the run. Whether a timeout, a busy front or a
-  dropped connection should refuse only the call is open.
+- **A listing that fails for a passing reason:** decided, in the note below.
+
+## Note, 2026-12-28: one more listing after a passing failure
+
+Issue #479. Decided by the maintainer: the package keeps reading a failed observation as a changed
+one and refusing the source for the rest of the run, and the helper lists once more before it gives
+up, when the first listing failed for a passing reason. If the second listing fails too, the
+observation fails as before and the source ends for the run. The harness's contract does not
+change. Both languages do the same, and the shared vectors name how many times each answer is sent.
+
+**What is passing.** A first listing's failure is passing when:
+
+- its share of the observation's bound ran out (`timeout`), waiting for the session's `initialize`,
+  for the callback or for the front;
+- the connection failed or dropped (`connection-failed`);
+- the front answered `503` (`busy` where it names one of its overload codes, `malformed-answer`
+  otherwise), `429` (`refused-by-front`) or `401` (`unauthenticated`).
+
+These hold on the listing and on the `initialize` the observation opens a session with: after a
+passing failure of the `initialize`, the second try opens the session again. Every request of the
+second try asks the callback again, as every request does, so a token refreshed after a `401` is
+used. The expired session keeps its one resend (choices settled, 3): a new session and the listing
+sent once more, which is the observation's second listing. No third listing is sent.
+
+**What is not.** An answer that failed a check: a malformed answer or one past its bound, a
+JSON-RPC error, and every check of §4 (`snapshot-changed`, `statement-changed`, `tool-unlisted`,
+`taxonomy-changed`, `snapshot-unnamed`, `list-malformed`). A redirect; `403`; any `4xx` other than
+`401` and `429`; any `5xx` other than `503`; a refusal of the callback's answer; `protocol-mismatch`;
+the helper closed; in Go, the caller's context ended. The second answer is the observation's and is
+compared with the pin as a first is: a changed listing is refused on either listing, never hidden by
+the second.
+
+**The bound.** The two listings share the observation's one bound (10 seconds by default, at most
+30); the helper does not lengthen it. The first has at most half of it (in Go, half of what the
+caller's context leaves, where that is shorter), and the second has what is left. Between the two
+the helper waits only where the front names a wait in `Retry-After` as whole seconds, and for at most
+one second. Where that wait would leave the second listing no time, the first failure is the
+observation's at once. A `Retry-After` given as a date is not read. Close during the wait ends it at
+once, and nothing is sent after close.
+
+**What changes for a host.** One passing failure at a listing no longer ends the source; two do. A
+front that answers a listing in more than half the bound now has its first listing ended and sent
+once more, and fails the observation where each listing takes that long. A host whose front is that
+slow raises the bound. A first listing ended by its share leaves an `initialize` it waited for
+running under that `initialize`'s own bound; the second listing waits for the same one.
+
+From the review of #485, folded in here:
+
+- **The credentials callback and close.** The rule that the callback must not call close holds for
+  both languages (§1).
+- **A second `close()` (TypeScript).** It returns the first close's promise, so it ends when the
+  first has ended the session, as Go's `Close` does.
