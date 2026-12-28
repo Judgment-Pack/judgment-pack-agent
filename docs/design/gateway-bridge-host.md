@@ -343,8 +343,13 @@ that needs more raises the bound in its policy. An observation is bounded by the
 
 ## What the helper does not establish
 
-- **One helper for each run and principal** is a rule for the host. The helper does not enforce it.
-  A helper shared between runs or principals shares one front session.
+- **One helper for each run and principal** is a rule for the host. The helper does not enforce it:
+  a call names no run or principal it could check. A helper shared between runs or principals
+  shares one front session and its rate window, so one caller's calls can be refused for the
+  other's, and one caller's close ends the other's tools. No result or receipt crosses between them.
+- **A context the host makes (TypeScript).** The package's internal `beginGatewayInvocation` can be
+  imported. A host that makes a gateway context with it and calls a tool's `execute` itself gets
+  the front's result, unverified, in its own code. Call tools only through the harness.
 - **A replaced `fetch` or another proxy (TypeScript).** A `fetch` replaced before the helper's module
   loads, or a proxy set by any means other than Node's environment switch, is not noticed.
 - **Certificate checks turned off later (TypeScript).** Node reads `NODE_TLS_REJECT_UNAUTHORIZED`
