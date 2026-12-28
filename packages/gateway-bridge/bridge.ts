@@ -171,6 +171,7 @@ class Bridge {
   private session: string | undefined
   private opening: Promise<string> | undefined
   private closed = false
+  private ended: Promise<void> | undefined
   private readonly closing = new AbortController()
   private id = 0
 
@@ -357,9 +358,13 @@ class Bridge {
     }
   }
 
-  /** Ends the observations in flight, waits for an initialize in flight, and ends the session the front opened. */
-  async close(): Promise<void> {
-    if (this.closed) return
+  /** Ends the observations in flight, waits for an initialize in flight, and ends the session the front opened; a second close waits for the first. */
+  close(): Promise<void> {
+    this.ended ??= this.end()
+    return this.ended
+  }
+
+  private async end(): Promise<void> {
     this.closed = true
     this.closing.abort()
     await this.opening?.catch(() => undefined)

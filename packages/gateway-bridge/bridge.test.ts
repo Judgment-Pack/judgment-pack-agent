@@ -538,6 +538,23 @@ describe('failures (test 7)', () => {
     expect(front.seen.length).toBe(count)
   })
 
+  it('answers a second close with the first one\'s promise, which ends with the session', async () => {
+    const front = await start()
+    const { bridge, asked } = await make(front)
+    await bridge.currentDescriptorSnapshot()
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    front.on('end', async (seen, response, self) => { await held; self.profile('end', seen, response) })
+    const first = bridge.close()
+    const second = bridge.close()
+    expect(second).toBe(first)
+    release()
+    await second
+    expect([...front.sessions]).toEqual([])
+    expect(front.methods().filter(m => m === 'DELETE')).toHaveLength(1)
+    expect(asked.filter(r => r.purpose === 'end')).toHaveLength(1)
+  })
+
   it('ends the session the front opened when close runs during its initialize, and sends no notice after close', async () => {
     // Close runs while the front holds the initialize, or the notice after it; the front then answers as it would, or
     // refuses the notice: the session it opened is ended either way.
